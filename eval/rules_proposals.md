@@ -67,3 +67,29 @@
 **Cause** : Requêtes vers des services externes (Notion, Airtable, DSers, sites scrapés, API météo) échouant faute d'URL/endpoint correct, d'authentification, ou parce que la cible bloque le scraping — souvent combiné à des champs de requête vides (« adresse à interroger »).
 
 **Règle proposée** : *Pour tout nœud HTTP Request ou nœud d'intégration propriétaire, vérifier que l'URL/endpoint est complet et correspond à la documentation officielle de l'API visée, que l'authentification est référencée, et qu'aucun paramètre d'adresse/requête n'est vide ; pour le scraping de sites tiers, prévoir des en-têtes (User-Agent) réalistes et signaler le risque de blocage (403) plutôt que de générer un nœud voué à échouer silencieusement.*
+
+
+# Propositions du 2026-07-14 16:50 (119 cas en file)
+## Classe : Nœuds de configuration laissés vides ou non résolus (paramètres cibles)
+**Cause** : Les nœuds nécessitant un identifiant concret (spreadsheetId, documentId, databaseId, sheet name, destinataire) sont générés avec ces champs vides ou en placeholder, alors que n8n refuse d'exécuter/activer un nœud incomplet.
+**Règle proposée** : « Pour tout nœud référençant une ressource externe (Sheet, Doc, Notion DB, canal de notification), soit résoudre dynamiquement l'ID via un nœud précédent, soit exiger explicitement sa valeur auprès de l'utilisateur avant génération — jamais laisser un champ requis vide ou avec un ID fictif. Si la ressource n'existe pas encore, ajouter une étape de création (`operation: create`) qui produit l'ID et le propage aux nœuds suivants. »
+
+## Classe : Références à des données produites plus tôt dans le workflow non branchées correctement
+**Cause** : Des nœuds en aval (KYC, réservation, journalisation) attendent des champs (`sendTo`, `from`, `name`, `message`, `dossierKYCId`) qui ne sont jamais peuplés car le mapping depuis le nœud producteur est manquant ou mal référencé.
+**Règle proposée** : « Après génération, vérifier pour chaque champ requis d'un nœud qu'il existe une expression (`{{$json...}}` ou équivalent) pointant vers un nœud amont réellement exécuté dans ce chemin ; sinon, ajouter le mapping explicite ou refuser de générer le nœud tel quel. »
+
+## Classe : Appels API mal formés / paramètres invalides à l'exécution live
+**Cause** : Des nœuds (Gmail "obtenir email complet", Google Sheets "lire feuille", notifications Slack/Teams) envoient des requêtes avec des paramètres incorrects ou vides, provoquant des `Bad request` ou refus d'activation.
+**Règle proposée** : « Valider systématiquement, avant de finaliser un nœud d'appel API, que les paramètres obligatoires de l'opération choisie sont non vides et du bon type ; utiliser un exemple minimal fonctionnel de la doc de l'intégration comme référence de structure. »
+
+## Classe : Nœuds/étapes qui produisent 0 élément (split/extraction en amont)
+**Cause** : Les nœuds de découpage (ex. "Éclater Pièces Jointes") ne trouvent pas de données à traiter, probablement parce que le nœud précédent ne renvoie pas les pièces jointes dans le format attendu.
+**Règle proposée** : « Pour tout nœud de type split/extraction, vérifier explicitement que le nœud amont expose bien les données attendues (ex. `binary data` pour les pièces jointes) et ajouter une branche de garde (IF/vérification de longueur) qui alerte plutôt que de continuer silencieusement sur une liste vide. »
+
+## Classe : Crash d'exécution par accès à une propriété d'un objet undefined
+**Cause** : Du code (Function/Code node) ou une expression accède à une propriété (`.execute`, `.toLowerCase`) d'une variable qui peut être `undefined`, typiquement issue d'un appel précédent ayant échoué ou d'un champ optionnel non garanti.
+**Règle proposée** : « Dans tout nœud Code/Function manipulant des données issues de nœuds précédents, ajouter des vérifications de nullité (`?.`, valeurs par défaut) avant tout accès à une propriété ou méthode, en particulier sur les objets provenant d'appels API ou d'IA. »
+
+## Classe : Substance du livrable corrompue par un artefact de template
+**Cause** : Un caractère ou identifiant remplacé par un symbole orphelin (`#`) au lieu de la vraie valeur interpolée (numéro de suivi manquant dans le message final).
+**Règle proposée** : « Avant de finaliser un template de message/notification, vérifier qu'aucune variable interpolée ne reste vide ou remplacée par un symbole de placeholder ; si la donnée source est absente, soit l'omettre proprement du texte, soit bloquer l'envoi avec une alerte explicite. »

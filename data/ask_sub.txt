@@ -1,0 +1,10 @@
+Sous-workflow n8n (appelé par un workflow parent via Execute Workflow, entrée: {projet_item_id}) — "Création dossier Google Drive projet" pour un CRM Podio:
+
+1. Lire via l'API Podio (HTTP Request, OAuth) la fiche PROJET (titre, référence, type de structure, ID de la fiche structure liée), puis la fiche STRUCTURE liée (titre, référence).
+2. Selon le TYPE de structure, choisir le dossier Google Drive RACINE de catégorie (3 cas: type contient "commune" -> racine A, "syndicat" -> racine B, sinon racine C — les 3 IDs de dossiers racine sont des paramètres du workflow).
+3. Dans cette racine, CHERCHER si un dossier portant le nom de la structure existe déjà (Google Drive search, par titre).
+   - S'il N'EXISTE PAS: créer le dossier "<Titre structure> - <Référence structure>" dans la racine, puis créer DEDANS un sous-dossier "<Titre projet>".
+   - S'il EXISTE: créer seulement le sous-dossier "<Titre projet>" dans le dossier structure existant.
+4. Mettre à jour la fiche Podio du projet avec l'URL du dossier projet créé (champ URL dédié) et un statut "Dossier créé".
+5. Retourner au workflow parent: {folder_id, folder_url}.
+Idempotent: si on relance avec le même projet, ne pas dupliquer les dossiers.

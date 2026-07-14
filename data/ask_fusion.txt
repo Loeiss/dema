@@ -1,0 +1,16 @@
+Automatisation d'analyse financière de collectivités locales françaises, pilotée depuis Podio (CRM).
+
+DÉCLENCHEMENT: un webhook reçoit un POST contenant les IDs de deux fiches Podio (extraire les IDs du payload). Lire via l'API Podio (pas de node natif: HTTP Request + OAuth token Podio) la fiche "structure analysée" (nom, type de structure, SIREN, population) et la fiche "projet analysé" (titre, URL du dossier Google Drive).
+
+ÉTAPES:
+1. Vérifier le SIREN de la structure via GET https://recherche-entreprises.api.gouv.fr/search?q=<siren>.
+2. Créer un Google Sheets À PARTIR D'UN MODÈLE (template différent selon le type de structure: si le type contient "syndicat" -> modèle Syndicat, si "commune" -> modèle Commune, sinon modèle EPCI). Nom du fichier: "<Nom structure> - Grille <Type>".
+3. Pour chacune des années 2022, 2023, 2024: appeler l'open data OFGL (GET https://data.ofgl.fr/api/explore/v2.1/catalog/datasets/<dataset>/records où dataset = ofgl-base-syndicats si syndicat, ofgl-base-communes si commune, sinon ofgl-base-gfp; filtrer par SIREN et exercice=année) et écrire les lignes obtenues dans l'onglet portant le nom de l'année ("2022", "2023", "2024") du Sheets créé (à partir de A2, en-têtes en ligne 1).
+4. Mettre à jour la fiche Podio "structure" avec l'URL du Sheets créé et le statut "Grille générée". Écrire aussi la population (avec virgule décimale française) dans la cellule C1 de l'onglet "2024".
+5. Dans le dossier Google Drive du projet (l'URL Drive est dans la fiche projet; en extraire l'ID du dossier), chercher un fichier PDF dont le titre contient "Budget Principal". Le fichier peut être à la racine OU dans un sous-dossier OU dans un sous-sous-dossier: chercher récursivement jusqu'à 3 niveaux et prendre le premier trouvé.
+6. Télécharger ce PDF, puis OCR EN DEUX PASSES avec l'API Mistral (POST https://api.mistral.ai/v1/ocr, model mistral-ocr-latest, document en data-url base64):
+   - passe 1 sur les pages 0 et 1 (le sommaire) avec une annotation structurée qui retourne les numéros de pages où se trouvent le "Budget Primitif 2026" et le "Budget Principal 2025";
+   - passe 2: deux appels OCR ciblés sur ces pages avec document_annotation pour extraire les tableaux budgétaires en lignes structurées.
+7. Écrire les lignes extraites via l'API Google Sheets (PUT values) dans les onglets "Budget Primitif 2026" (plage A2:D1000) et "Budget Principal 2025" (A2:D1000) du même Sheets.
+
+Gestion d'erreur: si le SIREN est introuvable ou si aucun PDF "Budget Principal" n'est trouvé, mettre à jour la fiche Podio avec un statut d'erreur explicite au lieu de planter.
