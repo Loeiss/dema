@@ -38,6 +38,22 @@
     "googlePalmApi": {
       "id": "auAXSLBROW4UYtDS",
       "name": "Google Gemini(PaLM) Api account"
+    },
+    "hubspotAppToken": {
+      "id": "NPz0RgGtBWvhOdzj",
+      "name": "HubSpot App Token account"
+    },
+    "stripeApi": {
+      "id": "qEd3a2WOo6lPas2o",
+      "name": "Stripe account"
+    },
+    "quickBooksOAuth2Api": {
+      "id": "Es9nBsVjK0Hmj68m",
+      "name": "QuickBooks Online account"
+    },
+    "airtableTokenApi": {
+      "id": "4s9ri6je3m78PyWo",
+      "name": "Airtable Personal Access Token account"
     }
   },
   "resources": {
@@ -45,6 +61,10 @@
     "slackChannelName": "nouveau-canal",
     "spreadsheetId": "1VAr6XnJVUD2N8Dkk0asQsde6Fk5LC0PRojP5jcAL0_4",
     "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/1VAr6XnJVUD2N8Dkk0asQsde6Fk5LC0PRojP5jcAL0_4/edit",
-    "testEmail": "loeismaire435@gmail.com"
+    "testEmail": "loeismaire435@gmail.com",
+    "airtableBaseId": "appcH2vjdpIVBiT8g",
+    "airtableBaseName": "Sales CRM",
+    "airtableTableId": "tblxR9fvVuOyhSA8d",
+    "airtableTableName": "Opportunities"
   }
 }

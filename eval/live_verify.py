@@ -112,6 +112,12 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             p["documentId"] = {"__rl": True, "mode": "id", "value": res["spreadsheetId"]}
             if _rl_empty(p.get("sheetName")):
                 p["sheetName"] = {"__rl": True, "mode": "id", "value": "gid=0"}
+        if t.endswith(".airtable") or t.endswith(".airtabletrigger"):
+            p["authentication"] = "airtableTokenApi"
+            if _rl_empty(p.get("base")) and res.get("airtableBaseId"):
+                p["base"] = {"__rl": True, "mode": "id", "value": res["airtableBaseId"]}
+            if _rl_empty(p.get("table")) and res.get("airtableTableId"):
+                p["table"] = {"__rl": True, "mode": "id", "value": res["airtableTableId"]}
     return n_att
 
 
