@@ -138,9 +138,32 @@ def _seed_payload(wf: dict) -> dict:
         elif any(k in fl for k in ("date", "time", "jour")):
             seed[f] = "2026-07-14T09:00:00Z"
         elif any(k in fl for k in ("phone", "tel")):
-            seed[f] = "+33600000000"
+            seed[f] = "+33612345678"
+        elif any(k in fl for k in ("prenom", "firstname")):
+            seed[f] = "Jean"
+        elif any(k in fl for k in ("nom", "name", "client", "customer")):
+            seed[f] = "Jean Dupont"
+        elif any(k in fl for k in ("poste", "job", "role", "titre", "title")):
+            seed[f] = "Chargé de clientèle"
+        elif any(k in fl for k in ("equipe", "team", "service", "departement")):
+            seed[f] = "Équipe Commerciale"
+        elif any(k in fl for k in ("ville", "city", "adresse", "address")):
+            seed[f] = "12 rue de la République, 69002 Lyon"
+        elif any(k in fl for k in ("sujet", "subject", "objet")):
+            seed[f] = "Demande d'information produit"
+        elif any(k in fl for k in ("message", "description", "contenu", "texte",
+                                    "body", "comment")):
+            seed[f] = ("Bonjour, je souhaite en savoir plus sur vos services et "
+                       "obtenir un devis pour mon entreprise. Merci d'avance.")
+        elif any(k in fl for k in ("id", "numero", "number", "ref", "sku",
+                                    "tracking", "suivi")):
+            seed[f] = "CMD-2051"
+        elif any(k in fl for k in ("statut", "status", "etat")):
+            seed[f] = "payée"
+        elif any(k in fl for k in ("url", "lien", "link")):
+            seed[f] = "https://exemple-client.fr/produit"
         else:
-            seed[f] = f"test-{f}"
+            seed[f] = "Valeur exemple"
     return seed
 
 
