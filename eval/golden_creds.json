@@ -1,0 +1,50 @@
+{
+  "n8n_url": "https://n8n.72-60-88-134.sslip.io",
+  "verified_at": "2026-07-13",
+  "note": "ids de credentials du n8n de test (pas des secrets : inutilisables sans la clé API n8n, qui reste hors projet)",
+  "credentials": {
+    "gmailOAuth2": {
+      "id": "8o0K8OsCR9YpWetS",
+      "name": "Gmail account"
+    },
+    "googleSheetsOAuth2Api": {
+      "id": "x4x4hH9SbZj3rOO0",
+      "name": "Google Sheets account"
+    },
+    "googleDriveOAuth2Api": {
+      "id": "NPIrOVWmR6w3GwNn",
+      "name": "Google Drive account"
+    },
+    "googleCalendarOAuth2Api": {
+      "id": "JPQfFXz657ZYJI89",
+      "name": "Google Calendar account"
+    },
+    "googleDocsOAuth2Api": {
+      "id": "LclCmnHbur9s7H87",
+      "name": "Google Docs account"
+    },
+    "notionApi": {
+      "id": "GjzOHEHSkNqFf3Hx",
+      "name": "Notion account"
+    },
+    "telegramApi": {
+      "id": "7rzLSbWLUcUbnipv",
+      "name": "Telegram account"
+    },
+    "slackApi": {
+      "id": "vKd4oAVZ0VBVxfQS",
+      "name": "Slack account 2"
+    },
+    "googlePalmApi": {
+      "id": "auAXSLBROW4UYtDS",
+      "name": "Google Gemini(PaLM) Api account"
+    }
+  },
+  "resources": {
+    "slackChannelId": "C0BGVFD1ZR9",
+    "slackChannelName": "nouveau-canal",
+    "spreadsheetId": "1VAr6XnJVUD2N8Dkk0asQsde6Fk5LC0PRojP5jcAL0_4",
+    "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/1VAr6XnJVUD2N8Dkk0asQsde6Fk5LC0PRojP5jcAL0_4/edit",
+    "testEmail": "loeismaire435@gmail.com"
+  }
+}
