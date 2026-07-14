@@ -1,0 +1,151 @@
+"""JUGE DE SUBSTANCE — la couche que les autres vérifications ne voient pas.
+
+Un workflow peut être « tout vert » (chaque nœud s'exécute et produit des données)
+et livrer quand même un contenu CREUX : « Votre commande # », « Numéro de suivi : »
+suivi de rien. Ce juge lit les VRAIS livrables (les emails réellement reçus dans la
+boîte de test, via le n8n doré) et les note sur deux étages :
+
+1. DÉTERMINISTE : motifs de creux — champ vide après « : », # orphelin, undefined,
+   null, {{ }} non résolu, [object Object].
+2. SÉMANTIQUE (Gemini, quasi gratuit) : « ce livrable remplit-il sa promesse ? »
+
+Les livrables creux sont versés dans la file de leçons (classe « substance »).
+
+Usage : N8N_API_KEY=... python3 eval/output_judge.py [--limit 15]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import ssl
+import sys
+import time
+import urllib.request
+import uuid
+
+HERE = pathlib.Path(__file__).parent
+GOLDEN = json.load(open(HERE / "golden_creds.json"))
+CTX = ssl._create_unverified_context()
+B = GOLDEN["n8n_url"].rstrip("/") + "/api/v1"
+
+HOLLOW_PATTERNS = [
+    (re.compile(r"[:\-]\s*$", re.M), "champ vide après « : » en fin de ligne"),
+    (re.compile(r"(?:commande|order|n°|numero|numéro)\s*#\s*(?:$|\s[a-z])", re.I),
+     "numéro remplacé par un # orphelin"),
+    (re.compile(r"\bundefined\b|\bnull\b|\bNaN\b"), "valeur non résolue (undefined/null/NaN)"),
+    (re.compile(r"\{\{[^}]*\}\}"), "expression n8n non résolue dans le texte"),
+    (re.compile(r"\[object Object\]"), "objet brut dans le texte"),
+    (re.compile(r"\btest-[a-z]"), "donnée de seed brute (test-...) non transformée"),
+]
+
+
+def _api(method: str, path: str, obj: dict | None = None):
+    import os
+    k = os.environ.get("N8N_API_KEY", "")
+    req = urllib.request.Request(B + path, method=method,
+        data=(json.dumps(obj).encode() if obj is not None else None),
+        headers={"X-N8N-API-KEY": k, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=CTX) as r:
+            return json.loads(r.read() or b"{}"), r.status
+    except urllib.error.HTTPError as e:
+        return {"error": e.read().decode()[:200]}, e.code
+
+
+def fetch_recent_emails(limit: int = 15) -> list[dict]:
+    """Lit les derniers emails de la boîte de test via un workflow éphémère."""
+    g = GOLDEN
+    path = f"fluxo-judge-{uuid.uuid4().hex[:8]}"
+    wf = {
+        "name": "Fluxo — juge (lecture boîte)", "settings": {"executionOrder": "v1"},
+        "nodes": [
+            {"id": "w1", "name": "Webhook", "type": "n8n-nodes-base.webhook",
+             "typeVersion": 2, "position": [0, 0], "webhookId": str(uuid.uuid4()),
+             "parameters": {"httpMethod": "GET", "path": path,
+                            "responseMode": "lastNode", "options": {}}},
+            {"id": "g1", "name": "Lire", "type": "n8n-nodes-base.gmail",
+             "typeVersion": 2.1, "position": [200, 0],
+             "parameters": {"resource": "message", "operation": "getAll",
+                            "returnAll": False, "limit": limit, "simple": True,
+                            "filters": {}},
+             "credentials": {"gmailOAuth2": dict(g["credentials"]["gmailOAuth2"])}},
+            {"id": "c1", "name": "Extraire", "type": "n8n-nodes-base.code",
+             "typeVersion": 2, "position": [400, 0],
+             "parameters": {"jsCode":
+                "return [{json:{emails: $input.all().map(i=>({id:i.json.id,"
+                "subject:(i.json.subject||i.json.Subject||''),"
+                "snippet:(i.json.snippet||'')}))}}];"}},
+        ],
+        "connections": {
+            "Webhook": {"main": [[{"node": "Lire", "type": "main", "index": 0}]]},
+            "Lire": {"main": [[{"node": "Extraire", "type": "main", "index": 0}]]},
+        },
+    }
+    created, st = _api("POST", "/workflows", wf)
+    wid = created.get("id")
+    if not wid:
+        raise SystemExit(f"déploiement juge refusé: {created}")
+    try:
+        _api("POST", f"/workflows/{wid}/activate", {})
+        time.sleep(4)
+        with urllib.request.urlopen(GOLDEN["n8n_url"].rstrip("/") + "/webhook/" + path,
+                                    timeout=60, context=CTX) as r:
+            out = json.loads(r.read())
+        return out.get("emails") or []
+    finally:
+        _api("POST", f"/workflows/{wid}/deactivate", {})
+        _api("DELETE", f"/workflows/{wid}")
+
+
+def judge(limit: int = 15, semantic: bool = True) -> None:
+    emails = fetch_recent_emails(limit)
+    print(f"{len(emails)} email(s) réels lus dans la boîte de test.\n")
+    hollow_found = []
+    for e in emails:
+        text = f"{e.get('subject', '')}\n{e.get('snippet', '')}"
+        hits = [label for rx, label in HOLLOW_PATTERNS if rx.search(text)]
+        verdict = "CREUX" if hits else "ok"
+        print(f"[{verdict:>5}] « {e.get('subject', '')[:60]} »")
+        for h in hits:
+            print(f"        - {h}")
+        if hits:
+            hollow_found.append({"subject": e.get("subject", ""),
+                                 "snippet": e.get("snippet", "")[:200],
+                                 "problems": hits})
+    # étage sémantique : Gemini juge la promesse vs le contenu (via le serveur Fluxo)
+    if semantic and hollow_found is not None and emails:
+        sys.path.insert(0, str(HERE.parent / "site"))
+        try:
+            import server  # noqa: E402
+            sample = json.dumps(emails[:10], ensure_ascii=False)[:6000]
+            out = server._gen_capped(
+                "Voici des emails produits par des workflows automatiques. Pour chacun, "
+                "dis en une ligne s'il est COMPLET (toutes les infos promises par son "
+                "sujet sont présentes et substantielles) ou CREUX (champs vides, "
+                "placeholders, données de test brutes). Réponds en liste : sujet -> "
+                "verdict -> ce qui manque.\n\n" + sample, server.FLASH, cap=90)
+            print("\n=== Avis sémantique (Gemini/Flash) ===")
+            print((out or "(indisponible)")[:1500])
+        except Exception as ex:  # noqa: BLE001
+            print("juge sémantique indisponible:", str(ex)[:100])
+    # leçons
+    if hollow_found:
+        with open(HERE / "lessons_queue.jsonl", "a") as lf:
+            for h in hollow_found:
+                lf.write(json.dumps({
+                    "ts": int(time.time()), "ask": f"[substance] {h['subject'][:120]}",
+                    "model": "output-judge",
+                    "issues": [{"node": "livrable", "status": "substance",
+                                "msg": "; ".join(h["problems"])[:140]}],
+                }, ensure_ascii=False) + "\n")
+        print(f"\n{len(hollow_found)} livrable(s) creux versé(s) dans la file de leçons.")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--limit", type=int, default=15)
+    ap.add_argument("--no-semantic", action="store_true")
+    a = ap.parse_args()
+    judge(a.limit, semantic=not a.no_semantic)

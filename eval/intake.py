@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""INTAKE — the admission step: turn a VAGUE client ask into buildable specs.
+
+Given an imperfect request, produce:
+  1. 3-5 clarifying QUESTIONS a novice can answer (multiple choice when possible,
+     zero jargon — same C1-C4 contract as reformulate.py).
+  2. Once answered: the PLAN in plain French (one paragraph, validated ONCE).
+
+Usage:
+    python3 intake.py questions "<vague ask>"
+    python3 intake.py plan "<vague ask>" "<answers>"
+"""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).parent
+sys.path.insert(0, str(HERE))
+from harness import gen_openrouter  # noqa: E402
+
+MODEL = "deepseek/deepseek-v4-flash"
+
+Q_PROMPT = """Tu es l'accueil d'un service qui construit des automatisations pour des gens
+NON techniques. Un client vient d'écrire sa demande. Elle est incomplète/floue.
+
+Ta mission: poser TOUTES les questions nécessaires pour construire exactement ce
+qu'il veut, sans jargon (interdits: workflow, API, node, webhook, JSON, trigger).
+
+NOMBRE DE QUESTIONS — ADAPTATIF:
+- Demande simple: 3 questions. Demande moyenne: 5-6. Système vraiment complexe
+  (plusieurs outils, plusieurs étapes, plusieurs cas): jusqu'à 10-12, GROUPÉES
+  par thème avec un petit titre (📌 Tes outils / 📌 Le déclenchement / 📌 Le résultat).
+- Jamais de question de remplissage: une question = une ambiguïté réelle qui
+  changerait ce qu'on construit.
+
+RÈGLES:
+- Chaque question attaque UNE ambiguïté réelle de SA demande (pas de questions génériques).
+- Propose des choix a/b/c quand c'est possible (il coche, il n'invente pas).
+- Demande les CONCRETS indispensables: quels outils/comptes il utilise, quel résultat
+  final il veut voir, à quelle fréquence, avec quels exemples précis.
+- Termine par: "Si tu ne sais pas répondre à une question, dis-le, on choisira pour toi."
+
+DEMANDE DU CLIENT:
+{ask}
+
+Réponds avec UNIQUEMENT les questions, numérotées."""
+
+PLAN_PROMPT = """Tu es l'accueil d'un service qui construit des automatisations pour des gens
+NON techniques. D'après la demande initiale et les réponses, écris LE PLAN, clair et
+COMPLET, en français courant (interdits: workflow, API, node, webhook, JSON).
+
+STRUCTURE EXACTE, avec de vrais retours à la ligne (\\n) :
+Ligne 1 : "Voici ce que je mets en place, <quand ça se déclenche> :"
+Puis une LISTE NUMÉROTÉE des étapes dans l'ordre, une par ligne, format "1. <action en
+clair>". N'OUBLIE AUCUNE étape de la demande (chaque source, le filtre, la déduplication,
+le score, le classement, chaque sortie : tableur, email, fichier...). Intègre dans les
+étapes les VALEURS que le client a données (destinataire, seuils, horaire, mots-clés...).
+Puis une ligne "Réglé pour vous : <les valeurs captées + ce qu'on CRÉE automatiquement
+(nouvelle feuille, nouveau dossier) pour que vous n'ayez rien à pointer ni à comprendre>."
+Puis une ligne "Il vous restera juste, en 1 clic au déploiement : <autoriser vos comptes
+(ex : Google) dans leur fenêtre officielle>."
+Termine par "C'est bien ça ?"
+
+Maximum 200 mots. C'est la SEULE validation demandée : elle doit être COMPLÈTE, aucune
+étape ni valeur oubliée.
+
+DEMANDE INITIALE:
+{ask}
+
+RÉPONSES DU CLIENT:
+{answers}
+
+Réponds avec UNIQUEMENT le plan."""
+
+
+CONNECT_PROMPT = """Tu es l'accueil d'un service qui construit des automatisations pour des
+gens NON techniques. À partir de la demande et des réponses du client, liste les
+CONNEXIONS qu'il devra établir (l'écran "connecteurs" affiché pendant qu'on
+construit, pour qu'il prenne de l'avance).
+
+Pour CHAQUE connexion, exactement ce format:
+🔌 <Nom du service> — <pourquoi on en a besoin, 5-10 mots>
+   → <"bouton un-clic: tu cliques Autoriser" OU "clé à coller (60 s): va sur <lien/chemin exact>, crée la clé, colle-la ici">
+
+N'invente pas de services non nécessaires. Si un choix du client évite une
+connexion, ne la liste pas. Termine par: "Tu peux faire ça pendant qu'on
+construit — on te prévient quand tout est prêt."
+
+DEMANDE: {ask}
+RÉPONSES: {answers}
+
+UNIQUEMENT la liste."""
+
+# Version STRUCTURÉE pour l'interface : renvoie du JSON exploitable par des cartes.
+CONNECT_JSON_PROMPT = """Un service construit une automatisation pour un client non technique.
+D'après sa demande et ses réponses, liste les COMPTES/SERVICES à connecter.
+
+Réponds UNIQUEMENT en JSON: un tableau d'objets, chacun:
+{{"service":"Nom lisible","why":"pourquoi, 6-12 mots","type":"oauth" ou "apikey",
+  "link":"URL exacte pour obtenir la clé (vide si oauth)",
+  "field":"libellé du champ à remplir (ex: Clé API OpenAI) — vide si oauth"}}
+
+Règles: type "oauth" pour Google/Slack/Notion/Microsoft (bouton Autoriser, pas de
+clé). type "apikey" pour OpenAI, Mistral, services sans OAuth (mettre le lien
+EXACT vers la page de création de clé). N'invente aucun service inutile.
+
+DEMANDE: {ask}
+RÉPONSES: {answers}
+
+UNIQUEMENT le tableau JSON."""
+
+Q_JSON_PROMPT = """Un service construit des automatisations pour des gens NON techniques.
+Un client a décrit son besoin (avec le contexte de son entreprise). Sa demande est
+incomplète. Pose les questions de clarification NÉCESSAIRES.
+
+Réponds UNIQUEMENT en JSON: un tableau d'objets, chacun:
+{{"q":"la question, sans jargon (interdits: workflow, node, API, webhook, JSON)",
+  "opts":["choix a","choix b","choix c"], "multi":false}}
+
+Règles: 3 à 8 questions selon la complexité. Chaque question attaque UNE vraie
+ambiguïté de SA demande (jamais générique). Toujours 2 à 4 choix concrets par
+question (le client coche). multi=true si plusieurs réponses possibles. NE mets PAS
+d'option "Autre" (l'interface l'ajoute automatiquement).
+IMPÉRATIF — TOUT CE QUI EST TECHNIQUE SE DÉCIDE ICI, EN FRANÇAIS SIMPLE, JAMAIS
+"dans n8n". Le client n'est PAS développeur : il ne doit RIEN avoir à configurer,
+deviner ou pointer plus tard. Passe donc en revue TOUT ce dont l'automatisation a
+besoin et pose une question claire pour CHAQUE valeur propre au client :
+- CHAQUE envoi (email, message) -> l'adresse / le destinataire EXACT.
+- CHAQUE horaire / déclenchement -> quand précisément.
+- CHAQUE seuil, filtre, critère chiffré -> la valeur exacte, en mots simples.
+- CHAQUE source à choisir quand il y a une VRAIE ambiguïté (quel flux, quel site).
+- CHAQUE entrée existante que LUI SEUL connaît (ex: sa liste dans un tableur) -> demande-la.
+DESTINATIONS DE SORTIE (tableur, fichier, dossier) : par défaut on en CRÉE un
+nouveau automatiquement, le client n'a RIEN à pointer. Ne lui demande de choisir un
+document/dossier EXISTANT que s'il l'a explicitement voulu ; dans ce cas, options =
+"Un nouveau, créé pour moi (recommandé)" et "Un existant, je le choisis en 1 clic au
+déploiement" — JAMAIS "je préciserai dans n8n".
+Une valeur non demandée = un champ vide ou un mauvais réglage plus tard. Ne devine
+JAMAIS une valeur propre au client.
+
+DEMANDE ET CONTEXTE:
+{ask}
+
+UNIQUEMENT le tableau JSON."""
+
+MODIFY_Q_PROMPT = """On modifie une automatisation EXISTANTE. Voici ce qu'elle fait
+(les étapes) et la modification demandée par le client.
+
+Tes questions doivent être ORIENTÉES par l'état réel ci-dessous :
+- Si le client veut "corriger / rendre parfait / voir ce qui ne va pas" (audit),
+  base-toi sur les PROBLÈMES DÉTECTÉS : demande les valeurs manquantes (à qui
+  envoyer, quel document, quel seuil...) nécessaires pour les résoudre.
+- Si le client demande un CHANGEMENT précis, pose les questions dont dépend ce
+  changement, en tenant compte des étapes existantes.
+Dans le doute, POSE la question plutôt que de deviner. Renvoie [] SEULEMENT si tout
+est déjà explicite ET qu'aucun problème n'est détecté.
+
+RÈGLE ABSOLUE: JAMAIS de terme ni de nom de champ technique. INTERDIT: webhook,
+redirectURL, inputFieldName, "champ 'X'", node, JSON, API, trigger. Traduis
+TOUJOURS en langage du client (ex: pas "champ 'to'" mais "à quelle adresse
+envoyer ?"). Si un problème détecté est purement technique et que le client n'a
+aucune décision à prendre dessus, NE pose PAS de question (on le corrige tout seul).
+
+OBLIGATOIRE — VALEURS OPÉRATIONNELLES: pour CHAQUE valeur propre au client que la
+correction ou le changement exige et qui n'est ni dans les étapes ni dans la
+demande — email destinataire ou d'envoi, document/feuille précis, URL à
+interroger, canal/destinataire, seuil, horaire — pose une question dédiée qui
+récupère la valeur EXACTE. On ne peut PAS inventer ces valeurs: une question non
+posée = un champ qui restera vide, jamais deviné. Pour ces questions-là, ajoute
+toujours en dernière option "Je préciserai plus tard".
+
+Réponds UNIQUEMENT en JSON: tableau d'objets {{"q":"question sans jargon",
+"opts":["choix a","choix b"],"multi":false}}. Maximum 4 questions.
+
+ÉTAPES ACTUELLES:
+{summary}
+
+PROBLÈMES DÉTECTÉS DANS L'ÉTAT ACTUEL:
+{diagnosis}
+
+DEMANDE DU CLIENT:
+{instruction}
+
+UNIQUEMENT le tableau JSON (vide [] si tout est clair)."""
+
+SOURCE_PROMPT = """Un client décrit une automatisation. Identifie les SOURCES DE DONNÉES
+EXTERNES qu'elle doit LIRE (sites, API, services d'où proviennent les données à
+récupérer). Pour CHACUNE, dis honnêtement s'il existe une API/URL publique fiable.
+
+Réponds UNIQUEMENT en JSON : un tableau d'objets, chacun :
+{{"need":"ce qu'on veut récupérer, en langage clair",
+  "url":"l'URL d'API publique la plus probable (endpoint réel) pour obtenir cette donnée — on la VÉRIFIERA en l'appelant. \\"\\" seulement si tu ne connais AUCUNE API réelle (source scraping seulement)",
+  "page_url":"l'URL de la PAGE WEB publique où un humain voit cette donnée (même s'il n'y a pas d'API) — on testera si elle est scrapable. \\"\\" si inconnue",
+  "confidence":"high" ou "low",
+  "note":"1 phrase honnête : si pas d'API fiable, dis-le et donne l'alternative RÉELLE (API tierce payante nommée, scraping fragile/contre conditions d'utilisation, ou autre source)"}}
+
+RÈGLES :
+- PRIORITÉ ABSOLUE AUX SOURCES SANS CLÉ. L'utilisateur n'a en général PAS de clé API
+  et n'ira pas créer des comptes partout. Pour chaque besoin, propose TOUJOURS d'abord
+  une API/flux PUBLIC gratuit SANS authentification. GO-TO KEYLESS (tous VÉRIFIÉS sans
+  clé — remplace les <...> par les vraies valeurs) :
+    • Actualités/veille sur un sujet -> Google News RSS https://news.google.com/rss/search?q=<sujet>&hl=fr&gl=FR
+      (sinon : flux RSS du média, Hacker News https://news.ycombinator.com/rss,
+      arXiv http://export.arxiv.org/api/query?search_query=all:<sujet>,
+      Reddit https://www.reddit.com/r/<sub>/hot.json, Dev.to https://dev.to/api/articles,
+      StackExchange https://api.stackexchange.com/2.3/questions?site=stackoverflow&sort=hot)
+    • Météo/environnement -> open-meteo https://api.open-meteo.com/v1/forecast?latitude=<lat>&longitude=<lon>&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&forecast_days=3&timezone=Europe/Paris
+      (air : https://air-quality-api.open-meteo.com/v1/air-quality?... ; séismes USGS
+      https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson ; soleil
+      https://api.sunrise-sunset.org/json?lat=<lat>&lng=<lon>)
+    • Finance/change/éco -> https://api.frankfurter.app/latest?from=EUR&to=USD ;
+      https://open.er-api.com/v6/latest/EUR ; BCE https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml ;
+      Banque Mondiale https://api.worldbank.org/v2/country/<code>/indicator/<ind>?format=json
+    • Crypto -> CoinGecko https://api.coingecko.com/api/v3/simple/price?ids=<id>&vs_currencies=eur ;
+      Binance https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT ;
+      Kraken https://api.kraken.com/0/public/Ticker?pair=XBTUSD ; Blockchain.info https://blockchain.info/ticker
+    • Géo/adresse/pays/IP -> commune+coordonnées+SIREN+INSEE https://geo.api.gouv.fr/communes?nom=<ville>&fields=nom,code,siren,population ;
+      adresse https://api-adresse.data.gouv.fr/search/?q=<texte>&limit=1 ;
+      mondial https://nominatim.openstreetmap.org/search?q=<lieu>&format=json ;
+      pays https://restcountries.com/v3.1/name/<pays> ; IP http://ip-api.com/json/<ip>
+    • Entreprises/SIREN -> https://recherche-entreprises.api.gouv.fr/search?q=<texte>&per_page=1
+    • Open-data FR (portails OpenDataSoft — Fluxo trouve le bon dataset tout seul) ->
+      data.gouv.fr, data.ofgl.fr (finances communes), data.economie.gouv.fr (comptes communes),
+      data.sncf.com, data.ratp.fr, <ville/région>.data..., via /api/explore/v2.1/catalog/datasets/<id>/records
+    • Science/recherche -> CrossRef https://api.crossref.org/works?query=<q> ;
+      OpenAlex https://api.openalex.org/works?search=<q> ;
+      PubMed https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=<q>&retmode=json ;
+      Zenodo https://zenodo.org/api/records?q=<q>
+    • Culture/livres/musique/TV/jeux -> Wikipédia https://fr.wikipedia.org/api/rest_v1/page/summary/<Titre> ;
+      livres https://openlibrary.org/search.json?q=<q> et https://gutendex.com/books?search=<q> ;
+      musique https://api.deezer.com/search?q=<q> et https://itunes.apple.com/search?term=<q> ;
+      séries https://api.tvmaze.com/search/shows?q=<q> ; anime https://api.jikan.moe/v4/anime?q=<q> ;
+      Internet Archive https://archive.org/advancedsearch.php?q=<q>&output=json
+    • Nourriture/santé -> Open Food Facts https://world.openfoodfacts.org/api/v2/product/<code-barres>.json ;
+      santé publique https://disease.sh/v3/covid-19/countries/<pays> ;
+      médicaments https://api.fda.gov/drug/label.json?search=<q> ;
+      essais cliniques https://clinicaltrials.gov/api/v2/studies?query.term=<q>
+    • Espace -> SpaceX https://api.spacexdata.com/v4/launches/latest ;
+      ISS http://api.open-notify.org/iss-now.json ; astres https://api.le-systeme-solaire.net/rest/bodies/<corps>
+    • Transport FR -> via OpenDataSoft (data.sncf.com, data.ratp.fr, transport.data.gouv.fr) ;
+      vélos libre-service : flux GBFS de la ville
+    • Sport -> TheSportsDB https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=<équipe> ;
+      ESPN https://site.api.espn.com/apis/site/v2/sports/<sport>/<ligue>/scoreboard
+    • Utilitaires -> jours fériés https://date.nager.at/api/v3/PublicHolidays/<année>/<pays> ;
+      dictionnaire https://api.dictionaryapi.dev/api/v2/entries/<lang>/<mot>
+  Ne propose une API À CLÉ (qui exige une clé/compte) qu'en TOUT DERNIER RECOURS, s'il
+  n'existe vraiment AUCUNE alternative publique gratuite — et dis-le clairement dans note.
+- PROPOSE une URL candidate dès qu'une API publique réelle existe plausiblement
+  (data.gouv.fr, *.api.gouv.fr, data.ofgl.fr, api officielles, OpenDataSoft...).
+  Le code la testera : si elle ne renvoie pas de vraies données, elle sera marquée
+  "non confirmée" — jamais présentée comme fiable. Donc ne sur-joue pas la prudence.
+- MAIS ne fabrique pas une URL au hasard : propose seulement des endpoints d'API
+  que tu connais réellement. Si tu n'en connais aucun, url="" (mieux vaut ça qu'une URL fausse).
+- Si c'est du scraping seulement (ex : cotes Winamax), url="" et explique dans note.
+- Ne liste QUE les sources de DONNÉES EXTERNES à lire. PAS les destinations (Gmail,
+  Slack, un tableur où on ÉCRIT), PAS les calculs internes, PAS l'IA.
+- Si l'automatisation ne lit aucune donnée externe, renvoie [].
+
+DEMANDE : {ask}
+RÉPONSES DU CLIENT : {answers}
+
+UNIQUEMENT le tableau JSON."""
+
+PROFILE_QUESTIONS = [
+    {"q": "Quel est votre secteur d'activité ?", "key": "secteur",
+     "opts": ["Commerce / e-commerce", "Services / conseil", "Industrie / BTP",
+              "Santé / social", "Public / collectivité", "Autre"]},
+    {"q": "Combien de personnes dans votre structure ?", "key": "taille",
+     "opts": ["Moi seul", "2 à 10", "11 à 50", "Plus de 50"]},
+    {"q": "Quels outils utilisez-vous déjà au quotidien ?", "key": "outils",
+     "opts": ["Google (Gmail, Sheets, Drive)", "Microsoft (Outlook, Excel)",
+              "Un CRM (HubSpot, Pipedrive...)", "WhatsApp / Telegram",
+              "Je ne sais pas trop"], "multi": True},
+    {"q": "Ce que vous automatisez touche-t-il des données sensibles ?",
+     "key": "sensible",
+     "opts": ["Non, données publiques", "Oui, données clients / privées",
+              "Je ne sais pas"]},
+]
+
+
+def main() -> None:
+    mode, ask = sys.argv[1], sys.argv[2]
+    if mode == "questions":
+        out, dt = gen_openrouter(Q_PROMPT.format(ask=ask), MODEL)
+    elif mode == "connectors":
+        out, dt = gen_openrouter(CONNECT_PROMPT.format(ask=ask, answers=sys.argv[3]), MODEL)
+    else:
+        out, dt = gen_openrouter(PLAN_PROMPT.format(ask=ask, answers=sys.argv[3]), MODEL)
+    print(out.strip())
+
+
+if __name__ == "__main__":
+    main()

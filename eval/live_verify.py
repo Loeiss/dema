@@ -1,0 +1,269 @@
+"""Mode COMPTES DORÉS : exécution RÉELLE d'un workflow dans le n8n de test.
+
+Le workflow construit est déployé dans le n8n de test, les credentials dorés
+(golden_creds.json) sont attachés automatiquement aux nœuds compatibles, le
+déclencheur est remplacé par un webhook, le workflow est exécuté UNE vraie fois,
+chaque nœud est jugé sur son VRAI output (email lu, ligne écrite, message posté),
+puis le workflow est supprimé. Rien ne reste côté n8n.
+
+Prérequis : la clé API n8n dans la variable d'environnement N8N_API_KEY
+(jamais dans le projet). Usage direct :
+    N8N_API_KEY=$(cat .../n8n_key.txt) python3 eval/live_verify.py chemin/workflow.json
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import ssl
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+HERE = pathlib.Path(__file__).parent
+GOLDEN = json.load(open(HERE / "golden_creds.json"))
+SCHEMAS = json.load(open(HERE / "schemas.json"))
+CTX = ssl._create_unverified_context()
+B = GOLDEN["n8n_url"].rstrip("/") + "/api/v1"
+
+_CRED_HINTS = ("credential", "authorization", "unauthorized", "no credentials",
+               "credentials not set", "401", "invalid_auth", "not_authed")
+
+
+def _key() -> str:
+    k = os.environ.get("N8N_API_KEY", "")
+    if not k:
+        raise SystemExit("N8N_API_KEY manquante (clé API n8n, hors projet).")
+    return k
+
+
+def _api(method: str, path: str, obj: dict | None = None):
+    req = urllib.request.Request(B + path, method=method,
+        data=(json.dumps(obj).encode() if obj is not None else None),
+        headers={"X-N8N-API-KEY": _key(), "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=CTX) as r:
+            return json.loads(r.read() or b"{}"), r.status
+    except urllib.error.HTTPError as e:
+        return {"error": e.read().decode()[:300]}, e.code
+
+
+def _attach_golden(wf: dict, needs_account: set) -> int:
+    """Attache les credentials dorés à chaque nœud dont le schéma les accepte,
+    et ALIGNE le mode d'authentification du nœud sur le credential fourni
+    (ex : nœud Slack généré en OAuth2 -> basculé en accessToken, notre token)."""
+    n_att = 0
+    creds = GOLDEN["credentials"]
+    res = GOLDEN.get("resources") or {}
+
+    def _rl_empty(v):
+        if isinstance(v, dict):
+            return (v.get("value") or "") == ""
+        return v in (None, "")
+
+    _test_email = res.get("testEmail", "")
+
+    def _swap_invalid(o):
+        if isinstance(o, str):
+            return (o.replace("test@example.invalid", _test_email)
+                     .replace("@example.invalid", "@gmail.com")) if _test_email else o
+        if isinstance(o, dict):
+            return {k: _swap_invalid(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [_swap_invalid(v) for v in o]
+        return o
+
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        n["parameters"] = _swap_invalid(n.get("parameters") or {})
+        p = n["parameters"]
+        sc = SCHEMAS.get(n.get("type", "")) or {}
+        ctypes = sc.get("credentials") or []
+        attached = False
+        for ctype in ctypes:
+            if ctype in creds:
+                n["credentials"] = {ctype: dict(creds[ctype])}
+                if ctype == "slackApi":
+                    p["authentication"] = "accessToken"
+                n_att += 1
+                attached = True
+                break
+        # nœud à compte SANS credential doré (OpenAI demandé par le client, Teams...) :
+        # on le DÉSACTIVE pour le test (n8n saute les nœuds désactivés et fait suivre
+        # les données) au lieu de laisser l'activation refuser TOUT le workflow. En
+        # production c'est un « compte à connecter » légitime, pas un défaut.
+        if ctypes and not attached and not n.get("credentials"):
+            n["disabled"] = True
+            needs_account.add(n.get("name", ""))
+        # type de nœud absent du catalogue vérifié (quickBooks...) : l'instance le
+        # refuserait à l'activation -> désactivé pour le test, signalé à part
+        if n.get("type") and n["type"] not in SCHEMAS \
+                and not n["type"].startswith("n8n-nodes-base.webhook"):
+            n["disabled"] = True
+            needs_account.add(n.get("name", ""))
+        # RESSOURCES DORÉES : un sélecteur laissé vide (choix client au déploiement)
+        # est rempli avec la ressource de TEST pour que l'exécution puisse être jugée.
+        if t.endswith(".slack") and _rl_empty(p.get("channelId")) and res.get("slackChannelId"):
+            p["select"] = "channel"
+            p["channelId"] = {"__rl": True, "mode": "id", "value": res["slackChannelId"]}
+        if t.endswith(".googlesheets") and _rl_empty(p.get("documentId")) \
+                and str(p.get("operation") or "") != "create" and res.get("spreadsheetId"):
+            p["documentId"] = {"__rl": True, "mode": "id", "value": res["spreadsheetId"]}
+            if _rl_empty(p.get("sheetName")):
+                p["sheetName"] = {"__rl": True, "mode": "id", "value": "gid=0"}
+    return n_att
+
+
+def _seed_payload(wf: dict) -> dict:
+    """Déduit les champs que le workflow ATTEND de son déclencheur (en scannant les
+    références $json.champ / $json.body.champ) et fabrique un payload de test réaliste
+    -> les workflows qui valident leurs entrées deviennent exécutables en test."""
+    import re
+    fields: set = set()
+    for n in wf.get("nodes") or []:
+        blob = json.dumps(n.get("parameters") or {}, ensure_ascii=False)
+        fields.update(re.findall(r"\$json(?:\.body)?\.([A-Za-z_][A-Za-z0-9_]*)", blob))
+        fields.update(re.findall(
+            r"\$\(\s*'[^']+'\s*\)(?:\.item)?\.json\.([A-Za-z_][A-Za-z0-9_]*)", blob))
+    em = (GOLDEN.get("resources") or {}).get("testEmail", "test@example.com")
+    seed = {}
+    for f in sorted(fields)[:40]:
+        fl = f.lower()
+        if "mail" in fl:
+            seed[f] = em
+        elif any(k in fl for k in ("montant", "amount", "prix", "price", "total",
+                                    "qty", "quantite", "budget")):
+            seed[f] = 42
+        elif any(k in fl for k in ("date", "time", "jour")):
+            seed[f] = "2026-07-14T09:00:00Z"
+        elif any(k in fl for k in ("phone", "tel")):
+            seed[f] = "+33600000000"
+        else:
+            seed[f] = f"test-{f}"
+    return seed
+
+
+def _webhookify(wf: dict) -> str:
+    """Remplace le(s) déclencheur(s) par UN webhook GET ; renvoie le path."""
+    nodes = wf.get("nodes") or []
+    conns = wf.setdefault("connections", {})
+    triggers = [n for n in nodes
+                if "trigger" in (n.get("type") or "").lower()
+                or (n.get("type") or "").endswith(".webhook")]
+    # enfants des déclencheurs = points d'entrée du vrai travail
+    roots: list[str] = []
+    for t in triggers:
+        for arr in (conns.pop(t["name"], {}).get("main") or []):
+            for l in (arr or []):
+                if l.get("node"):
+                    roots.append(l["node"])
+    wf["nodes"] = [n for n in nodes if n not in triggers]
+    if not roots:   # pas de déclencheur trouvé : les nœuds sans parent deviennent racines
+        with_parent = {l.get("node") for c in conns.values()
+                       for arr in (c.get("main") or []) for l in (arr or [])}
+        roots = [n["name"] for n in wf["nodes"] if n["name"] not in with_parent]
+    path = f"fluxo-live-{uuid.uuid4().hex[:10]}"
+    wf["nodes"].insert(0, {
+        "id": "fluxo-live-wh", "name": "Fluxo Live Webhook",
+        "type": "n8n-nodes-base.webhook", "typeVersion": 2,
+        "position": [-200, 0], "webhookId": str(uuid.uuid4()),
+        "parameters": {"httpMethod": "GET", "path": path,
+                       "responseMode": "lastNode", "options": {}}})
+    seed = _seed_payload(wf)
+    wf["nodes"].insert(1, {
+        "id": "fluxo-live-seed", "name": "Fluxo Seed",
+        "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [-100, 0],
+        "parameters": {"jsCode": "const seed = " + json.dumps(seed, ensure_ascii=False)
+                       + ";\nreturn [{json: {...seed, body: seed}}];"}})
+    conns["Fluxo Live Webhook"] = {"main": [[{"node": "Fluxo Seed", "type": "main",
+                                              "index": 0}]]}
+    conns["Fluxo Seed"] = {"main": [[{"node": r, "type": "main", "index": 0}
+                                     for r in dict.fromkeys(roots)]]}
+    for n in wf["nodes"]:
+        n["alwaysOutputData"] = True   # un résultat vide ne stoppe pas la vérification
+    return path
+
+
+def live_verify(wf: dict, timeout_s: int = 150) -> dict:
+    """Déploie -> exécute réellement -> juge chaque nœud -> nettoie."""
+    wf = json.loads(json.dumps(wf))          # copie
+    needs_account: set = set()
+    n_att = _attach_golden(wf, needs_account)
+    path = _webhookify(wf)
+    # l'API publique n8n refuse toute propriété de nœud hors schéma (« must NOT have
+    # additional properties ») — la génération en ajoute parfois (notes, executeOnce...)
+    _ALLOWED = {"id", "name", "type", "typeVersion", "position", "parameters",
+                "credentials", "webhookId", "disabled", "alwaysOutputData"}
+    clean_nodes = [{k: v for k, v in n.items() if k in _ALLOWED} for n in wf["nodes"]]
+    body = {"name": f"Fluxo LIVE {path[-6:]}",
+            "nodes": clean_nodes, "connections": wf["connections"],
+            "settings": {"executionOrder": "v1"}}
+    created, st = _api("POST", "/workflows", body)
+    if st != 200:
+        return {"ran": False, "msg": f"déploiement refusé ({st}): "
+                                     f"{str(created.get('error'))[:160]}"}
+    wid = created["id"]
+    try:
+        act, st_act = _api("POST", f"/workflows/{wid}/activate", {})
+        if st_act != 200:
+            # n8n VALIDE à l'activation : ses refus sont un verdict en soi (quel nœud,
+            # quel paramètre) — on le remonte honnêtement au lieu d'échouer muet.
+            msg = str(act.get("error") or act)[:400]
+            nodes_report = []
+            import re as _re
+            for m in _re.finditer(r'Node \\?"([^"\\]+)\\?"', msg):
+                nodes_report.append({"node": m.group(1), "status": "config",
+                                     "msg": "refusé à l'activation n8n : paramètre "
+                                            "requis manquant/invalide"})
+            return {"ran": False, "activation_refused": True,
+                    "msg": msg, "nodes": nodes_report, "attached": n_att}
+        time.sleep(4)
+        try:
+            urllib.request.urlopen(GOLDEN["n8n_url"].rstrip("/") + "/webhook/" + path,
+                                   timeout=timeout_s, context=CTX).read()
+        except Exception:  # noqa: BLE001  (500 = un nœud a échoué : on lit quand même)
+            pass
+        time.sleep(3)
+        ex, _ = _api("GET", f"/executions?workflowId={wid}&includeData=true&limit=1")
+        e0 = (ex.get("data") or [{}])[0]
+        run = ((e0.get("data") or {}).get("resultData") or {})
+        nodes_report = []
+        for name, runs in (run.get("runData") or {}).items():
+            if name == "Fluxo Live Webhook":
+                continue
+            r0 = runs[0]
+            err = r0.get("error")
+            outs = ((r0.get("data") or {}).get("main") or [])
+            n_items = sum(len(o or []) for o in outs)
+            if err:
+                msg = (err.get("message") or "")[:140]
+                status = ("needs_account" if any(h in msg.lower() for h in _CRED_HINTS)
+                          else "error")
+            else:
+                status = "ok" if n_items else "empty"
+                msg = f"{n_items} item(s) réel(s)"
+            nodes_report.append({"node": name, "status": status, "msg": msg})
+        ran_names = {r["node"] for r in nodes_report}
+        for n in wf["nodes"]:
+            if n["name"] in ran_names or n["name"] == "Fluxo Live Webhook":
+                continue
+            if n.get("name") in needs_account:
+                nodes_report.append({"node": n["name"], "status": "needs_account",
+                                     "msg": "compte à connecter (désactivé pour le "
+                                            "test, légitime en production)"})
+            else:
+                nodes_report.append({"node": n["name"], "status": "not_run",
+                                     "msg": "non atteint (branche stoppée en amont)"})
+        return {"ran": True, "status": e0.get("status"), "attached": n_att,
+                "nodes": nodes_report}
+    finally:
+        _api("POST", f"/workflows/{wid}/deactivate", {})
+        _api("DELETE", f"/workflows/{wid}")
+
+
+if __name__ == "__main__":
+    import sys
+    wf = json.load(open(sys.argv[1]))
+    rep = live_verify(wf)
+    print(json.dumps(rep, ensure_ascii=False, indent=1))

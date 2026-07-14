@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Se connecter · Fluxo</title>
+<script>/* déjà connecté -> redirection AVANT affichage (zéro flash) */
+if(localStorage.fluxo_user){ location.replace('projets.html'); }</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <a class="logo" href="index.html">Flux<span>o</span></a>
+  <div class="links">
+    <a href="app.html">Créer</a>
+    <a href="securite.html">Sécurité</a>
+    <a href="credits.html">Crédits</a>
+  </div>
+</nav>
+
+<div class="wrap" style="max-width:420px">
+  <div class="card" style="padding:38px;text-align:center">
+    <h3 style="font-size:26px;margin-bottom:6px">Bienvenue sur Fluxo</h3>
+    <p class="muted" style="margin-bottom:26px">Connectez-vous pour créer vos automatisations.</p>
+
+    <!-- Vrai bouton Google (rendu par Google si l'ID client est configuré) -->
+    <div id="gbtn" style="display:flex;justify-content:center;margin-bottom:10px"></div>
+    <!-- Repli / démo si pas encore d'ID client -->
+    <button class="social" id="gfallback" onclick="social('Google')">
+      <span class="g">G</span> Continuer avec Google</button>
+
+    <div class="sep"><span>ou</span></div>
+
+    <input type="email" id="email" placeholder="vous@entreprise.fr" style="margin-bottom:10px">
+    <input type="password" id="pass" placeholder="Mot de passe" style="margin-bottom:16px">
+    <button style="width:100%" onclick="mailLogin()">Continuer par mail</button>
+
+    <p class="small" style="margin-top:18px">En continuant, vous acceptez nos <a href="securite.html">conditions</a> et notre politique de données.</p>
+  </div>
+</div>
+
+<footer>
+  <span>Fluxo</span>
+  <a href="securite.html">Sécurité et données</a>
+</footer>
+
+<style>
+.social{width:100%;background:#fff;color:var(--ink);border:1px solid var(--line);
+  display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:10px;
+  font-size:15px;font-weight:500}
+.social:hover{background:#e8e8ec;opacity:1}
+.social span{width:22px;height:22px;border-radius:5px;display:flex;align-items:center;
+  justify-content:center;font-weight:700;font-size:14px;color:#fff}
+.social .g{background:#4285F4}.social .f{background:#1877F2}
+.social .a{background:#000}.social .a:after{content:"";display:block;width:11px;height:11px;
+  background:#fff;-webkit-mask:radial-gradient(circle at 60% 40%,#000 42%,transparent 43%);mask:none}
+.sep{display:flex;align-items:center;gap:12px;margin:20px 0;color:var(--muted);font-size:13px}
+.sep:before,.sep:after{content:"";flex:1;height:1px;background:var(--line)}
+</style>
+
+<script src="config.js"></script>
+<script src="chooser.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+function done(who){
+  localStorage.fluxo_user = who;
+  if(!localStorage.credits) localStorage.credits = 8000;
+  // affiliation : l'inscription via un lien ?ref=... crédite le parrain
+  try{
+    const pending = localStorage.fluxo_ref_pending;
+    if(pending){
+      const refs = JSON.parse(localStorage.fluxo_refs||'[]');
+      refs.push({who, ref:pending, date:new Date().toISOString().slice(0,10)});
+      localStorage.fluxo_refs = JSON.stringify(refs);
+      localStorage.removeItem('fluxo_ref_pending');
+    }
+  }catch(e){}
+  location.href = 'projets.html';   // on atterrit sur "Mes automatisations"
+}
+// Repli / démo (sélecteur maison) tant qu'il n'y a pas d'ID client Google
+function social(p){
+  openChooser({ provider:p, appName:'Fluxo', onPick:(email)=> done(email) });
+}
+function mailLogin(){
+  const e = document.getElementById('email').value;
+  if(!e.includes('@')){ alert('Entrez une adresse mail valide.'); return; }
+  done(e);
+}
+
+// --- VRAI Google Identity Services ---
+function decodeJwt(t){ try{ return JSON.parse(atob(t.split('.')[1])); }catch(e){ return {}; } }
+function onGoogleCredential(resp){
+  const info = decodeJwt(resp.credential);   // email, name, picture, verifiés par Google
+  if(info.email){ done(info.email); }
+}
+function initGoogle(){
+  const id = (window.FLUXO_CONFIG||{}).GOOGLE_CLIENT_ID;
+  if(!id || !window.google){ return; }        // pas configuré -> on garde le repli
+  document.getElementById('gfallback').style.display = 'none';  // cache le faux
+  google.accounts.id.initialize({ client_id: id, callback: onGoogleCredential });
+  google.accounts.id.renderButton(document.getElementById('gbtn'),
+    { theme:'outline', size:'large', width:340, text:'continue_with', locale:'fr' });
+  google.accounts.id.prompt();                 // affiche aussi le One Tap si dispo
+}
+// attend le chargement de la librairie Google
+window.addEventListener('load', ()=>{ let n=0; const t=setInterval(()=>{
+  if(window.google && window.google.accounts){ clearInterval(t); initGoogle(); }
+  if(++n>40) clearInterval(t); }, 100); });
+</script>
+
+<script src="layout.js"></script>
+</body>
+</html>

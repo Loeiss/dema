@@ -1,0 +1,1850 @@
+[
+ {
+  "name": "Dev.to API",
+  "url": "https://dev.to/api/articles?per_page=3",
+  "intent": "Fetch recent developer articles",
+  "format": "JSON",
+  "sample": "[{\"type_of\":\"article\",\"id\":4100283,\"title\":\"Should I quit IT or just live through the burnout?\",\"slug\":\"should-i-quit-it-or-just-live-through-the-burnout-1gng\"}]",
+  "note": "Returns 3+ articles per request. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "Bloomberg Markets RSS",
+  "url": "https://feeds.bloomberg.com/markets/news.rss",
+  "intent": "Market news and financial updates",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Bloomberg Markets</title>...",
+  "note": "Returns 3+ articles per feed. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "Ars Technica RSS",
+  "url": "https://feeds.arstechnica.com/arstechnica/index",
+  "intent": "Tech news and technology articles",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\" standalone=\"no\"?><rss version=\"2.0\"><channel><title>Ars Technica</title>...",
+  "note": "Returns 22+ articles per feed. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "Slashdot RSS",
+  "url": "https://slashdot.org/slashdot.xml",
+  "intent": "Tech news and discussion topics",
+  "format": "XML",
+  "sample": "<?xml version=\"1.0\"?><backslash xmlns:backslash=\"https://slashdot.org/backslash.dtd\"><story><title>OpenAI's CEO...</title>...",
+  "note": "Returns 15+ stories per feed. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "GitHub Search API",
+  "url": "https://api.github.com/search/repositories?q=language:python+stars:%3E5000&sort=stars&per_page=3",
+  "intent": "Search GitHub repositories",
+  "format": "JSON",
+  "sample": "{\"total_count\":2141,\"incomplete_results\":false,\"items\":[{\"id\":54346799,\"name\":\"public-apis\"}]}",
+  "note": "Returns 3+ repositories per request. Total count: 2141. No auth required. HTTP 200. Unauthenticated rate limit ~10 req/min.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "NPR Topics Technology RSS",
+  "url": "https://feeds.npr.org/1019/rss.xml",
+  "intent": "NPR technology news articles",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>NPR Topics: Technology</title>...",
+  "note": "Returns 10+ articles per feed. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "StackExchange API",
+  "url": "https://api.stackexchange.com/2.3/questions?site=stackoverflow&sort=hot&order=desc&pagesize=3",
+  "intent": "Fetch hot Stack Overflow questions",
+  "format": "JSON",
+  "sample": "{\"items\":[{\"tags\":[\"c\",\"visual-studio\"],\"question_id\":79979700,\"title\":\"...\"}]}",
+  "note": "Returns 3+ questions per request. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "OpenLibrary API",
+  "url": "https://openlibrary.org/search.json?title=python&limit=3",
+  "intent": "Search books by title",
+  "format": "JSON",
+  "sample": "{\"numFound\":4798,\"docs\":[{\"author_key\":[\"OL411267A\"],\"title\":\"Learning Python\",\"first_publish_year\":1999}]}",
+  "note": "Returns 3+ books per request. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "Wikidata API",
+  "url": "https://www.wikidata.org/w/api.php?action=query&format=json&list=random&nrlimit=3",
+  "intent": "Get random Wikidata entities",
+  "format": "JSON",
+  "sample": "{\"query\":{\"random\":[{\"id\":15200203,\"ns\":0,\"title\":\"Q13523863\"}]}}",
+  "note": "Returns 1+ random items per request. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "Wikipedia API",
+  "url": "https://en.wikipedia.org/w/api.php?action=query&format=json&list=random&nrlimit=3",
+  "intent": "Get random Wikipedia pages",
+  "format": "JSON",
+  "sample": "{\"query\":{\"random\":[{\"id\":81057727,\"ns\":15,\"title\":\"Category talk:Multiple units of Spain\"}]}}",
+  "note": "Returns 1+ random pages per request. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "Hacker News RSS",
+  "url": "https://news.ycombinator.com/rss",
+  "intent": "Top stories from Hacker News",
+  "format": "RSS/XML",
+  "sample": "<rss version=\"2.0\"><channel><title>Hacker News</title><item><title>Write code like a human will maintain it</title>...",
+  "note": "Returns 1+ stories per feed. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "MacRumors RSS",
+  "url": "https://feeds.macrumors.com/MacRumors-Front",
+  "intent": "Apple and Mac news",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>MacRumors</title>...",
+  "note": "Returns 20+ articles per feed. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "The Verge Atom Feed",
+  "url": "https://www.theverge.com/rss/index.xml",
+  "intent": "Technology and consumer tech news",
+  "format": "Atom/XML",
+  "sample": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><title type=\"text\">The Verge</title>...",
+  "note": "Returns 10+ articles per feed. No auth required. HTTP 200.",
+  "domain": "Actualites & veille"
+ },
+ {
+  "name": "Open-Meteo Weather Forecast API",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&daily=temperature_2m_max&forecast_days=3",
+  "intent": "Daily weather forecast with temperature max",
+  "format": "JSON",
+  "sample": "{\"daily\":{\"time\":[\"2026-07-10\",\"2026-07-11\",\"2026-07-12\"],\"temperature_2m_max\":[35.3,36.0,36.5]},...}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo Air Quality API",
+  "url": "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=48.85&longitude=2.35&hourly=pm10",
+  "intent": "Hourly air quality data with PM10 measurements",
+  "format": "JSON",
+  "sample": "{\"hourly\":{\"time\":[\"2026-07-10T00:00\",...],\"pm10\":[9.2,9.4,...]},...}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "USGS Earthquake API (GeoJSON)",
+  "url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&limit=3&orderby=time",
+  "intent": "Recent earthquake data in GeoJSON format",
+  "format": "GeoJSON",
+  "sample": "{\"type\":\"FeatureCollection\",\"features\":[{\"properties\":{\"mag\":2.6,\"place\":\"28 km NNE of Aleneva, Alaska\",...},...}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Sunrise-Sunset API",
+  "url": "https://api.sunrise-sunset.org/json?lat=48.85&lng=2.35",
+  "intent": "Sunrise, sunset, and twilight times for given coordinates",
+  "format": "JSON",
+  "sample": "{\"results\":{\"sunrise\":\"3:56:30 AM\",\"sunset\":\"7:55:31 PM\",\"solar_noon\":\"11:56:01 AM\",...}}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "7Timer Astronomy API",
+  "url": "https://www.7timer.info/bin/astro.php?lon=2.35&lat=48.85&ac=0&unit=metric&output=json",
+  "intent": "Astronomical data including cloud cover, seeing, transparency",
+  "format": "JSON",
+  "sample": "{\"product\":\"astro\",\"dataseries\":[{\"timepoint\":3,\"cloudcover\":9,\"seeing\":2,\"temp2m\":29,...}]}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "7Timer Civil Space Weather API",
+  "url": "http://www.7timer.info/bin/civil.php?lon=2.35&lat=48.85&output=json",
+  "intent": "Civil weather and atmospheric conditions including cloud cover, temperature, weather type",
+  "format": "JSON",
+  "sample": "{\"product\":\"civil\",\"dataseries\":[{\"timepoint\":3,\"cloudcover\":9,\"temp2m\":29,\"weather\":\"cloudyday\",...}]}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo Current Weather API",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&current=temperature_2m,weather_code",
+  "intent": "Current temperature and weather code at specified location",
+  "format": "JSON",
+  "sample": "{\"current\":{\"time\":\"2026-07-10T15:30\",\"temperature_2m\":35.3,\"weather_code\":1},...}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo Historical Archive API",
+  "url": "https://archive-api.open-meteo.com/v1/archive?latitude=48.85&longitude=2.35&start_date=2024-01-01&end_date=2024-01-02&daily=temperature_2m_max,precipitation_sum",
+  "intent": "Historical weather data for specified date range",
+  "format": "JSON",
+  "sample": "{\"daily\":{\"time\":[\"2024-01-01\",\"2024-01-02\"],\"temperature_2m_max\":[9.7,11.7],\"precipitation_sum\":[3.60,12.50]}}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo Elevation API",
+  "url": "https://api.open-meteo.com/v1/elevation?latitude=48.85&longitude=2.35",
+  "intent": "Elevation data for specified coordinates",
+  "format": "JSON",
+  "sample": "{\"elevation\":[46.0]}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo UV Index API",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&hourly=uv_index",
+  "intent": "Hourly UV index measurements",
+  "format": "JSON",
+  "sample": "{\"hourly\":{\"time\":[\"2026-07-10T00:00\",...],\"uv_index\":[0.00,0.00,...]},...}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo Extended Weather Parameters API",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&daily=apparent_temperature_max,wind_speed_10m_max",
+  "intent": "Daily apparent temperature and wind speed data",
+  "format": "JSON",
+  "sample": "{\"daily\":{\"time\":[\"2026-07-10\",...],\"apparent_temperature_max\":[34.2,...],\"wind_speed_10m_max\":[16.1,...]}}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo Weather Code & Precipitation API",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&daily=weather_code,precipitation_probability_max",
+  "intent": "Daily weather codes and precipitation probability",
+  "format": "JSON",
+  "sample": "{\"daily\":{\"time\":[\"2026-07-10\",...],\"weather_code\":[3,...],\"precipitation_probability_max\":[13,...]}}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo Sunshine & Precipitation Hours API",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&daily=sunshine_duration,precipitation_hours",
+  "intent": "Daily sunshine duration and precipitation hours",
+  "format": "JSON",
+  "sample": "{\"daily\":{\"time\":[\"2026-07-10\",...],\"sunshine_duration\":[54305.21,...],\"precipitation_hours\":[0.0,...]}}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "Open-Meteo Current Weather Object API",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&current_weather=true",
+  "intent": "Current weather object with temperature, wind, and weather code",
+  "format": "JSON",
+  "sample": "{\"current_weather\":{\"time\":\"2026-07-10T15:30\",\"temperature\":35.3,\"windspeed\":12.5,\"is_day\":1,\"weathercode\":1}}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "USGS Earthquake Recent Feeds",
+  "url": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson",
+  "intent": "All earthquakes from past hour in GeoJSON format",
+  "format": "GeoJSON",
+  "sample": "{\"type\":\"FeatureCollection\",\"metadata\":{\"count\":7,...},\"features\":[{\"properties\":{\"mag\":2.6,...},...}]}",
+  "domain": "Meteo & environnement"
+ },
+ {
+  "name": "European Central Bank (ECB) Daily Exchange Rates",
+  "url": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
+  "intent": "Returns daily EUR/forex exchange rates in XML format (27+ currency pairs). Keyless, 200 OK, valid structured data.",
+  "format": "XML with Cube elements containing currency and rate attributes",
+  "sample": "USD/EUR: 1.1430, JPY/EUR: 185.02, GBP/EUR: 0.85155",
+  "note": "Official ECB API. Lightweight, reliable. Updated daily. No auth required.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "CoinGecko - Crypto Price by Currency",
+  "url": "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=eur,usd",
+  "intent": "Real-time crypto prices (Bitcoin confirmed) by multiple fiat currencies. Keyless, returns JSON.",
+  "format": "JSON object {crypto_id: {currency: price}}",
+  "sample": "{\"bitcoin\":{\"eur\":55955,\"usd\":63976}}",
+  "note": "Free tier available but subject to rate limits (429 after ~5 rapid requests). Reliable when not rate-limited. No API key required for basic queries.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "CoinGecko - Global Cryptocurrency Data",
+  "url": "https://api.coingecko.com/api/v3/global",
+  "intent": "Global crypto market cap, dominance, volume, and 24h changes. Keyless, returns JSON.",
+  "format": "JSON with nested 'data' object containing market aggregates",
+  "sample": "total_market_cap, market_cap_percentage, btc_dominance, etc.",
+  "note": "Subject to same rate limits as other CoinGecko endpoints. No auth required.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "CoinGecko - Supported Fiat Currencies",
+  "url": "https://api.coingecko.com/api/v3/simple/supported_vs_currencies",
+  "intent": "List of all fiat and crypto currencies supported by CoinGecko price endpoints. Keyless.",
+  "format": "JSON array of currency symbols [\"btc\",\"eth\",\"usd\",\"eur\",...]",
+  "sample": "58 currencies including crypto IDs and fiat codes",
+  "note": "Lightweight reference endpoint. Subject to rate limits.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "CoinGecko - Crypto Market Chart (1 day)",
+  "url": "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days=1",
+  "intent": "Historical 24h OHLCV data for Bitcoin (or any coin). Returns prices, market caps, volumes.",
+  "format": "JSON with prices, market_caps, volumes arrays (hourly data)",
+  "sample": "289 price points over 24 hours",
+  "note": "Time-series data with high granularity. Subject to rate limits.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "CoinGecko - Cryptocurrency Exchanges",
+  "url": "https://api.coingecko.com/api/v3/exchanges?per_page=5",
+  "intent": "Paginated list of crypto exchanges with trade volumes. Keyless, 200 OK confirmed.",
+  "format": "JSON array of exchange objects with metadata",
+  "sample": "974 total exchanges available across pages",
+  "note": "Returns paginated results. Subject to rate limits. No auth required.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "ExchangeRate-API (v6) - Latest Exchange Rates",
+  "url": "https://open.er-api.com/v6/latest/EUR",
+  "intent": "Current EUR forex rates against 160+ currencies. Keyless, 200 OK, JSON response.",
+  "format": "JSON {rates: {currency: rate}, base_currency: \"EUR\"}",
+  "sample": "EUR/USD: 1.143096",
+  "note": "Free tier available. No API key required. Reliable and frequently updated.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "Coinranking - Top Cryptocurrencies",
+  "url": "https://api.coinranking.com/v2/coins?limit=10",
+  "intent": "Ranked cryptocurrency list with market cap, price, 24h change. Keyless, 200 OK.",
+  "format": "JSON {data: {coins: [...], stats: {...}}}",
+  "sample": "Bitcoin, Ethereum, and top 8 others with full market metrics",
+  "note": "Free tier available. No API key required. Paginated results available.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "World Bank - Countries List",
+  "url": "https://api.worldbank.org/v2/country?format=json&per_page=10",
+  "intent": "List of all countries/regions with metadata (capital, region, income level). Keyless, 200 OK.",
+  "format": "JSON array [metadata, [country objects]]",
+  "sample": "Aruba, Afghanistan, Andorra, etc. with region, income, coordinates",
+  "note": "World Bank public API. Paginated. No auth required. Stable endpoint.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "World Bank - Indicators List",
+  "url": "https://api.worldbank.org/v2/indicators?format=json&per_page=5",
+  "intent": "World Bank development indicators (GDP, poverty, health, education, etc.). Keyless, 200 OK.",
+  "format": "JSON array [metadata, [indicator objects]]",
+  "sample": "Poverty Headcount ($1.90 a day), Gini coefficient, life expectancy, etc.",
+  "note": "Public API for 1000+ indicators. Paginated. No auth required.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "Countries Now - All Countries & Cities",
+  "url": "https://countriesnow.space/api/v0.1/countries",
+  "intent": "Complete list of 227 countries with ISO codes and cities. Keyless, 200 OK.",
+  "format": "JSON {error: false, data: [{iso2, iso3, country, cities: [...]}]}",
+  "sample": "Afghanistan (AF/AFG), Albania, etc. with nested city lists",
+  "note": "Free, no auth. Reliable for geo-reference data.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "Countries Now - Population Data (1960-2018)",
+  "url": "https://countriesnow.space/api/v0.1/countries/population",
+  "intent": "Historical population data for 263 countries/regions from 1960-2018. Keyless, 200 OK.",
+  "format": "JSON {error: false, data: [{country, code, populationCounts: [{year, value}]}]}",
+  "sample": "Arab World, Africa Eastern & Pacific, etc. with annual counts",
+  "note": "Time-series demographic data. Free, no auth. Historical scope (1960-2018).",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "GitHub API - Public Repositories (GDP Dataset)",
+  "url": "https://api.github.com/repos/datasets/gdp",
+  "intent": "Metadata for datasets/gdp repo (country/regional/world GDP in current USD). Public GitHub repo.",
+  "format": "JSON with repo metadata (name, description, stars, forks, etc.)",
+  "sample": "87 stars, description: 'Country, regional and world GDP in current US Dollars'",
+  "note": "Keyless for public repos. 200 OK. Can access CSV data via raw.githubusercontent.com. 60 req/hr unauthenticated limit.",
+  "domain": "Finance change economie"
+ },
+ {
+  "name": "CoinGecko Simple Price",
+  "url": "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum&vs_currencies=eur",
+  "intent": "Get current BTC/ETH prices in EUR",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "CoinGecko Trending",
+  "url": "https://api.coingecko.com/api/v3/search/trending",
+  "intent": "Get trending cryptocurrencies",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "CoinGecko Market Data",
+  "url": "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=5&page=1",
+  "intent": "Get market cap ranked coins",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "CoinGecko Derivatives",
+  "url": "https://api.coingecko.com/api/v3/derivatives",
+  "intent": "Get derivatives market data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "CoinGecko Exchanges",
+  "url": "https://api.coingecko.com/api/v3/exchanges?per_page=5&page=1",
+  "intent": "Get exchange list and info",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Blockchain.info Ticker",
+  "url": "https://blockchain.info/ticker",
+  "intent": "Get BTC exchange rates",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Blockchain.info Stats",
+  "url": "https://blockchain.info/stats?format=json",
+  "intent": "Get blockchain statistics",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Blockchain.info Latest Block",
+  "url": "https://blockchain.info/latestblock?format=json",
+  "intent": "Get latest Bitcoin block info",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Binance Ticker",
+  "url": "https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT",
+  "intent": "Get current BTCUSDT price",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Binance 24h Ticker",
+  "url": "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT",
+  "intent": "Get 24h BTCUSDT statistics",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Binance Klines (OHLCV)",
+  "url": "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=5",
+  "intent": "Get hourly OHLCV candles",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Binance Order Book (Depth)",
+  "url": "https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=5",
+  "intent": "Get order book snapshot",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Binance Recent Trades",
+  "url": "https://api.binance.com/api/v3/trades?symbol=BTCUSDT&limit=5",
+  "intent": "Get recent executed trades",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Binance Exchange Info",
+  "url": "https://api.binance.com/api/v3/exchangeInfo",
+  "intent": "Get exchange trading rules",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Binance Futures Funding Rate",
+  "url": "https://fapi.binance.com/fapi/v1/fundingRate?symbol=BTCUSDT&limit=5",
+  "intent": "Get perpetual funding rates",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Binance Futures 24h Ticker",
+  "url": "https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=BTCUSDT",
+  "intent": "Get futures 24h statistics",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Kraken OHLC",
+  "url": "https://api.kraken.com/0/public/OHLC?pair=XBTUSDT&interval=1",
+  "intent": "Get OHLC candle data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Kraken Ticker",
+  "url": "https://api.kraken.com/0/public/Ticker?pair=XBTUSDT",
+  "intent": "Get Kraken ticker data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Kraken Order Book",
+  "url": "https://api.kraken.com/0/public/Depth?pair=XBTUSDT&count=5",
+  "intent": "Get Kraken order book",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Kraken Assets",
+  "url": "https://api.kraken.com/0/public/Assets",
+  "intent": "Get supported assets list",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Kraken Asset Pairs",
+  "url": "https://api.kraken.com/0/public/AssetPairs",
+  "intent": "Get tradable pairs",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Bitfinex Ticker",
+  "url": "https://api-pub.bitfinex.com/v2/ticker/tBTCUSD",
+  "intent": "Get Bitfinex BTC/USD ticker",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Bitfinex All Tickers",
+  "url": "https://api-pub.bitfinex.com/v2/tickers?symbols=tBTCUSD,tETHUSD",
+  "intent": "Get multiple ticker data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Huobi Global Merged Market",
+  "url": "https://api.huobi.pro/market/detail/merged?symbol=btcusdt",
+  "intent": "Get merged market data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Kucoin Level 1 Order Book",
+  "url": "https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=BTC-USDT",
+  "intent": "Get level 1 order book",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Bybit Market Tickers",
+  "url": "https://api.bybit.com/v5/market/tickers?category=spot&symbol=BTCUSDT",
+  "intent": "Get spot market tickers",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Coinbase Exchange Rates",
+  "url": "https://api.coinbase.com/v2/exchange-rates?currency=USD",
+  "intent": "Get fiat/crypto exchange rates",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Coinbase Products",
+  "url": "https://api.exchange.coinbase.com/products",
+  "intent": "Get tradable products list",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Coinbase Product Ticker",
+  "url": "https://api.exchange.coinbase.com/products/BTC-USD/ticker",
+  "intent": "Get product ticker data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Coinbase Order Book Level 1",
+  "url": "https://api.exchange.coinbase.com/products/BTC-USD/book?level=1",
+  "intent": "Get level 1 order book",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Gemini Public Ticker",
+  "url": "https://api.gemini.com/v1/pubticker/btcusd",
+  "intent": "Get Gemini ticker",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Gate.io Tickers Multi",
+  "url": "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT",
+  "intent": "Get specific pair tickers",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Gate.io All Tickers",
+  "url": "https://api.gateio.ws/api/v4/spot/tickers",
+  "intent": "Get all spot tickers",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Upbit Market Ticker",
+  "url": "https://api.upbit.com/v1/ticker?markets=KRW-BTC",
+  "intent": "Get KRW-BTC ticker",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Bitstamp Ticker",
+  "url": "https://www.bitstamp.net/api/ticker/",
+  "intent": "Get Bitstamp ticker",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "OKEx Market Tickers",
+  "url": "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT",
+  "intent": "Get market tickers",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "OKEx Public Instruments",
+  "url": "https://www.okx.com/api/v5/public/instruments?instType=SPOT&limit=10",
+  "intent": "Get tradable instruments",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Crypto.com Tickers",
+  "url": "https://api.crypto.com/v2/public/get-ticker?instrument_name=BTC_USD",
+  "intent": "Get crypto.com ticker",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "CoinPaprika Ticker",
+  "url": "https://api.coinpaprika.com/v1/tickers/btc-bitcoin",
+  "intent": "Get Bitcoin ticker data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "CoinPaprika Coin Info",
+  "url": "https://api.coinpaprika.com/v1/coins/btc-bitcoin",
+  "intent": "Get coin information",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "CoinPaprika Global",
+  "url": "https://api.coinpaprika.com/v1/global",
+  "intent": "Get global statistics",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "CoinPaprika Exchanges",
+  "url": "https://api.coinpaprika.com/v1/exchanges/binance",
+  "intent": "Get exchange information",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "DefiLlama Protocols",
+  "url": "https://api.llama.fi/protocols",
+  "intent": "Get DeFi protocol data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "DefiLlama Stablecoins",
+  "url": "https://stablecoins.llama.fi/stablecoins",
+  "intent": "Get stablecoin data",
+  "format": "JSON",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Solana RPC",
+  "url": "https://api.mainnet-beta.solana.com",
+  "intent": "Access Solana blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Arbitrum RPC",
+  "url": "https://arb1.arbitrum.io/rpc",
+  "intent": "Access Arbitrum blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Optimism RPC",
+  "url": "https://mainnet.optimism.io",
+  "intent": "Access Optimism blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "BSC RPC",
+  "url": "https://bsc-dataseed1.binance.org",
+  "intent": "Access Binance Smart Chain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Gnosis Chain RPC",
+  "url": "https://rpc.gnosischain.com",
+  "intent": "Access Gnosis Chain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Polkadot RPC",
+  "url": "https://rpc.polkadot.io",
+  "intent": "Access Polkadot blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Avalanche RPC",
+  "url": "https://api.avax.network/ext/bc/C/rpc",
+  "intent": "Access Avalanche C-Chain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Near RPC",
+  "url": "https://rpc.mainnet.near.org",
+  "intent": "Access Near Protocol",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Celo RPC",
+  "url": "https://forno.celo.org",
+  "intent": "Access Celo blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "zkSync RPC",
+  "url": "https://mainnet.era.zksync.io",
+  "intent": "Access zkSync Era",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Moonbeam RPC",
+  "url": "https://rpc.api.moonbeam.network",
+  "intent": "Access Moonbeam blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Astar RPC",
+  "url": "https://rpc.astar.network",
+  "intent": "Access Astar blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Sui RPC",
+  "url": "https://fullnode.mainnet.sui.io",
+  "intent": "Access Sui blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Mantle RPC",
+  "url": "https://rpc.mantle.xyz",
+  "intent": "Access Mantle blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Scroll RPC",
+  "url": "https://rpc.scroll.io",
+  "intent": "Access Scroll blockchain",
+  "format": "JSON-RPC",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Cosmos Hub Latest Block",
+  "url": "https://rest.cosmos.directory/cosmoshub/cosmos/base/tendermint/v1beta1/blocks/latest",
+  "intent": "Get Cosmos Hub block data",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Cosmos Hub IBC Channels",
+  "url": "https://rest.cosmos.directory/cosmoshub/ibc/core/channel/v1/channels",
+  "intent": "Get IBC channel information",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Cosmos Hub Validators",
+  "url": "https://rest.cosmos.directory/cosmoshub/cosmos/staking/v1beta1/validators?pagination.limit=1",
+  "intent": "Get validator information",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Osmosis Latest Block",
+  "url": "https://rest.cosmos.directory/osmosis/cosmos/base/tendermint/v1beta1/blocks/latest",
+  "intent": "Get Osmosis block data",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Juno Latest Block",
+  "url": "https://rest.cosmos.directory/juno/cosmos/base/tendermint/v1beta1/blocks/latest",
+  "intent": "Get Juno block data",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Kava Latest Block",
+  "url": "https://rest.cosmos.directory/kava/cosmos/base/tendermint/v1beta1/blocks/latest",
+  "intent": "Get Kava block data",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Axelar Latest Block",
+  "url": "https://rest.cosmos.directory/axelar/cosmos/base/tendermint/v1beta1/blocks/latest",
+  "intent": "Get Axelar block data",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Terra Latest Block",
+  "url": "https://rest.cosmos.directory/terra/cosmos/base/tendermint/v1beta1/blocks/latest",
+  "intent": "Get Terra block data",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Sei Latest Block",
+  "url": "https://rest.cosmos.directory/sei/cosmos/base/tendermint/v1beta1/blocks/latest",
+  "intent": "Get Sei block data",
+  "format": "JSON REST",
+  "domain": "Crypto"
+ },
+ {
+  "name": "Nominatim OpenStreetMap",
+  "url": "https://nominatim.openstreetmap.org/search",
+  "intent": "Geocoding (address to coordinates) and reverse geocoding for any location worldwide",
+  "format": "JSON with place metadata (coordinates, OSM ID, address components, bounding box)",
+  "sample": "?q=chartres&format=json&limit=1",
+  "note": "No key required, no rate limit enforcement visible, returns structured JSON with location data including lat/lon, address type, importance score",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "API-Adresse Data.Gouv.fr",
+  "url": "https://api-adresse.data.gouv.fr/search/",
+  "intent": "French address geocoding from national address database",
+  "format": "GeoJSON FeatureCollection with address components and coordinates",
+  "sample": "?q=paris+france&limit=3",
+  "note": "No key required, no authentication, returns full GeoJSON with street-level detail including postcodes, city codes, district info",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "Geo.API.Gouv.fr Communes",
+  "url": "https://geo.api.gouv.fr/communes",
+  "intent": "French commune (municipality) data including population, codes, geometry",
+  "format": "JSON array with nom, code, population, geometry",
+  "sample": "?nom=chartres&fields=nom,code,population&limit=1",
+  "note": "No key required, returns structured JSON with French administrative divisions and population data",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "IP-API.com",
+  "url": "http://ip-api.com/json/",
+  "intent": "IP geolocation with country, city, ISP, timezone lookup",
+  "format": "JSON with country, city, timezone, ISP, coordinates when available",
+  "sample": "?fields=query,country,city,isp,timezone",
+  "note": "No key required for basic queries, returns geolocation data (tested from Morocco IP 105.157.84.140)",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "IfConfig.co JSON",
+  "url": "https://ifconfig.co/json",
+  "intent": "Detect caller IP with country, region, city, timezone, ASN details",
+  "format": "JSON with IP decimal, country_iso, region, city, coordinates, timezone, ASN",
+  "sample": "Full response without parameters",
+  "note": "No key required, comprehensive IP geolocation and AS information included",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "Geolocation-DB.com",
+  "url": "https://geolocation-db.com/json/",
+  "intent": "IP geolocation with country, state, city, coordinates",
+  "format": "JSON with country code/name, city, postal, coordinates, IPv4",
+  "sample": "/8.8.8.8",
+  "note": "No key required, returns country-level geolocation for IP addresses",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "Wikidata API",
+  "url": "https://www.wikidata.org/w/api.php",
+  "intent": "Query Wikidata knowledge base for structured data on entities",
+  "format": "JSON with entity data including labels, descriptions, claims in multiple languages",
+  "sample": "?action=wbgetentities&ids=Q142&format=json",
+  "note": "No key required, returns rich structured data for entities (tested with Q142=France)",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "OpenStreetMap API",
+  "url": "https://www.openstreetmap.org/api/0.6/capabilities",
+  "intent": "Read OSM data capabilities and schema (nodes, ways, relations, changesets)",
+  "format": "XML with API version, area limits, element quotas, settings",
+  "sample": "/capabilities",
+  "note": "No key required, returns API metadata and configuration",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "Photon Geocoder (Komoot)",
+  "url": "https://photon.komoot.io/api/",
+  "intent": "Reverse and forward geocoding with priority to OSM locations",
+  "format": "GeoJSON FeatureCollection with address, coordinates, OpenStreetMap metadata",
+  "sample": "?q=chartres&limit=1&lon=2.3&lat=48.8",
+  "note": "No key required, returns structured GeoJSON with location priority weighting",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "API.Country.is",
+  "url": "https://api.country.is/",
+  "intent": "Quick IP to country code lookup",
+  "format": "Minimal JSON with ip and country ISO code",
+  "sample": "/105.157.84.140",
+  "note": "No key required, ultra-lightweight country lookup (returns {'ip':'105.157.84.140','country':'MA'})",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "RIPE NCC STAT API",
+  "url": "https://stat.ripe.net/data/",
+  "intent": "BGP routing and IP resource statistics for regions/countries",
+  "format": "JSON with metadata, query results, process time, caching info",
+  "sample": "country-asns/data.json?resource=FR",
+  "note": "No key required, returns detailed routing statistics with ASN lists for countries",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "Wikidata SPARQL Endpoint",
+  "url": "https://query.wikidata.org/sparql",
+  "intent": "Complex queries on Wikidata knowledge graph via SPARQL",
+  "format": "JSON with SPARQL result bindings (head.vars and results.bindings)",
+  "sample": "?query=SELECT...&format=json",
+  "note": "No key required, returns SPARQL query results for linked data relationships",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "BNF Data SPARQL",
+  "url": "https://data.bnf.fr/sparql",
+  "intent": "French National Library linked data queries via SPARQL",
+  "format": "JSON with SPARQL result bindings and URIs",
+  "sample": "?query=SELECT...&format=json",
+  "note": "No key required, returns French cultural/bibliographic data via SPARQL",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "Wikipedia API",
+  "url": "https://en.wikipedia.org/w/api.php",
+  "intent": "Query Wikipedia content, search, page info, and text",
+  "format": "JSON with query results, page metadata, text extracts",
+  "sample": "?action=query&titles=France&format=json",
+  "note": "No key required, returns Wikipedia page metadata and content",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "Commons Wikimedia API",
+  "url": "https://commons.wikimedia.org/w/api.php",
+  "intent": "Query Wikimedia Commons media files and metadata",
+  "format": "JSON with file metadata, upload date, user info, licensing",
+  "sample": "?action=query&list=random&rnnamespace=6&rnlimit=1&format=json",
+  "note": "No key required, returns random Wikimedia Commons file metadata",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "REST Countries (GitHub)",
+  "url": "https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json",
+  "intent": "Global country reference data including names, codes, currencies, languages, capitals",
+  "format": "JSON array with complete country profiles",
+  "sample": "Full dataset",
+  "note": "No key required, static JSON file with all countries (currencies, IDD codes, regions, capitals, coordinates)",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "Postcodes.io",
+  "url": "https://api.postcodes.io/postcodes/",
+  "intent": "UK postcode lookup with detailed geographic and administrative data",
+  "format": "JSON with postcode, coordinates, districts, constituencies, NHS regions, electoral regions",
+  "sample": "/EC1A1BB",
+  "note": "No key required, returns comprehensive UK administrative and geographic data by postcode",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "CKAN Demo",
+  "url": "https://demo.ckan.org/api/3/action/package_search",
+  "intent": "Open data package search (works on demo instance, results vary)",
+  "format": "JSON with facets, count, search results",
+  "sample": "?q=geo",
+  "note": "No key required, returns CKAN API response (demo instance may have limited data)",
+  "domain": "Geo pays cartes IP"
+ },
+ {
+  "name": "SIRENE - Recherche Entreprises",
+  "url": "https://recherche-entreprises.api.gouv.fr/search?q=chartres&per_page=1",
+  "intent": "Business/Company directory search",
+  "format": "JSON (results array with SIREN, company names, establishment counts)",
+  "note": "HTTP 200, keyless, no auth required, structured data returned",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "OFGL - Local Government Finances",
+  "url": "https://data.ofgl.fr/api/explore/v2.1/catalog/datasets/ofgl-base-communes/records?limit=1",
+  "intent": "Municipal financial data and administrative boundaries",
+  "format": "JSON (paginated results with commune finances, regions, departments)",
+  "note": "HTTP 200, keyless, filtering by commune name works, 22M+ records",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.Economie.gouv - Municipal Accounts 2023-2024",
+  "url": "https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/comptes-individuels-des-communes-fichier-global-2023-2024/records?limit=1",
+  "intent": "Individual commune financial accounts and revenue data",
+  "format": "JSON (fiscal year, dept, income, taxes, municipal charges)",
+  "note": "HTTP 200, keyless, 69K+ records available",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Service-Public - L'Annuaire Administration",
+  "url": "https://api-lannuaire.service-public.fr/api/explore/v2.1/catalog/datasets/api-lannuaire-administration/records?limit=1",
+  "intent": "French public administration directory (CCAS, etc.)",
+  "format": "JSON (admin org names, SIRET, contact info, opening hours)",
+  "note": "HTTP 200, keyless, 94K+ records, includes social action centers",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.gouv.fr - Organizations Catalog",
+  "url": "https://www.data.gouv.fr/api/1/organizations/?page=1&page_size=1",
+  "intent": "Government data organizations and publishers",
+  "format": "JSON (org names, business numbers, descriptions, creation dates)",
+  "note": "HTTP 200, keyless, pagination supported",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.gouv.fr - Datasets Catalog",
+  "url": "https://www.data.gouv.fr/api/1/datasets/?page=1&page_size=1",
+  "intent": "French government open datasets registry",
+  "format": "JSON (dataset metadata, access type, created_at, descriptions)",
+  "note": "HTTP 200, keyless, pagination supported",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Geo.api.gouv.fr - Communes",
+  "url": "https://geo.api.gouv.fr/communes?limit=1",
+  "intent": "Geographic data for French communes",
+  "format": "JSON array (commune name, code, postal codes, population, SIREN)",
+  "note": "HTTP 200, keyless, supports boost parameter for population ranking",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.culture.gouv - Datasets Catalog",
+  "url": "https://data.culture.gouv.fr/api/explore/v2.1/catalog/datasets?limit=5",
+  "intent": "Cultural heritage and archives datasets",
+  "format": "JSON (158 datasets with field definitions, visibility, descriptions)",
+  "note": "HTTP 200, keyless, no records in first dataset (has_records: false)",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.sncf - Datasets Catalog",
+  "url": "https://data.sncf.com/api/explore/v2.1/catalog/datasets?limit=1",
+  "intent": "SNCF (railway) transport and financial datasets",
+  "format": "JSON (167 datasets with field schemas: id, name, type, description)",
+  "note": "HTTP 200, keyless, financial and operational data available",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.ratp - Air Quality Catalog",
+  "url": "https://data.ratp.fr/api/explore/v2.1/catalog/datasets?limit=1",
+  "intent": "RATP (Paris metro) air quality monitoring datasets",
+  "format": "JSON (25 datasets, datetime fields, pollutant measurements NO2/N2 in µg.m-3)",
+  "note": "HTTP 200, keyless, timeseries environmental data",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "OFGL - Paris Municipal Records",
+  "url": "https://data.ofgl.fr/api/explore/v2.1/catalog/datasets/ofgl-base-communes/records?limit=2&refine=com_name:Paris",
+  "intent": "Detailed Paris budget and administrative data",
+  "format": "JSON (7633 Paris records with regional, departmental, budget data)",
+  "note": "HTTP 200, keyless, refine parameter works, filters by commune name",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.sncf - Financial Records (Stocks 2017)",
+  "url": "https://data.sncf.com/api/explore/v2.1/catalog/datasets/stocks-2017-cco/records?limit=1",
+  "intent": "SNCF 2017 financial stock data",
+  "format": "JSON (24 records: id, year, date, accounting poste, brut/net amounts)",
+  "note": "HTTP 200, keyless, structured financial records",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.ratp - Air Quality Hourly Records (Franklin Roosevelt)",
+  "url": "https://data.ratp.fr/api/explore/v2.1/catalog/datasets/qualite-de-lair-mesuree-dans-la-station-franklin-d-roosevelt-2021-maintenant/records?limit=1",
+  "intent": "Hourly air quality measurements at Paris metro station",
+  "format": "JSON (47946 records: datetime, NO, NO2, O3, CO2, temp, humidity in µg.m-3)",
+  "note": "HTTP 200, keyless, timeseries environmental monitoring data",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Geo.api.gouv - Communes with Population Boost",
+  "url": "https://geo.api.gouv.fr/communes?limit=3&boost=population",
+  "intent": "Geographic communes data prioritized by population",
+  "format": "JSON array (communes with demographic priority ordering)",
+  "note": "HTTP 200, keyless, ranking/boost parameter supported",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "Data.loire-atlantique - Datasets Catalog",
+  "url": "https://data.loire-atlantique.fr/api/explore/v2.1/catalog/datasets?limit=1",
+  "intent": "Loire-Atlantique regional open data (346 tourism/accommodation datasets)",
+  "format": "JSON (field schemas: id, raison_sociale, address, description)",
+  "note": "HTTP 200, keyless, regional government open data",
+  "domain": "Gouvernement open-data FR"
+ },
+ {
+  "name": "CrossRef API",
+  "url": "https://api.crossref.org/works",
+  "intent": "Search academic works, citations, DOIs",
+  "format": "JSON",
+  "sample": "?query=climate&rows=2",
+  "note": "610k+ climate results, structured metadata",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "OpenAlex Works API",
+  "url": "https://api.openalex.org/works",
+  "intent": "Search scholarly publications with citations",
+  "format": "JSON",
+  "sample": "?search=large+language+model&per-page=2",
+  "note": "3.7M+ results, rich author/venue/OA metadata",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "NCBI PubMed eSearch",
+  "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+  "intent": "Search biomedical literature",
+  "format": "JSON",
+  "sample": "?db=pubmed&term=cancer&retmode=json&retmax=2",
+  "note": "5.6M+ cancer papers, PMID retrieval",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "NCBI PubMed eSummary",
+  "url": "https://www.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+  "intent": "Get article summaries by PMID",
+  "format": "JSON",
+  "sample": "?db=pubmed&id=42429102,42429096&retmode=json",
+  "note": "Full metadata: authors, dates, DOIs, abstracts",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "NCBI eInfo",
+  "url": "https://www.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi",
+  "intent": "Query NCBI database schema and indexing fields",
+  "format": "JSON",
+  "sample": "?db=pubmed&retmode=json",
+  "note": "40.8M PubMed articles, searchable fields list",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "FigShare API",
+  "url": "https://api.figshare.com/v2/articles",
+  "intent": "Search research data, datasets, supplementary files",
+  "format": "JSON",
+  "sample": "?search=machine+learning&limit=2",
+  "note": "Datasets, figures, theses; complete metadata",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "Zenodo API",
+  "url": "https://zenodo.org/api/records",
+  "intent": "Search open science repository (CERN)",
+  "format": "JSON",
+  "sample": "?q=ai&size=2",
+  "note": "Preprints, data, software; DOI/CreativeCommons links",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "DBLP Computer Science Bibliography",
+  "url": "https://dblp.org/search/publ/api",
+  "intent": "Search CS publications, conferences, venues",
+  "format": "JSON",
+  "sample": "?q=machine+learning&format=json",
+  "note": "91k+ ML results, author/venue/year structured",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "OpenAlex Concepts API",
+  "url": "https://api.openalex.org/concepts",
+  "intent": "Search research topics and concepts",
+  "format": "JSON",
+  "sample": "?search=climate&per-page=2",
+  "note": "86 climate concepts, Wikidata integration, citation counts",
+  "domain": "Science recherche"
+ },
+ {
+  "name": "Wikipedia API REST (French)",
+  "url": "https://fr.wikipedia.org/api/rest_v1/page/summary/Chartres",
+  "intent": "Keyless API returning structured article summaries",
+  "format": "JSON",
+  "sample": "Returns article title, summary, coordinates, images, metadata",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "OpenLibrary Search API",
+  "url": "https://openlibrary.org/search.json?q=tolkien&limit=2",
+  "intent": "Keyless API for book searches",
+  "format": "JSON",
+  "sample": "Returns works, author info, editions, cover images, ISBNs",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "OpenLibrary Books API",
+  "url": "https://openlibrary.org/api/books?bibkeys=ISBN:0451524934&jscmd=details",
+  "intent": "Keyless API for book details by ISBN",
+  "format": "JSONP/JSON",
+  "sample": "Returns book metadata, descriptions, ISBNs, publishers, authors",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "Deezer Search API",
+  "url": "https://api.deezer.com/search?q=eminem&limit=2",
+  "intent": "Keyless API for music/track searches",
+  "format": "JSON",
+  "sample": "Returns tracks, artists, albums, preview URLs, rankings",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "TV Maze API",
+  "url": "https://api.tvmaze.com/search/shows?q=girls",
+  "intent": "Keyless API for TV show searches",
+  "format": "JSON",
+  "sample": "Returns show info, ratings, genres, network details, images",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "Jikan (MyAnimeList) API",
+  "url": "https://api.jikan.moe/v4/anime?query=Attack%20on%20Titan",
+  "intent": "Keyless API for anime searches",
+  "format": "JSON",
+  "sample": "Returns anime titles, scores, episodes, airing dates, synopsis",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "Internet Archive Search API",
+  "url": "https://archive.org/advancedsearch.php?q=eminem&output=json",
+  "intent": "Keyless API for archive content searches",
+  "format": "JSON",
+  "sample": "Returns documents, metadata, collections, creators, descriptions",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "Discogs API",
+  "url": "https://api.discogs.com/database/search?q=eminem&type=release",
+  "intent": "Keyless API for music release/vinyl searches",
+  "format": "JSON",
+  "sample": "Returns releases, formats, labels, genres, barcodes, vinyl info",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "PokéAPI",
+  "url": "https://pokeapi.co/api/v2/pokemon/pikachu",
+  "intent": "Keyless API for Pokemon data",
+  "format": "JSON",
+  "sample": "Returns Pokemon abilities, stats, forms, cries, experience data",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "GitHub API (Public Repos)",
+  "url": "https://api.github.com/repos/torvalds/linux",
+  "intent": "Keyless API for public repository metadata",
+  "format": "JSON",
+  "sample": "Returns repo stats, URLs, licenses, contributors, fork/star counts",
+  "domain": "Culture livres musique TV"
+ },
+ {
+  "name": "Open Food Facts API v2",
+  "url": "https://world.openfoodfacts.org/api/v2/product/3017620422003.json",
+  "intent": "Food product database lookup with metadata, ingredients, and categories",
+  "format": "JSON",
+  "sample": "{\"code\":\"3017620422003\",\"product\":{\"_id\":\"3017620422003\",\"generic_name\":\"Pâte à tartiner aux noisettes et au cacao\",\"abbreviated_product_name\":\"Nutella t.400\"},\"status\":1,\"status_verbose\":\"product found\"}",
+  "note": "No auth required; gracefully handles invalid products; some products lack detailed nutrition",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "Disease.sh COVID-19 Data",
+  "url": "https://disease.sh/v3/covid-19/countries/france",
+  "intent": "Epidemiological data: COVID-19 cases, deaths, recovery rates by country",
+  "format": "JSON",
+  "sample": "{\"country\":\"France\",\"cases\":40138560,\"deaths\":167642,\"recovered\":39970918,\"population\":65584518,\"casesPerOneMillion\":612013}",
+  "note": "Real-time health data; returns 404 on invalid country (expected)",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "OpenFDA Drug Labels",
+  "url": "https://api.fda.gov/drug/label.json?limit=1",
+  "intent": "Pharmaceutical safety data: active ingredients, dosage, adverse effects, FDA approvals",
+  "format": "JSON",
+  "sample": "{\"meta\":{\"disclaimer\":\"Do not rely on openFDA to make decisions regarding medical care\"},\"results\":[{\"active_ingredient\":\"...\",\"dosage_and_administration\":\"...\",\"do_not_use\":\"...\"}]}",
+  "note": "Federal data source; includes medical disclaimers; requires limit parameter",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "ClinicalTrials.gov API",
+  "url": "https://clinicaltrials.gov/api/v2/studies?query.cond=diabetes&pageSize=1&format=json",
+  "intent": "Clinical trial registry: research studies, protocols, organizations, patient outcomes",
+  "format": "JSON",
+  "sample": "{\"studies\":[{\"protocolSection\":{\"identificationModule\":{\"nctId\":\"NCT07104383\",\"briefTitle\":\"VK2735 for Weight Management Type 2 Diabetes Phase 3\",\"organization\":{\"fullName\":\"Viking Therapeutics, Inc.\"}}}}]}",
+  "note": "Comprehensive medical research data; supports pagination and condition queries",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "PubChem Compound Search",
+  "url": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/water/JSON",
+  "intent": "Chemical/molecular data: compound structures, atoms, bonds, coordinates",
+  "format": "JSON",
+  "sample": "{\"PC_Compounds\":[{\"id\":{\"id\":{\"cid\":962}},\"atoms\":{\"aid\":[1,2,3],\"element\":[8,1,1]},\"bonds\":{\"aid1\":[1,1],\"aid2\":[2,3],\"order\":[1,1]}}]}",
+  "note": "NIH source; highly structured chemical data for pharmaceuticals",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "RxNAV Drug Search",
+  "url": "https://rxnav.nlm.nih.gov/REST/approximateTerm.json?term=aspirin&maxEntries=1",
+  "intent": "Drug name resolution: pharmaceutical identifiers (RxNorm codes), sources, rankings",
+  "format": "JSON",
+  "sample": "{\"approximateGroup\":{\"candidate\":[{\"rxcui\":\"1191\",\"name\":\"Aspirin\",\"score\":\"10.37\",\"source\":\"USP\"}]}}",
+  "note": "National Library of Medicine data; supports fuzzy matching and multiple sources",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "TheMealDB Recipe Database",
+  "url": "https://www.themealdb.com/api/json/v1/1/random.php",
+  "intent": "Recipe/nutrition education: meal instructions, ingredients, categories, regional cuisine",
+  "format": "JSON",
+  "sample": "{\"meals\":[{\"idMeal\":\"52842\",\"strMeal\":\"Broccoli & Stilton soup\",\"strCategory\":\"Starter\",\"strArea\":\"British\",\"strInstructions\":\"Heat the rapeseed oil...\"}]}",
+  "note": "Free test key built-in; no activation required despite versioned endpoint",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "TheCocktailDB",
+  "url": "https://www.thecocktaildb.com/api/json/v1/1/random.php",
+  "intent": "Beverage recipes: cocktail instructions, ingredients, classifications",
+  "format": "JSON",
+  "sample": "{\"drinks\":[{\"idDrink\":\"12127\",\"strDrink\":\"Sazerac\",\"strCategory\":\"Ordinary Drink\",\"strInstructions\":\"Rinse a chilled old-fashioned glass...\"}]}",
+  "note": "Same platform as TheMealDB; free test key works without signup",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "Wikidata Entity API",
+  "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&titles=Vitamin&sites=enwiki&format=json",
+  "intent": "Health concept definitions: vitamins, nutrients, diseases (structured knowledge graph)",
+  "format": "JSON",
+  "sample": "{\"entities\":{\"Q34956\":{\"id\":\"Q34956\",\"labels\":{\"en\":{\"value\":\"vitamin\"}},\"descriptions\":{\"en\":{\"value\":\"organic compound...\"}}}},\"success\":1}",
+  "note": "Wikipedia-backed multilingual structured data; supports entity linking",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "Open-Meteo Weather API",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.87&longitude=2.29&current=temperature_2m",
+  "intent": "Weather data: temperature, timezone, geographic coordinates (health context)",
+  "format": "JSON",
+  "sample": "{\"latitude\":48.86,\"longitude\":2.2999997,\"timezone\":\"GMT\",\"current\":{\"time\":\"2026-07-10T15:30\",\"temperature_2m\":35.0}}",
+  "note": "No rate limiting; high resolution; supports geographic queries",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "GitHub API (OpenFoodfacts Project)",
+  "url": "https://api.github.com/repos/openfoodfacts/openfoodfacts-server",
+  "intent": "Open-source project metadata: stars, language, license (community health data)",
+  "format": "JSON",
+  "sample": "{\"id\":14111770,\"name\":\"openfoodfacts-server\",\"full_name\":\"openfoodfacts/openfoodfacts-server\",\"private\":false,\"stargazers_count\":...}",
+  "note": "Public API; IP-based rate limiting (not auth required); demonstrates open data ecosystem",
+  "domain": "Nourriture sante"
+ },
+ {
+  "name": "Open Notify - ISS Position",
+  "url": "http://api.open-notify.org/iss-now.json",
+  "intent": "Real-time ISS location (latitude, longitude, timestamp)",
+  "format": "JSON",
+  "fields": [
+   "message",
+   "iss_position.longitude",
+   "iss_position.latitude",
+   "timestamp"
+  ],
+  "sample": "{\"message\":\"success\",\"iss_position\":{\"longitude\":\"5.6867\",\"latitude\":\"-17.4663\"},\"timestamp\":1783697981}",
+  "domain": "Espace astronomie"
+ },
+ {
+  "name": "Open Notify - Astros in Space",
+  "url": "http://api.open-notify.org/astros.json",
+  "intent": "List of active astronauts/cosmonauts in orbit with spacecraft assignment",
+  "format": "JSON",
+  "fields": [
+   "people[].craft",
+   "people[].name",
+   "number",
+   "message"
+  ],
+  "sample": "{\"people\":[{\"craft\":\"ISS\",\"name\":\"Oleg Kononenko\"},{\"craft\":\"Tiangong\",\"name\":\"Li Guangsu\"}],\"number\":12,\"message\":\"success\"}",
+  "domain": "Espace astronomie"
+ },
+ {
+  "name": "CelestRAK - Active Satellites TLE",
+  "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json",
+  "intent": "Complete TLE elements for space stations and orbital objects with ephemeris data",
+  "format": "JSON array",
+  "fields": [
+   "OBJECT_NAME",
+   "OBJECT_ID",
+   "NORAD_CAT_ID",
+   "EPOCH",
+   "MEAN_MOTION",
+   "ECCENTRICITY",
+   "INCLINATION",
+   "RA_OF_ASC_NODE",
+   "ARG_OF_PERICENTER",
+   "MEAN_ANOMALY",
+   "BSTAR"
+  ],
+  "sample": "{\"OBJECT_NAME\":\"ISS (ZARYA)\",\"NORAD_CAT_ID\":25544,\"EPOCH\":\"2026-07-10T03:41:07.908864\",\"MEAN_MOTION\":15.48965714,\"ECCENTRICITY\":0.00066838,\"INCLINATION\":51.6302}",
+  "domain": "Espace astronomie"
+ },
+ {
+  "name": "Where the ISS At - ISS Tracking",
+  "url": "https://api.wheretheiss.at/v1/satellites/25544",
+  "intent": "Real-time ISS position with orbital parameters and visibility data",
+  "format": "JSON",
+  "fields": [
+   "name",
+   "id",
+   "latitude",
+   "longitude",
+   "altitude",
+   "velocity",
+   "visibility",
+   "footprint",
+   "timestamp",
+   "daynum",
+   "solar_lat",
+   "solar_lon"
+  ],
+  "sample": "{\"name\":\"iss\",\"id\":25544,\"latitude\":-51.598613884432,\"longitude\":-76.270653111892,\"altitude\":433.03573383229,\"velocity\":27554.930610028,\"visibility\":\"daylight\",\"footprint\":4573.1975888576}",
+  "domain": "Espace astronomie"
+ },
+ {
+  "name": "JPL CAD - Close Approach Database",
+  "url": "https://ssd-api.jpl.nasa.gov/cad.api?date-min=2022-01-01&date-max=2022-12-31&dist-max=0.05&limit=10",
+  "intent": "Asteroid/comet close approach data with orbital and collision statistics",
+  "format": "JSON",
+  "fields": [
+   "signature.version",
+   "count",
+   "total",
+   "data[].des",
+   "data[].jd",
+   "data[].cd",
+   "data[].dist",
+   "data[].v_rel",
+   "data[].h"
+  ],
+  "sample": "{\"count\":10,\"total\":1693,\"data\":[[\"2022 AJ1\",\"2\",\"2459580.875887923\",\"2022-Jan-01 09:01\",\"0.00515067131037624\",\"11.1602139720087\",\"27.86\"]]}",
+  "domain": "Espace astronomie"
+ },
+ {
+  "name": "Sky & Telescope RSS Feed",
+  "url": "https://skyandtelescope.org/feed/",
+  "intent": "Live astronomy news, observing guides, and celestial event coverage",
+  "format": "XML/RSS 2.0",
+  "fields": [
+   "item.title",
+   "item.link",
+   "item.pubDate",
+   "item.creator",
+   "item.category",
+   "item.description"
+  ],
+  "sample": "<?xml version=\"1.0\"?><rss><channel><title>Sky & Telescope</title><item><title>This Week's Sky at a Glance, July 10 – 19</title><pubDate>Fri, 10 Jul 2026 08:55:00 +0000</pubDate></item></channel></rss>",
+  "domain": "Espace astronomie"
+ },
+ {
+  "name": "SNCF TGV Max - Horaires et trajets",
+  "url": "https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/tgvmax/records?limit=10",
+  "intent": "Transport schedule data with train numbers, origins, destinations, departure/arrival times",
+  "format": "JSON",
+  "sample": "{\"total_count\": 438430, \"results\": [{\"date\": \"2026-07-16\", \"train_no\": \"3619\", \"entity\": \"PALITO\", \"axe\": \"IC ARO\", \"origine\": \"VIERZON\", \"destination\": \"CAUSSADE(TARN ET GARONNE)\", \"heure_depart\": \"10:09\", \"heure_arrivee\": \"14:39\"}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "Transport.data.gouv - Portail national transport",
+  "url": "https://transport.data.gouv.fr/api/datasets?limit=10",
+  "intent": "Comprehensive transport dataset catalog with metadata, resources, publishers",
+  "format": "JSON",
+  "sample": "Large catalog (2.4MB+) including carpool locations, GTFS, transit networks",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "API Adresse - Géocodage recherche",
+  "url": "https://api-adresse.data.gouv.fr/search/?q=gare&limit=10",
+  "intent": "Geocoding/address search returning GeoJSON features with coordinates and metadata",
+  "format": "GeoJSON (FeatureCollection)",
+  "sample": "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-2.21132,47.28567]},\"properties\":{\"label\":\"Gare 44600 Saint-Nazaire\",\"score\":0.958...}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "RATP - Trafic annuel par station",
+  "url": "https://data.ratp.fr/api/explore/v2.1/catalog/datasets/trafic-annuel-entrant-par-station-du-reseau-ferre-2021/records?limit=10",
+  "intent": "Annual passenger traffic by metro/RER station with rankings and correspondance info",
+  "format": "JSON",
+  "sample": "{\"total_count\": 371, \"results\": [{\"rang\": 1, \"reseau\": \"Métro\", \"station\": \"GARE DU NORD\", \"trafic\": 34503097, \"correspondance_1\": \"4\", \"correspondance_2\": \"5\"}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "RATP - Fontaines eau réseau",
+  "url": "https://data.ratp.fr/api/explore/v2.1/catalog/datasets/fontaines-a-eau-dans-le-reseau-ratp/records?limit=10",
+  "intent": "Water fountain locations in RATP network with coordinates, station info, accessibility",
+  "format": "JSON with geolocation",
+  "sample": "{\"total_count\": 81, \"results\": [{\"ligne\": \"3\", \"station_ou_gare\": \"Métro Gambetta\", \"longitude\": \"2.398237\", \"latitude\": \"48.8649011\", \"adresse\": \"10 Place Gambetta\"}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "RATP - Défibrillateurs réseau",
+  "url": "https://data.ratp.fr/api/explore/v2.1/catalog/datasets/defibrillateurs-du-reseau-ratp/records?limit=10",
+  "intent": "Defibrillator locations in RATP network with coordinates, station, accessibility, availability",
+  "format": "JSON with point_geographique",
+  "sample": "{\"total_count\": 448, \"results\": [{\"lat_coor1\": \"48.8393223\", \"long_coor1\": 2.654561, \"adr_voie\": \"RER A TORCY\", \"point_geographique\": {\"lon\": 2.654561, \"lat\": 48.8393223}}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "RATP - Commerces proximité agréés",
+  "url": "https://data.ratp.fr/api/explore/v2.1/catalog/datasets/commerces-de-proximite-agrees-ratp/records?limit=10",
+  "intent": "Approved proximity shops in RATP network with geocoding, hours, types",
+  "format": "JSON with geocodage_ban",
+  "sample": "{\"total_count\": 911, \"results\": [{\"tco_libelle\": \"café tabac\", \"dea_nom_commerce\": \"Tabac Cika\", \"dea_commune_livraison\": \"Antony\", \"geocodage_ban\": {\"lon\": 2.30498, \"lat\": 48.753581}}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "RATP - Fréquentation La Défense",
+  "url": "https://data.ratp.fr/api/explore/v2.1/catalog/datasets/frequentation-du-pole-de-la-defense-experimentation-lissage-des-heures-de-pointe/records?limit=10",
+  "intent": "Time-series passenger frequency data for La Défense transport hub",
+  "format": "JSON",
+  "sample": "{\"total_count\": 2119, \"results\": [{\"date\": \"2020-01-27\", \"type_jour\": \"JOHV\", \"total\": 372250}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "SNCF - Équipement sécurité caméras",
+  "url": "https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/equipement-surete/records?limit=10",
+  "intent": "Security camera equipment inventory by year and location (stations, trains, regions)",
+  "format": "JSON",
+  "sample": "{\"total_count\": 6, \"results\": [{\"date\": \"2014\", \"nombre_cameras_gare\": 11110.0, \"nombre_cameras_embarquees\": 19640.0}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "SNCF - Investissements Mobilités",
+  "url": "https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/evolution-des-investissements-nets-sncf-mobilites-depuis-1997/records?limit=10",
+  "intent": "Historical SNCF Mobilités investment data since 1997 with financial breakdowns",
+  "format": "JSON",
+  "sample": "{\"total_count\": 22, \"results\": [{\"date\": \"1998\", \"investissements_sncf_mobilites_en_milliards\": 1.1}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "SNCF - Saisines Médiateur",
+  "url": "https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/saisines-avis-mediateur-sncf/records?limit=10",
+  "intent": "Ombudsman cases and satisfaction metrics for SNCF customer disputes",
+  "format": "JSON",
+  "sample": "{\"total_count\": 31, \"results\": [{\"annee\": \"2007\", \"mediateur\": \"Bernard CIEUTAT\", \"nombre_saisines\": 726.0, \"satisfaction_totale\": 37.0}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "SNCF - Revenus groupe",
+  "url": "https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/trajectoire-des-revenus-du-groupe-sncf/records?limit=10",
+  "intent": "Historical SNCF group revenue breakdown by division since 1955",
+  "format": "JSON",
+  "sample": "{\"total_count\": 6, \"results\": [{\"date\": \"2004\", \"total_ca_en_milliards_d_euros\": 22, \"transport_voyageurs_epic\": 6.9, \"fret_epic\": 1.7}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "SNCF - Répartition genre effectif",
+  "url": "https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/repartition-genre-effectif/records?limit=10",
+  "intent": "Gender distribution of SNCF employees by contract type and year",
+  "format": "JSON",
+  "sample": "{\"total_count\": 57, \"results\": [{\"date\": \"2010\", \"contrat_travail\": \"Agents au statut\", \"nombre_d_hommes\": 120621.0, \"nombre_de_femmes\": 25030.0}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "Nominatim OpenStreetMap - Recherche géographique",
+  "url": "https://nominatim.openstreetmap.org/search?q=gare&limit=10&format=json",
+  "intent": "OpenStreetMap place search with coordinates and administrative boundaries",
+  "format": "JSON",
+  "sample": "[{\"place_id\":117822849,\"osm_type\":\"relation\",\"lat\":\"49.6019637\",\"lon\":\"6.1302550\",\"class\":\"boundary\",\"name\":\"Gare\",\"display_name\":\"Gare, Luxembourg, Canton Luxembourg, Lëtzebuerg\"}]",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "API Adresse - Géocodage inverse",
+  "url": "https://api-adresse.data.gouv.fr/reverse/?lon=2.3522&lat=48.8566&limit=1",
+  "intent": "Reverse geocoding returning address details from coordinates",
+  "format": "GeoJSON",
+  "sample": "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[2.352092,48.856737]},\"properties\":{\"type\":\"housenumber\",\"name\":\"8 Place de l'Hôtel de Ville...\",\"city\":\"Paris\"}}]}",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "Ressources SNCF - Catalogue datasets",
+  "url": "https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets?limit=50",
+  "intent": "Complete SNCF dataset catalog with 167 datasets, metadata, fields, features",
+  "format": "JSON (216KB+)",
+  "sample": "Large catalog response with dataset_id, has_records, fields schema, themes, licenses",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "Ressources RATP - Catalogue datasets",
+  "url": "https://data.ratp.fr/api/explore/v2.1/catalog/datasets?limit=50",
+  "intent": "Complete RATP dataset catalog with 25 datasets, metadata, fields, features, attachments",
+  "format": "JSON (103KB+)",
+  "sample": "Catalog with dataset_id, field definitions, accrualperiodicity, temporal coverage, PDFs",
+  "domain": "Transport FR"
+ },
+ {
+  "name": "TheSportsDB",
+  "url": "https://www.thesportsdb.com/api/v1/json/3/searchteams.php?t=Arsenal",
+  "intent": "Sports database API - teams, players, events",
+  "format": "JSON",
+  "sample": "{\"teams\":[{\"idTeam\":\"133604\",\"strTeam\":\"Arsenal\",\"strLeague\":\"English Premier League\",\"intFormedYear\":\"1892\"}]}",
+  "domain": "Sport"
+ },
+ {
+  "name": "ESPN Site API - Soccer Scoreboard",
+  "url": "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/scoreboard",
+  "intent": "Live sports scoreboard and event data",
+  "format": "JSON",
+  "sample": "{\"leagues\":[{\"id\":\"710\",\"name\":\"French Ligue 1\",\"season\":{\"year\":2026}}],\"events\":[...]}",
+  "domain": "Sport"
+ },
+ {
+  "name": "football-data.org API",
+  "url": "https://api.football-data.org/v4/competitions",
+  "intent": "Football/soccer competitions and standings",
+  "format": "JSON",
+  "sample": "{\"count\":188,\"competitions\":[{\"id\":2166,\"name\":\"AFC Champions League\",\"type\":\"CUP\"}]}",
+  "domain": "Sport"
+ },
+ {
+  "name": "ESPN RSS - NFL",
+  "url": "https://www.espn.com/espn/rss/nfl/news",
+  "intent": "NFL news feed",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\"?><rss><channel><title>www.espn.com - NFL</title><item>...</item></channel></rss>",
+  "domain": "Sport"
+ },
+ {
+  "name": "ESPN RSS - Soccer",
+  "url": "https://www.espn.com/espn/rss/soccer/news",
+  "intent": "Soccer/football news feed",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\"?><rss><channel><title>www.espn.com - SOCCER</title></channel></rss>",
+  "domain": "Sport"
+ },
+ {
+  "name": "ESPN RSS - Tennis",
+  "url": "https://www.espn.com/espn/rss/tennis/news",
+  "intent": "Tennis news feed",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\"?><rss><channel><title>www.espn.com - TENNIS</title></channel></rss>",
+  "domain": "Sport"
+ },
+ {
+  "name": "ESPN RSS - MLB",
+  "url": "https://www.espn.com/espn/rss/mlb/news",
+  "intent": "Baseball news feed",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\"?><rss><channel><title>www.espn.com - MLB</title></channel></rss>",
+  "domain": "Sport"
+ },
+ {
+  "name": "ESPN RSS - NBA",
+  "url": "https://www.espn.com/espn/rss/nba/news",
+  "intent": "Basketball news feed",
+  "format": "RSS/XML",
+  "sample": "<?xml version=\"1.0\"?><rss><channel><title>www.espn.com - NBA</title></channel></rss>",
+  "domain": "Sport"
+ },
+ {
+  "name": "Wikipedia API",
+  "url": "https://en.wikipedia.org/w/api.php?action=query&list=allpages&apnamespace=0&format=json",
+  "intent": "Wikipedia articles and page queries",
+  "format": "JSON",
+  "sample": "{\"batchcomplete\":true,\"query\":{\"allpages\":[{\"pageid\":5878274,\"title\":\"!\"}]}}",
+  "domain": "Sport"
+ },
+ {
+  "name": "GitHub API - User Data",
+  "url": "https://api.github.com/users/github",
+  "intent": "GitHub user profile and organization data",
+  "format": "JSON",
+  "sample": "{\"login\":\"github\",\"id\":9919,\"public_repos\":553,\"followers\":79400}",
+  "domain": "Sport"
+ },
+ {
+  "name": "GitHub API - Search Repositories",
+  "url": "https://api.github.com/search/repositories?q=sports+language:python&sort=stars",
+  "intent": "Search GitHub repositories by topic and language",
+  "format": "JSON",
+  "sample": "{\"total_count\":13078,\"items\":[{\"id\":800021661,\"name\":\"sports\",\"stargazers_count\":5162}]}",
+  "domain": "Sport"
+ },
+ {
+  "name": "TVMaze API",
+  "url": "https://api.tvmaze.com/shows/1",
+  "intent": "TV show information and schedules",
+  "format": "JSON",
+  "sample": "{\"id\":1,\"name\":\"Under the Dome\",\"type\":\"Scripted\",\"rating\":{\"average\":6.6}}",
+  "domain": "Sport"
+ },
+ {
+  "name": "MyAnimeList (Jikan) API",
+  "url": "https://api.jikan.moe/v4/anime?query=sport&limit=5",
+  "intent": "Anime database queries",
+  "format": "JSON",
+  "sample": "{\"data\":[{\"mal_id\":1,\"title\":\"Cowboy Bebop\",\"score\":8.75}]}",
+  "domain": "Sport"
+ },
+ {
+  "name": "Dota 2 OpenDota API",
+  "url": "https://api.opendota.com/api/heroes",
+  "intent": "Dota 2 game hero and pro player data",
+  "format": "JSON",
+  "sample": "[{\"id\":1,\"name\":\"npc_dota_hero_antimage\",\"localized_name\":\"Anti-Mage\",\"roles\":[\"Carry\"]}]",
+  "domain": "Sport"
+ },
+ {
+  "name": "JSONPlaceholder",
+  "url": "https://jsonplaceholder.typicode.com/users",
+  "intent": "Mock API for testing/prototyping",
+  "format": "JSON",
+  "sample": "[{\"id\":1,\"name\":\"Leanne Graham\",\"email\":\"Sincere@april.biz\"}]",
+  "domain": "Sport"
+ },
+ {
+  "name": "Nager Date API",
+  "url": "https://date.nager.at/api/v3/PublicHolidays/2025/FR",
+  "intent": "Public holidays by country & year (structured JSON array)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Dictionary API",
+  "url": "https://api.dictionaryapi.dev/api/v2/entries/en/hello",
+  "intent": "English word definitions, pronunciations, etymologies (structured JSON array)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Advice Slip API",
+  "url": "https://api.adviceslip.com/advice",
+  "intent": "Random advice / tips (JSON object with slip.advice)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Zen Quotes API",
+  "url": "https://zenquotes.io/api/random",
+  "intent": "Philosophical & inspirational quotes (JSON array)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Official Joke API",
+  "url": "https://official-joke-api.appspot.com/random_joke",
+  "intent": "Random jokes with setup & punchline (JSON object)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Open-Meteo",
+  "url": "https://api.open-meteo.com/v1/forecast?latitude=48.8566&longitude=2.3522&current=temperature_2m,weather_code",
+  "intent": "Current weather & forecasts without API key (no rate limiting)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "GitHub API",
+  "url": "https://api.github.com/users/torvalds",
+  "intent": "Public user profiles, repos, contributions (rate limited ~60 req/hr unauth)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "IPify",
+  "url": "https://api.ipify.org?format=json",
+  "intent": "Your public IP address detection (JSON single field)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Genderize.io",
+  "url": "https://api.genderize.io?name=john",
+  "intent": "Predict gender by first name with probability (JSON object)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Nationalize.io",
+  "url": "https://api.nationalize.io?name=john",
+  "intent": "Predict nationality by first name (JSON with country probabilities)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Agify.io",
+  "url": "https://api.agify.io?name=john",
+  "intent": "Predict age by first name (JSON with age estimate)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "The Dog API",
+  "url": "https://api.thedogapi.com/v1/images/search?limit=1",
+  "intent": "Dog breed images, metadata (JSON array, free tier works)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "The Cat API",
+  "url": "https://api.thecatapi.com/v1/images/search",
+  "intent": "Cat images & breeds (JSON array, free tier works)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Cat Facts",
+  "url": "https://catfact.ninja/fact",
+  "intent": "Random cat facts (JSON with fact text & length)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Dog Breeds (Dog.ceo)",
+  "url": "https://dog.ceo/api/breeds/list/all",
+  "intent": "Complete dog breed list with sub-breeds (JSON nested structure)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Exchange Rate API",
+  "url": "https://api.exchangerate-api.com/v4/latest/USD",
+  "intent": "Live currency exchange rates (JSON with all rates)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Chuck Norris Jokes",
+  "url": "https://api.chucknorris.io/jokes/random",
+  "intent": "Random Chuck Norris jokes (JSON object with joke text)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Useless Facts",
+  "url": "https://uselessfacts.jsph.pl/api/v2/facts/random",
+  "intent": "Random trivia facts (JSON with fact text & metadata)",
+  "domain": "Utilitaires & divers"
+ },
+ {
+  "name": "Type.fit Quotes",
+  "url": "https://type.fit/api/quotes?limit=1",
+  "intent": "Literary quotes & authors (JSON array)",
+  "domain": "Utilitaires & divers"
+ }
+]

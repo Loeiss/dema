@@ -1,0 +1,1442 @@
+[
+ {
+  "title": ":mega: New category: 'Help me Build my Workflow'",
+  "url": "https://community.n8n.io/t/new-category-help-me-build-my-workflow/76826",
+  "category": "questions",
+  "views": 11350,
+  "replies": 62,
+  "created": "2025-02-11"
+ },
+ {
+  "title": ":bulb: Welcome to “Help me Build my Workflow”",
+  "url": "https://community.n8n.io/t/welcome-to-help-me-build-my-workflow/76819",
+  "category": "help-me-build-my-workflow",
+  "views": 3621,
+  "replies": 25,
+  "created": "2025-02-11"
+ },
+ {
+  "title": "Mailhook - How to create?",
+  "url": "https://community.n8n.io/t/mailhook-how-to-create/3841",
+  "category": "questions",
+  "views": 3571,
+  "replies": 15,
+  "created": "2021-01-16"
+ },
+ {
+  "title": "Extracting data from multiple file types to use with an AI agent",
+  "url": "https://community.n8n.io/t/extracting-data-from-multiple-file-types-to-use-with-an-ai-agent/90503",
+  "category": "help-me-build-my-workflow",
+  "views": 2629,
+  "replies": 7,
+  "created": "2025-03-20"
+ },
+ {
+  "title": "AI Agent based Playwright MCP using credentials",
+  "url": "https://community.n8n.io/t/ai-agent-based-playwright-mcp-using-credentials/172708",
+  "category": "help-me-build-my-workflow",
+  "views": 2414,
+  "replies": 7,
+  "created": "2025-08-20"
+ },
+ {
+  "title": "How to maintain conversation context/memory with AI Agent for follow-up questions?",
+  "url": "https://community.n8n.io/t/how-to-maintain-conversation-context-memory-with-ai-agent-for-follow-up-questions/137445",
+  "category": "help-me-build-my-workflow",
+  "views": 2046,
+  "replies": 3,
+  "created": "2025-06-23"
+ },
+ {
+  "title": "Nextcloud Node - How to get the IDs of Folders and Files",
+  "url": "https://community.n8n.io/t/nextcloud-node-how-to-get-the-ids-of-folders-and-files/30903",
+  "category": "questions",
+  "views": 1837,
+  "replies": 6,
+  "created": "2023-09-26"
+ },
+ {
+  "title": "Responding to Google reviews for a business",
+  "url": "https://community.n8n.io/t/responding-to-google-reviews-for-a-business/81456",
+  "category": "help-me-build-my-workflow",
+  "views": 1447,
+  "replies": 5,
+  "created": "2025-02-24"
+ },
+ {
+  "title": "Nooby here - Specific shared outlook mail trigger",
+  "url": "https://community.n8n.io/t/nooby-here-specific-shared-outlook-mail-trigger/227851",
+  "category": "help-me-build-my-workflow",
+  "views": 488,
+  "replies": 4,
+  "created": "2025-11-28"
+ },
+ {
+  "title": "Issues connecting Ollama llama3 model with AI Agent",
+  "url": "https://community.n8n.io/t/issues-connecting-ollama-llama3-model-with-ai-agent/284668",
+  "category": "help-me-build-my-workflow",
+  "views": 450,
+  "replies": 6,
+  "created": "2026-04-04"
+ },
+ {
+  "title": "Authentication in drupal website",
+  "url": "https://community.n8n.io/t/authentication-in-drupal-website/135513",
+  "category": "help-me-build-my-workflow",
+  "views": 414,
+  "replies": 9,
+  "created": "2025-06-19"
+ },
+ {
+  "title": "[Discussion] Organize an one-man dropshipping woocommerce online store with n8n",
+  "url": "https://community.n8n.io/t/discussion-organize-an-one-man-dropshipping-woocommerce-online-store-with-n8n/176926",
+  "category": "help-me-build-my-workflow",
+  "views": 411,
+  "replies": 2,
+  "created": "2025-08-27"
+ },
+ {
+  "title": "I am using n8n Cloud and noticed that the ChatHub option is not visible in my workspace",
+  "url": "https://community.n8n.io/t/i-am-using-n8n-cloud-and-noticed-that-the-chathub-option-is-not-visible-in-my-workspace/278890",
+  "category": "help-me-build-my-workflow",
+  "views": 393,
+  "replies": 1,
+  "created": "2026-03-19"
+ },
+ {
+  "title": "How can I transcribe large MP3/MP4 files in n8n",
+  "url": "https://community.n8n.io/t/how-can-i-transcribe-large-mp3-mp4-files-in-n8n/97863",
+  "category": "help-me-build-my-workflow",
+  "views": 340,
+  "replies": 3,
+  "created": "2025-04-07"
+ },
+ {
+  "title": "N8n WhatsApp Trigger/HTTP Request Automation with latest Meta WhatsApp app",
+  "url": "https://community.n8n.io/t/n8n-whatsapp-trigger-http-request-automation-with-latest-meta-whatsapp-app/278021",
+  "category": "help-me-build-my-workflow",
+  "views": 322,
+  "replies": 4,
+  "created": "2026-03-17"
+ },
+ {
+  "title": "Transcribe YouTube Videos with AI Enhancement via Chat Interface",
+  "url": "https://community.n8n.io/t/transcribe-youtube-videos-with-ai-enhancement-via-chat-interface/164800",
+  "category": "help-me-build-my-workflow",
+  "views": 319,
+  "replies": 5,
+  "created": "2025-08-09"
+ },
+ {
+  "title": "Stuck on sheet to n8n and chatgpt",
+  "url": "https://community.n8n.io/t/stuck-on-sheet-to-n8n-and-chatgpt/82842",
+  "category": "help-me-build-my-workflow",
+  "views": 294,
+  "replies": 9,
+  "created": "2025-02-28"
+ },
+ {
+  "title": "How do you monitor n8n workflows in production and detect failures early?",
+  "url": "https://community.n8n.io/t/how-do-you-monitor-n8n-workflows-in-production-and-detect-failures-early/300723",
+  "category": "questions",
+  "views": 278,
+  "replies": 21,
+  "created": "2026-06-23"
+ },
+ {
+  "title": "Small business (70–80 employees)How can I automate our marketing & lead management workflows?",
+  "url": "https://community.n8n.io/t/small-business-70-80-employees-how-can-i-automate-our-marketing-lead-management-workflows/268538",
+  "category": "help-me-build-my-workflow",
+  "views": 272,
+  "replies": 7,
+  "created": "2026-02-22"
+ },
+ {
+  "title": "My travel Agent for Hotel unable to provide me rarte per night?",
+  "url": "https://community.n8n.io/t/my-travel-agent-for-hotel-unable-to-provide-me-rarte-per-night/99185",
+  "category": "help-me-build-my-workflow",
+  "views": 265,
+  "replies": 9,
+  "created": "2025-04-10"
+ },
+ {
+  "title": "I need help with whatsapp automation reminder system",
+  "url": "https://community.n8n.io/t/i-need-help-with-whatsapp-automation-reminder-system/107337",
+  "category": "help-me-build-my-workflow",
+  "views": 232,
+  "replies": 2,
+  "created": "2025-04-28"
+ },
+ {
+  "title": "How can I build an AI agent using n8n for business workflow automation?",
+  "url": "https://community.n8n.io/t/how-can-i-build-an-ai-agent-using-n8n-for-business-workflow-automation/294780",
+  "category": "help-me-build-my-workflow",
+  "views": 222,
+  "replies": 5,
+  "created": "2026-05-06"
+ },
+ {
+  "title": "Message an Langdock-Assistant/Langdock-CustomGPT",
+  "url": "https://community.n8n.io/t/message-an-langdock-assistant-langdock-customgpt/239407",
+  "category": "help-me-build-my-workflow",
+  "views": 212,
+  "replies": 4,
+  "created": "2025-12-22"
+ },
+ {
+  "title": "Need help setting up viral video automation pipeline, please!",
+  "url": "https://community.n8n.io/t/need-help-setting-up-viral-video-automation-pipeline-please/295807",
+  "category": "help-me-build-my-workflow",
+  "views": 204,
+  "replies": 8,
+  "created": "2026-05-15"
+ },
+ {
+  "title": "OpenAI PDF file input (vision model)",
+  "url": "https://community.n8n.io/t/openai-pdf-file-input-vision-model/209123",
+  "category": "help-me-build-my-workflow",
+  "views": 193,
+  "replies": 3,
+  "created": "2025-10-21"
+ },
+ {
+  "title": "Execute Workflow node. Success branch not firing downstream despite emitting data; or both branches firing simultaneously with Always Output Data enabled",
+  "url": "https://community.n8n.io/t/execute-workflow-node-success-branch-not-firing-downstream-despite-emitting-data-or-both-branches-firing-simultaneously-with-always-output-data-enabled/297211",
+  "category": "help-me-build-my-workflow",
+  "views": 181,
+  "replies": 10,
+  "created": "2026-05-27"
+ },
+ {
+  "title": "Open AI: Bad request - please check your parameters No tool output found for function call",
+  "url": "https://community.n8n.io/t/open-ai-bad-request-please-check-your-parameters-no-tool-output-found-for-function-call/296527",
+  "category": "help-me-build-my-workflow",
+  "views": 177,
+  "replies": 7,
+  "created": "2026-05-22"
+ },
+ {
+  "title": " n8n MCP Authorization Failure with Claude.ai - Self-hosted Elestio 2.26.4",
+  "url": "https://community.n8n.io/t/n8n-mcp-authorization-failure-with-claude-ai-self-hosted-elestio-2-26-4/299717",
+  "category": "help-me-build-my-workflow",
+  "views": 171,
+  "replies": 14,
+  "created": "2026-06-16"
+ },
+ {
+  "title": "Necesito ayuda, soy relativamente un Novato",
+  "url": "https://community.n8n.io/t/necesito-ayuda-soy-relativamente-un-novato/298601",
+  "category": "help-me-build-my-workflow",
+  "views": 171,
+  "replies": 7,
+  "created": "2026-06-07"
+ },
+ {
+  "title": "Ai Agent does not use data from Qdrant Vector Store",
+  "url": "https://community.n8n.io/t/ai-agent-does-not-use-data-from-qdrant-vector-store/224706",
+  "category": "help-me-build-my-workflow",
+  "views": 171,
+  "replies": 2,
+  "created": "2025-11-21"
+ },
+ {
+  "title": "I need help fixing an n8n AI agent workflow",
+  "url": "https://community.n8n.io/t/i-need-help-fixing-an-n8n-ai-agent-workflow/298934",
+  "category": "help-me-build-my-workflow",
+  "views": 170,
+  "replies": 7,
+  "created": "2026-06-10"
+ },
+ {
+  "title": "Extract information from email",
+  "url": "https://community.n8n.io/t/extract-information-from-email/139925",
+  "category": "help-me-build-my-workflow",
+  "views": 163,
+  "replies": 4,
+  "created": "2025-06-28"
+ },
+ {
+  "title": "How to move n8n workflows from environement to another?",
+  "url": "https://community.n8n.io/t/how-to-move-n8n-workflows-from-environement-to-another/301479",
+  "category": "questions",
+  "views": 163,
+  "replies": 23,
+  "created": "2026-06-30"
+ },
+ {
+  "title": "How do you monitor if your n8n workflows are still generating business results?",
+  "url": "https://community.n8n.io/t/how-do-you-monitor-if-your-n8n-workflows-are-still-generating-business-results/298619",
+  "category": "help-me-build-my-workflow",
+  "views": 160,
+  "replies": 8,
+  "created": "2026-06-08"
+ },
+ {
+  "title": "Anthropic Prompt Caching for Tool-Heavy Agents in n8n",
+  "url": "https://community.n8n.io/t/anthropic-prompt-caching-for-tool-heavy-agents-in-n8n/299640",
+  "category": "help-me-build-my-workflow",
+  "views": 160,
+  "replies": 8,
+  "created": "2026-06-16"
+ },
+ {
+  "title": "Automatic image renaming inside google drive, tips please!",
+  "url": "https://community.n8n.io/t/automatic-image-renaming-inside-google-drive-tips-please/157602",
+  "category": "help-me-build-my-workflow",
+  "views": 160,
+  "replies": 6,
+  "created": "2025-07-28"
+ },
+ {
+  "title": "How to extract a video from a chat in Telegram for further processing (transcription)?",
+  "url": "https://community.n8n.io/t/how-to-extract-a-video-from-a-chat-in-telegram-for-further-processing-transcription/197581",
+  "category": "help-me-build-my-workflow",
+  "views": 155,
+  "replies": 4,
+  "created": "2025-10-01"
+ },
+ {
+  "title": "Hey everyone — I’m looking to bring someone on to help build and manage AI-powered workflows for our operations",
+  "url": "https://community.n8n.io/t/hey-everyone-i-m-looking-to-bring-someone-on-to-help-build-and-manage-ai-powered-workflows-for-our-operations/281926",
+  "category": "help-me-build-my-workflow",
+  "views": 154,
+  "replies": 4,
+  "created": "2026-03-27"
+ },
+ {
+  "title": "How to send null binary data if no file data is available?",
+  "url": "https://community.n8n.io/t/how-to-send-null-binary-data-if-no-file-data-is-available/296649",
+  "category": "help-me-build-my-workflow",
+  "views": 149,
+  "replies": 16,
+  "created": "2026-05-24"
+ },
+ {
+  "title": "Anyone help me with build my AI agent",
+  "url": "https://community.n8n.io/t/anyone-help-me-with-build-my-ai-agent/293228",
+  "category": "help-me-build-my-workflow",
+  "views": 149,
+  "replies": 7,
+  "created": "2026-05-01"
+ },
+ {
+  "title": "Trying to get the zoom meeting transcription",
+  "url": "https://community.n8n.io/t/trying-to-get-the-zoom-meeting-transcription/107825",
+  "category": "help-me-build-my-workflow",
+  "views": 144,
+  "replies": 2,
+  "created": "2025-04-29"
+ },
+ {
+  "title": "How to check an approved email?",
+  "url": "https://community.n8n.io/t/how-to-check-an-approved-email/295080",
+  "category": "help-me-build-my-workflow",
+  "views": 143,
+  "replies": 7,
+  "created": "2026-05-09"
+ },
+ {
+  "title": "Rocketreach correct email finder for name with multiple people associated",
+  "url": "https://community.n8n.io/t/rocketreach-correct-email-finder-for-name-with-multiple-people-associated/295317",
+  "category": "help-me-build-my-workflow",
+  "views": 143,
+  "replies": 6,
+  "created": "2026-05-11"
+ },
+ {
+  "title": "How to best handle long-running HTTP Requests and large JSON payloads from ScholarAPI.net in a RAG workflow?",
+  "url": "https://community.n8n.io/t/how-to-best-handle-long-running-http-requests-and-large-json-payloads-from-scholarapi-net-in-a-rag-workflow/300685",
+  "category": "questions",
+  "views": 142,
+  "replies": 8,
+  "created": "2026-06-23"
+ },
+ {
+  "title": "Help me to build a invoice extractor",
+  "url": "https://community.n8n.io/t/help-me-to-build-a-invoice-extractor/214223",
+  "category": "help-me-build-my-workflow",
+  "views": 135,
+  "replies": 4,
+  "created": "2025-10-30"
+ },
+ {
+  "title": "Connect n8n VPN",
+  "url": "https://community.n8n.io/t/connect-n8n-vpn/243096",
+  "category": "help-me-build-my-workflow",
+  "views": 134,
+  "replies": 3,
+  "created": "2025-12-30"
+ },
+ {
+  "title": "Restaurant Workflow",
+  "url": "https://community.n8n.io/t/restaurant-workflow/299722",
+  "category": "help-me-build-my-workflow",
+  "views": 133,
+  "replies": 8,
+  "created": "2026-06-16"
+ },
+ {
+  "title": "Looking for Workflows/Components for an Autonomous Multi-Agent Procurement System (SAM.gov, UNGM, Supplier Scraping & Email Automation)",
+  "url": "https://community.n8n.io/t/looking-for-workflows-components-for-an-autonomous-multi-agent-procurement-system-sam-gov-ungm-supplier-scraping-email-automation/295942",
+  "category": "help-me-build-my-workflow",
+  "views": 129,
+  "replies": 7,
+  "created": "2026-05-17"
+ },
+ {
+  "title": "Gemini and AI agent tool calling",
+  "url": "https://community.n8n.io/t/gemini-and-ai-agent-tool-calling/158312",
+  "category": "help-me-build-my-workflow",
+  "views": 126,
+  "replies": 4,
+  "created": "2025-07-29"
+ },
+ {
+  "title": "Catch multiple Emails from a date to a date",
+  "url": "https://community.n8n.io/t/catch-multiple-emails-from-a-date-to-a-date/291477",
+  "category": "help-me-build-my-workflow",
+  "views": 123,
+  "replies": 5,
+  "created": "2026-04-25"
+ },
+ {
+  "title": "Executing code from a git repository",
+  "url": "https://community.n8n.io/t/executing-code-from-a-git-repository/296723",
+  "category": "help-me-build-my-workflow",
+  "views": 122,
+  "replies": 7,
+  "created": "2026-05-25"
+ },
+ {
+  "title": "Help Needed: AI Automation in n8n Not Responding Accurately.",
+  "url": "https://community.n8n.io/t/help-needed-ai-automation-in-n8n-not-responding-accurately/289607",
+  "category": "help-me-build-my-workflow",
+  "views": 121,
+  "replies": 5,
+  "created": "2026-04-20"
+ },
+ {
+  "title": "N8n to comfyui z-image",
+  "url": "https://community.n8n.io/t/n8n-to-comfyui-z-image/296493",
+  "category": "help-me-build-my-workflow",
+  "views": 120,
+  "replies": 5,
+  "created": "2026-05-22"
+ },
+ {
+  "title": "$ Looking for someone who can help me figure out the correct scraping workflow using Firecrawl",
+  "url": "https://community.n8n.io/t/looking-for-someone-who-can-help-me-figure-out-the-correct-scraping-workflow-using-firecrawl/295177",
+  "category": "help-me-build-my-workflow",
+  "views": 119,
+  "replies": 7,
+  "created": "2026-05-10"
+ },
+ {
+  "title": "How to use Stripe as Paywall for Telegram bot workflow?",
+  "url": "https://community.n8n.io/t/how-to-use-stripe-as-paywall-for-telegram-bot-workflow/299111",
+  "category": "help-me-build-my-workflow",
+  "views": 118,
+  "replies": 8,
+  "created": "2026-06-11"
+ },
+ {
+  "title": "What is the best way to loop on condition?",
+  "url": "https://community.n8n.io/t/what-is-the-best-way-to-loop-on-condition/296064",
+  "category": "help-me-build-my-workflow",
+  "views": 117,
+  "replies": 7,
+  "created": "2026-05-18"
+ },
+ {
+  "title": "Looking for someone who has built AI personalized cold email automation",
+  "url": "https://community.n8n.io/t/looking-for-someone-who-has-built-ai-personalized-cold-email-automation/299382",
+  "category": "help-me-build-my-workflow",
+  "views": 116,
+  "replies": 8,
+  "created": "2026-06-14"
+ },
+ {
+  "title": "N8n or claude?",
+  "url": "https://community.n8n.io/t/n8n-or-claude/296730",
+  "category": "help-me-build-my-workflow",
+  "views": 115,
+  "replies": 3,
+  "created": "2026-05-25"
+ },
+ {
+  "title": "Wordpress - Mysql - n8n",
+  "url": "https://community.n8n.io/t/wordpress-mysql-n8n/295408",
+  "category": "help-me-build-my-workflow",
+  "views": 115,
+  "replies": 8,
+  "created": "2026-05-12"
+ },
+ {
+  "title": "How do agencies handle client onboarding",
+  "url": "https://community.n8n.io/t/how-do-agencies-handle-client-onboarding/300599",
+  "category": "questions",
+  "views": 115,
+  "replies": 6,
+  "created": "2026-06-23"
+ },
+ {
+  "title": "Help me to Automate Web Page",
+  "url": "https://community.n8n.io/t/help-me-to-automate-web-page/300137",
+  "category": "questions",
+  "views": 113,
+  "replies": 9,
+  "created": "2026-06-19"
+ },
+ {
+  "title": "Struggle building a custom knowledge RAG chatbot",
+  "url": "https://community.n8n.io/t/struggle-building-a-custom-knowledge-rag-chatbot/284798",
+  "category": "help-me-build-my-workflow",
+  "views": 112,
+  "replies": 4,
+  "created": "2026-04-05"
+ },
+ {
+  "title": "How to process parent-child arrays one by one in n8n?",
+  "url": "https://community.n8n.io/t/how-to-process-parent-child-arrays-one-by-one-in-n8n/290319",
+  "category": "help-me-build-my-workflow",
+  "views": 111,
+  "replies": 6,
+  "created": "2026-04-22"
+ },
+ {
+  "title": "I want workflow that upload excel file into another file",
+  "url": "https://community.n8n.io/t/i-want-workflow-that-upload-excel-file-into-another-file/296503",
+  "category": "help-me-build-my-workflow",
+  "views": 109,
+  "replies": 7,
+  "created": "2026-05-22"
+ },
+ {
+  "title": "Custom Node Integrating the AI Agent Node",
+  "url": "https://community.n8n.io/t/custom-node-integrating-the-ai-agent-node/295409",
+  "category": "help-me-build-my-workflow",
+  "views": 109,
+  "replies": 3,
+  "created": "2026-05-12"
+ },
+ {
+  "title": "Need architectural advice: AI Comment Automation via Meta Graph API + n8n without triggering Spam Bans",
+  "url": "https://community.n8n.io/t/need-architectural-advice-ai-comment-automation-via-meta-graph-api-n8n-without-triggering-spam-bans/300174",
+  "category": "help-me-build-my-workflow",
+  "views": 108,
+  "replies": 6,
+  "created": "2026-06-19"
+ },
+ {
+  "title": "“Open Source vs n8n Cloud: Limitations and Long-Term Usage",
+  "url": "https://community.n8n.io/t/open-source-vs-n8n-cloud-limitations-and-long-term-usage/283203",
+  "category": "help-me-build-my-workflow",
+  "views": 106,
+  "replies": 2,
+  "created": "2026-03-31"
+ },
+ {
+  "title": "Google Ads API via HTTP Request node: how to inject the developer-token header without hardcoding it?",
+  "url": "https://community.n8n.io/t/google-ads-api-via-http-request-node-how-to-inject-the-developer-token-header-without-hardcoding-it/301114",
+  "category": "questions",
+  "views": 104,
+  "replies": 7,
+  "created": "2026-06-26"
+ },
+ {
+  "title": "Trigger cannot push multiple HTTPS Request Node",
+  "url": "https://community.n8n.io/t/trigger-cannot-push-multiple-https-request-node/294742",
+  "category": "help-me-build-my-workflow",
+  "views": 103,
+  "replies": 5,
+  "created": "2026-05-06"
+ },
+ {
+  "title": "Zoho SalesIQ n8n integration",
+  "url": "https://community.n8n.io/t/zoho-salesiq-n8n-integration/295854",
+  "category": "help-me-build-my-workflow",
+  "views": 102,
+  "replies": 5,
+  "created": "2026-05-16"
+ },
+ {
+  "title": "[Challenge] Why LLMs hallucinate on grid extraction and how we parsed a handwritten scorecard in n8n",
+  "url": "https://community.n8n.io/t/challenge-why-llms-hallucinate-on-grid-extraction-and-how-we-parsed-a-handwritten-scorecard-in-n8n/299983",
+  "category": "help-me-build-my-workflow",
+  "views": 102,
+  "replies": 5,
+  "created": "2026-06-18"
+ },
+ {
+  "title": "Disaster Recovery and Business Continuity in a Multi-Tenant Platform",
+  "url": "https://community.n8n.io/t/disaster-recovery-and-business-continuity-in-a-multi-tenant-platform/299281",
+  "category": "help-me-build-my-workflow",
+  "views": 102,
+  "replies": 5,
+  "created": "2026-06-13"
+ },
+ {
+  "title": "Way to Design a Multi-Tenant Audit Log System",
+  "url": "https://community.n8n.io/t/way-to-design-a-multi-tenant-audit-log-system/299282",
+  "category": "help-me-build-my-workflow",
+  "views": 102,
+  "replies": 6,
+  "created": "2026-06-13"
+ },
+ {
+  "title": "Cleaning data format for RAG embedding and retrieval",
+  "url": "https://community.n8n.io/t/cleaning-data-format-for-rag-embedding-and-retrieval/279538",
+  "category": "help-me-build-my-workflow",
+  "views": 102,
+  "replies": 4,
+  "created": "2026-03-20"
+ },
+ {
+  "title": "🔧 BUSCO EXPERTO EN AUTOMATIZACIÓN n8n + WordPress + IA",
+  "url": "https://community.n8n.io/t/busco-experto-en-automatizacion-n8n-wordpress-ia/296195",
+  "category": "help-me-build-my-workflow",
+  "views": 100,
+  "replies": 2,
+  "created": "2026-05-19"
+ },
+ {
+  "title": "Need help for my dashboard",
+  "url": "https://community.n8n.io/t/need-help-for-my-dashboard/295231",
+  "category": "help-me-build-my-workflow",
+  "views": 99,
+  "replies": 5,
+  "created": "2026-05-11"
+ },
+ {
+  "title": "Messenger/instagram chatbot",
+  "url": "https://community.n8n.io/t/messenger-instagram-chatbot/298877",
+  "category": "help-me-build-my-workflow",
+  "views": 98,
+  "replies": 3,
+  "created": "2026-06-09"
+ },
+ {
+  "title": "How to get my google business apis",
+  "url": "https://community.n8n.io/t/how-to-get-my-google-business-apis/300127",
+  "category": "questions",
+  "views": 93,
+  "replies": 4,
+  "created": "2026-06-19"
+ },
+ {
+  "title": "I want to build a multi agent AI workflow that scans all of our sitemaps and gives content strategy recommendations",
+  "url": "https://community.n8n.io/t/i-want-to-build-a-multi-agent-ai-workflow-that-scans-all-of-our-sitemaps-and-gives-content-strategy-recommendations/294978",
+  "category": "help-me-build-my-workflow",
+  "views": 92,
+  "replies": 3,
+  "created": "2026-05-08"
+ },
+ {
+  "title": "N8n++ Formatter Extension for Chrome",
+  "url": "https://community.n8n.io/t/n8n-formatter-extension-for-chrome/280803",
+  "category": "help-me-build-my-workflow",
+  "views": 92,
+  "replies": 1,
+  "created": "2026-03-24"
+ },
+ {
+  "title": "N8n not running the latest version of my workflow",
+  "url": "https://community.n8n.io/t/n8n-not-running-the-latest-version-of-my-workflow/297609",
+  "category": "help-me-build-my-workflow",
+  "views": 91,
+  "replies": 5,
+  "created": "2026-05-31"
+ },
+ {
+  "title": "Live-Terminal output",
+  "url": "https://community.n8n.io/t/live-terminal-output/291076",
+  "category": "help-me-build-my-workflow",
+  "views": 91,
+  "replies": 6,
+  "created": "2026-04-24"
+ },
+ {
+  "title": "Request to submit a new n8n community node for review",
+  "url": "https://community.n8n.io/t/request-to-submit-a-new-n8n-community-node-for-review/261322",
+  "category": "help-me-build-my-workflow",
+  "views": 91,
+  "replies": 5,
+  "created": "2026-02-05"
+ },
+ {
+  "title": "The if node did not work",
+  "url": "https://community.n8n.io/t/the-if-node-did-not-work/289178",
+  "category": "help-me-build-my-workflow",
+  "views": 90,
+  "replies": 4,
+  "created": "2026-04-19"
+ },
+ {
+  "title": "How to deal with changes during new version updates?",
+  "url": "https://community.n8n.io/t/how-to-deal-with-changes-during-new-version-updates/299127",
+  "category": "help-me-build-my-workflow",
+  "views": 88,
+  "replies": 4,
+  "created": "2026-06-11"
+ },
+ {
+  "title": "Is it possible to scrape the sources from the responses to specific prompts launched in ChatGPT?",
+  "url": "https://community.n8n.io/t/is-it-possible-to-scrape-the-sources-from-the-responses-to-specific-prompts-launched-in-chatgpt/290876",
+  "category": "help-me-build-my-workflow",
+  "views": 88,
+  "replies": 5,
+  "created": "2026-04-23"
+ },
+ {
+  "title": "Already tested voucher + invoice flows — looking for 1 different n8n case",
+  "url": "https://community.n8n.io/t/already-tested-voucher-invoice-flows-looking-for-1-different-n8n-case/284271",
+  "category": "help-me-build-my-workflow",
+  "views": 88,
+  "replies": 5,
+  "created": "2026-04-03"
+ },
+ {
+  "title": "Instagram Webhook Events Missing Intermittently – Some DMs Not Triggering Workflow Executions",
+  "url": "https://community.n8n.io/t/instagram-webhook-events-missing-intermittently-some-dms-not-triggering-workflow-executions/300521",
+  "category": "help-me-build-my-workflow",
+  "views": 86,
+  "replies": 5,
+  "created": "2026-06-22"
+ },
+ {
+  "title": "Secure n8n AI Translator (v2.1): A Zero-Trust Architecture for Sensitive Data",
+  "url": "https://community.n8n.io/t/secure-n8n-ai-translator-v2-1-a-zero-trust-architecture-for-sensitive-data/285043",
+  "category": "help-me-build-my-workflow",
+  "views": 86,
+  "replies": 6,
+  "created": "2026-04-06"
+ },
+ {
+  "title": "Can't create PDF Template to send to workflow",
+  "url": "https://community.n8n.io/t/cant-create-pdf-template-to-send-to-workflow/299585",
+  "category": "help-me-build-my-workflow",
+  "views": 85,
+  "replies": 6,
+  "created": "2026-06-16"
+ },
+ {
+  "title": "Feedback wanted: draft-only lead follow-up workflow pattern for small service businesses",
+  "url": "https://community.n8n.io/t/feedback-wanted-draft-only-lead-follow-up-workflow-pattern-for-small-service-businesses/295124",
+  "category": "help-me-build-my-workflow",
+  "views": 85,
+  "replies": 5,
+  "created": "2026-05-09"
+ },
+ {
+  "title": "Retrieving and sending Excel files via n8n to an SFTP server",
+  "url": "https://community.n8n.io/t/retrieving-and-sending-excel-files-via-n8n-to-an-sftp-server/295459",
+  "category": "help-me-build-my-workflow",
+  "views": 84,
+  "replies": 5,
+  "created": "2026-05-12"
+ },
+ {
+  "title": "Need some help building a WITHINGS workflow",
+  "url": "https://community.n8n.io/t/need-some-help-building-a-withings-workflow/294633",
+  "category": "help-me-build-my-workflow",
+  "views": 84,
+  "replies": 3,
+  "created": "2026-05-05"
+ },
+ {
+  "title": "Product Knowledge AI Assistant",
+  "url": "https://community.n8n.io/t/product-knowledge-ai-assistant/301526",
+  "category": "help-me-build-my-workflow",
+  "views": 83,
+  "replies": 8,
+  "created": "2026-06-30"
+ },
+ {
+  "title": "Please help",
+  "url": "https://community.n8n.io/t/please-help/241324",
+  "category": "help-me-build-my-workflow",
+  "views": 83,
+  "replies": 3,
+  "created": "2025-12-26"
+ },
+ {
+  "title": "Need help automating Call Auditing",
+  "url": "https://community.n8n.io/t/need-help-automating-call-auditing/132251",
+  "category": "help-me-build-my-workflow",
+  "views": 83,
+  "replies": 3,
+  "created": "2025-06-13"
+ },
+ {
+  "title": "Send workflow errors to Sentry",
+  "url": "https://community.n8n.io/t/send-workflow-errors-to-sentry/299535",
+  "category": "help-me-build-my-workflow",
+  "views": 82,
+  "replies": 4,
+  "created": "2026-06-15"
+ },
+ {
+  "title": "AI Agent (Tools Agent) flattens Postgres Chat Memory history into the system message string — kills prompt caching",
+  "url": "https://community.n8n.io/t/ai-agent-tools-agent-flattens-postgres-chat-memory-history-into-the-system-message-string-kills-prompt-caching/300028",
+  "category": "help-me-build-my-workflow",
+  "views": 81,
+  "replies": 5,
+  "created": "2026-06-18"
+ },
+ {
+  "title": "Follow-up email sends as new thread instead of reply in client's inbox",
+  "url": "https://community.n8n.io/t/follow-up-email-sends-as-new-thread-instead-of-reply-in-clients-inbox/294037",
+  "category": "help-me-build-my-workflow",
+  "views": 80,
+  "replies": 3,
+  "created": "2026-05-04"
+ },
+ {
+  "title": "What’s the latest way (2026) to get reliable structured JSON output from local LLMs in n8n?",
+  "url": "https://community.n8n.io/t/what-s-the-latest-way-2026-to-get-reliable-structured-json-output-from-local-llms-in-n8n/301153",
+  "category": "help-me-build-my-workflow",
+  "views": 79,
+  "replies": 4,
+  "created": "2026-06-26"
+ },
+ {
+  "title": "Preciso de Desenvolvedor em n8n para atendimento no WhatsApp",
+  "url": "https://community.n8n.io/t/preciso-de-desenvolvedor-em-n8n-para-atendimento-no-whatsapp/298357",
+  "category": "help-me-build-my-workflow",
+  "views": 79,
+  "replies": 4,
+  "created": "2026-06-05"
+ },
+ {
+  "title": "Can you please help me how can i add pagination here?",
+  "url": "https://community.n8n.io/t/can-you-please-help-me-how-can-i-add-pagination-here/296743",
+  "category": "help-me-build-my-workflow",
+  "views": 79,
+  "replies": 5,
+  "created": "2026-05-25"
+ },
+ {
+  "title": "Timeout in code node (Javascript)",
+  "url": "https://community.n8n.io/t/timeout-in-code-node-javascript/299735",
+  "category": "help-me-build-my-workflow",
+  "views": 78,
+  "replies": 4,
+  "created": "2026-06-17"
+ },
+ {
+  "title": " WhatsApp Trigger Does Not Receive Events & Webhook Subscription Conflict (Self-hosted n8n)",
+  "url": "https://community.n8n.io/t/whatsapp-trigger-does-not-receive-events-webhook-subscription-conflict-self-hosted-n8n/301129",
+  "category": "help-me-build-my-workflow",
+  "views": 77,
+  "replies": 4,
+  "created": "2026-06-26"
+ },
+ {
+  "title": "Using IF node to send follow up emails",
+  "url": "https://community.n8n.io/t/using-if-node-to-send-follow-up-emails/299738",
+  "category": "help-me-build-my-workflow",
+  "views": 77,
+  "replies": 5,
+  "created": "2026-06-17"
+ },
+ {
+  "title": "Form with multiple fields generated using JSON",
+  "url": "https://community.n8n.io/t/form-with-multiple-fields-generated-using-json/297753",
+  "category": "help-me-build-my-workflow",
+  "views": 77,
+  "replies": 5,
+  "created": "2026-06-01"
+ },
+ {
+  "title": "Need a free alternative for Generate_Frame node (no credit card / paid API access)",
+  "url": "https://community.n8n.io/t/need-a-free-alternative-for-generate-frame-node-no-credit-card-paid-api-access/300139",
+  "category": "questions",
+  "views": 77,
+  "replies": 3,
+  "created": "2026-06-19"
+ },
+ {
+  "title": "Quickbooks/Intuit webhook API returning null body",
+  "url": "https://community.n8n.io/t/quickbooks-intuit-webhook-api-returning-null-body/300836",
+  "category": "help-me-build-my-workflow",
+  "views": 76,
+  "replies": 5,
+  "created": "2026-06-24"
+ },
+ {
+  "title": "How to build an Academic Research & Citation Monitor Workflow",
+  "url": "https://community.n8n.io/t/how-to-build-an-academic-research-citation-monitor-workflow/297958",
+  "category": "help-me-build-my-workflow",
+  "views": 75,
+  "replies": 2,
+  "created": "2026-06-03"
+ },
+ {
+  "title": "AI agent prompt for generate prompt",
+  "url": "https://community.n8n.io/t/ai-agent-prompt-for-generate-prompt/296235",
+  "category": "help-me-build-my-workflow",
+  "views": 75,
+  "replies": 3,
+  "created": "2026-05-20"
+ },
+ {
+  "title": "How to trigger PhantomBuster only once with the first item from Lusha API in n8n workflow",
+  "url": "https://community.n8n.io/t/how-to-trigger-phantombuster-only-once-with-the-first-item-from-lusha-api-in-n8n-workflow/205490",
+  "category": "help-me-build-my-workflow",
+  "views": 75,
+  "replies": 2,
+  "created": "2025-10-14"
+ },
+ {
+  "title": "Looking for 1 n8n workflow case with an explicit expected label or routing policy",
+  "url": "https://community.n8n.io/t/looking-for-1-n8n-workflow-case-with-an-explicit-expected-label-or-routing-policy/284486",
+  "category": "help-me-build-my-workflow",
+  "views": 75,
+  "replies": 4,
+  "created": "2026-04-04"
+ },
+ {
+  "title": "Collecting data from multiple Baserow tables for further processing within n8n",
+  "url": "https://community.n8n.io/t/collecting-data-from-multiple-baserow-tables-for-further-processing-within-n8n/284044",
+  "category": "help-me-build-my-workflow",
+  "views": 75,
+  "replies": 3,
+  "created": "2026-04-02"
+ },
+ {
+  "title": "Ai Agent can't read Google Sheets Tool",
+  "url": "https://community.n8n.io/t/ai-agent-cant-read-google-sheets-tool/301667",
+  "category": "help-me-build-my-workflow",
+  "views": 74,
+  "replies": 7,
+  "created": "2026-07-01"
+ },
+ {
+  "title": "Looking to Build an AI-Powered Music Transcription Workflow in n8n (YouTube → Multi-Instrument Sheet Music)",
+  "url": "https://community.n8n.io/t/looking-to-build-an-ai-powered-music-transcription-workflow-in-n8n-youtube-multi-instrument-sheet-music/299515",
+  "category": "help-me-build-my-workflow",
+  "views": 74,
+  "replies": 4,
+  "created": "2026-06-15"
+ },
+ {
+  "title": "N8N workflow : for dashboard automations",
+  "url": "https://community.n8n.io/t/n8n-workflow-for-dashboard-automations/297862",
+  "category": "help-me-build-my-workflow",
+  "views": 74,
+  "replies": 3,
+  "created": "2026-06-03"
+ },
+ {
+  "title": "Building a dynamic HTML Analytics Dashboard with n8n + Supabase: Handling 80k+ rows without Gateway Timeouts (502)",
+  "url": "https://community.n8n.io/t/building-a-dynamic-html-analytics-dashboard-with-n8n-supabase-handling-80k-rows-without-gateway-timeouts-502/300517",
+  "category": "help-me-build-my-workflow",
+  "views": 72,
+  "replies": 5,
+  "created": "2026-06-22"
+ },
+ {
+  "title": "video generation workflow",
+  "url": "https://community.n8n.io/t/video-generation-workflow/296048",
+  "category": "help-me-build-my-workflow",
+  "views": 72,
+  "replies": 2,
+  "created": "2026-05-18"
+ },
+ {
+  "title": "Handling credentials where users can enter them as a credential object or inline in the node's configuration pane, with an option to provide password or token",
+  "url": "https://community.n8n.io/t/handling-credentials-where-users-can-enter-them-as-a-credential-object-or-inline-in-the-nodes-configuration-pane-with-an-option-to-provide-password-or-token/301430",
+  "category": "help-me-build-my-workflow",
+  "views": 70,
+  "replies": 7,
+  "created": "2026-06-29"
+ },
+ {
+  "title": "Personal AI Bot",
+  "url": "https://community.n8n.io/t/personal-ai-bot/281241",
+  "category": "help-me-build-my-workflow",
+  "views": 70,
+  "replies": 2,
+  "created": "2026-03-25"
+ },
+ {
+  "title": "Building an AI-Powered Audience System for a Brazilian Funk DJ 🚀🔊",
+  "url": "https://community.n8n.io/t/building-an-ai-powered-audience-system-for-a-brazilian-funk-dj/296076",
+  "category": "help-me-build-my-workflow",
+  "views": 69,
+  "replies": 3,
+  "created": "2026-05-18"
+ },
+ {
+  "title": "Need help with final step of my Autopilot Youtube Channel",
+  "url": "https://community.n8n.io/t/need-help-with-final-step-of-my-autopilot-youtube-channel/295406",
+  "category": "help-me-build-my-workflow",
+  "views": 69,
+  "replies": 5,
+  "created": "2026-05-12"
+ },
+ {
+  "title": "Follow Up Boss - AI Chat Bot",
+  "url": "https://community.n8n.io/t/follow-up-boss-ai-chat-bot/275581",
+  "category": "help-me-build-my-workflow",
+  "views": 69,
+  "replies": 2,
+  "created": "2026-03-11"
+ },
+ {
+  "title": "Linkedin personal account connection",
+  "url": "https://community.n8n.io/t/linkedin-personal-account-connection/285574",
+  "category": "help-me-build-my-workflow",
+  "views": 69,
+  "replies": 3,
+  "created": "2026-04-07"
+ },
+ {
+  "title": "Social media imaging generator",
+  "url": "https://community.n8n.io/t/social-media-imaging-generator/290071",
+  "category": "help-me-build-my-workflow",
+  "views": 68,
+  "replies": 1,
+  "created": "2026-04-21"
+ },
+ {
+  "title": "Need n8n Consultant - Workflow Completion for Business Piloting Phase",
+  "url": "https://community.n8n.io/t/need-n8n-consultant-workflow-completion-for-business-piloting-phase/158012",
+  "category": "help-me-build-my-workflow",
+  "views": 67,
+  "replies": 2,
+  "created": "2025-07-29"
+ },
+ {
+  "title": "Are there any reusable n8n templates or patterns for integrating two enterprise systems (e.g., SAP ↔ Oracle) without modifying the core systems?",
+  "url": "https://community.n8n.io/t/are-there-any-reusable-n8n-templates-or-patterns-for-integrating-two-enterprise-systems-e-g-sap-oracle-without-modifying-the-core-systems/294495",
+  "category": "help-me-build-my-workflow",
+  "views": 67,
+  "replies": 2,
+  "created": "2026-05-05"
+ },
+ {
+  "title": "The AI makes me run in circles",
+  "url": "https://community.n8n.io/t/the-ai-makes-me-run-in-circles/280390",
+  "category": "help-me-build-my-workflow",
+  "views": 67,
+  "replies": 4,
+  "created": "2026-03-23"
+ },
+ {
+  "title": "Seeking Guidance on Legal and Clean n8n Setup for Chatbots",
+  "url": "https://community.n8n.io/t/seeking-guidance-on-legal-and-clean-n8n-setup-for-chatbots/296193",
+  "category": "help-me-build-my-workflow",
+  "views": 65,
+  "replies": 2,
+  "created": "2026-05-19"
+ },
+ {
+  "title": "Updating data table row with ai agent",
+  "url": "https://community.n8n.io/t/updating-data-table-row-with-ai-agent/284198",
+  "category": "help-me-build-my-workflow",
+  "views": 65,
+  "replies": 2,
+  "created": "2026-04-03"
+ },
+ {
+  "title": "How to get any kind of data dynamically in Google sheet without specifying column names in Google sheet in advance?",
+  "url": "https://community.n8n.io/t/how-to-get-any-kind-of-data-dynamically-in-google-sheet-without-specifying-column-names-in-google-sheet-in-advance/301960",
+  "category": "questions",
+  "views": 65,
+  "replies": 4,
+  "created": "2026-07-03"
+ },
+ {
+  "title": "n8n daily workflow: schedule → API → Slack digest",
+  "url": "https://community.n8n.io/t/n8n-daily-workflow-schedule-api-slack-digest/300993",
+  "category": "help-me-build-my-workflow",
+  "views": 64,
+  "replies": 2,
+  "created": "2026-06-25"
+ },
+ {
+  "title": "Google Sheets node `appendOrUpdate` writes outside native Table boundary",
+  "url": "https://community.n8n.io/t/google-sheets-node-appendorupdate-writes-outside-native-table-boundary/296770",
+  "category": "help-me-build-my-workflow",
+  "views": 64,
+  "replies": 4,
+  "created": "2026-05-25"
+ },
+ {
+  "title": "Execute the Wait node after the last user message if the user doesn't send any messages within 15 minutes",
+  "url": "https://community.n8n.io/t/execute-the-wait-node-after-the-last-user-message-if-the-user-doesnt-send-any-messages-within-15-minutes/278999",
+  "category": "help-me-build-my-workflow",
+  "views": 64,
+  "replies": 2,
+  "created": "2026-03-19"
+ },
+ {
+  "title": "How to sign in to new n8n academy?",
+  "url": "https://community.n8n.io/t/how-to-sign-in-to-new-n8n-academy/301269",
+  "category": "questions",
+  "views": 64,
+  "replies": 3,
+  "created": "2026-06-28"
+ },
+ {
+  "title": "Seeking help combining form output with files from disk",
+  "url": "https://community.n8n.io/t/seeking-help-combining-form-output-with-files-from-disk/285615",
+  "category": "help-me-build-my-workflow",
+  "views": 63,
+  "replies": 4,
+  "created": "2026-04-07"
+ },
+ {
+  "title": "N8n Queue Mode: How to determine the last successfully executed node when Redis disconnects?",
+  "url": "https://community.n8n.io/t/n8n-queue-mode-how-to-determine-the-last-successfully-executed-node-when-redis-disconnects/298882",
+  "category": "questions",
+  "views": 63,
+  "replies": 4,
+  "created": "2026-06-10"
+ },
+ {
+  "title": "whatsApp trigger and N8N",
+  "url": "https://community.n8n.io/t/whatsapp-trigger-and-n8n/300609",
+  "category": "help-me-build-my-workflow",
+  "views": 62,
+  "replies": 3,
+  "created": "2026-06-23"
+ },
+ {
+  "title": "IF v2 node routes FALSE for $vars.X === $json.Y despite identical strings (Cloud v1.123.43)",
+  "url": "https://community.n8n.io/t/if-v2-node-routes-false-for-vars-x-json-y-despite-identical-strings-cloud-v1-123-43/296069",
+  "category": "help-me-build-my-workflow",
+  "views": 62,
+  "replies": 4,
+  "created": "2026-05-18"
+ },
+ {
+  "title": "Help || N8N workflow automation",
+  "url": "https://community.n8n.io/t/help-n8n-workflow-automation/295233",
+  "category": "help-me-build-my-workflow",
+  "views": 62,
+  "replies": 3,
+  "created": "2026-05-11"
+ },
+ {
+  "title": "SalesIQ n8n ",
+  "url": "https://community.n8n.io/t/salesiq-n8n/296619",
+  "category": "help-me-build-my-workflow",
+  "views": 61,
+  "replies": 2,
+  "created": "2026-05-23"
+ },
+ {
+  "title": "How do I connect a smart farming tool with an AI agent?",
+  "url": "https://community.n8n.io/t/how-do-i-connect-a-smart-farming-tool-with-an-ai-agent/296260",
+  "category": "help-me-build-my-workflow",
+  "views": 61,
+  "replies": 3,
+  "created": "2026-05-20"
+ },
+ {
+  "title": "It seems like I can't start my workflow",
+  "url": "https://community.n8n.io/t/it-seems-like-i-cant-start-my-workflow/288547",
+  "category": "help-me-build-my-workflow",
+  "views": 61,
+  "replies": 3,
+  "created": "2026-04-16"
+ },
+ {
+  "title": "How to extract a single key-value pair from the input item, make some changes and put it back to the output of Code node?",
+  "url": "https://community.n8n.io/t/how-to-extract-a-single-key-value-pair-from-the-input-item-make-some-changes-and-put-it-back-to-the-output-of-code-node/299989",
+  "category": "help-me-build-my-workflow",
+  "views": 60,
+  "replies": 3,
+  "created": "2026-06-18"
+ },
+ {
+  "title": "Best way to store SERP API results into Google Sheets with n8n?",
+  "url": "https://community.n8n.io/t/best-way-to-store-serp-api-results-into-google-sheets-with-n8n/295382",
+  "category": "help-me-build-my-workflow",
+  "views": 60,
+  "replies": 3,
+  "created": "2026-05-12"
+ },
+ {
+  "title": "Workflow Execution Problems",
+  "url": "https://community.n8n.io/t/workflow-execution-problems/279963",
+  "category": "help-me-build-my-workflow",
+  "views": 60,
+  "replies": 2,
+  "created": "2026-03-22"
+ },
+ {
+  "title": "IP request",
+  "url": "https://community.n8n.io/t/ip-request/293432",
+  "category": "help-me-build-my-workflow",
+  "views": 57,
+  "replies": 3,
+  "created": "2026-05-02"
+ },
+ {
+  "title": "Looking for 1 invoice-classification workflow with an explicit expected label",
+  "url": "https://community.n8n.io/t/looking-for-1-invoice-classification-workflow-with-an-explicit-expected-label/284760",
+  "category": "help-me-build-my-workflow",
+  "views": 57,
+  "replies": 3,
+  "created": "2026-04-05"
+ },
+ {
+  "title": "Telegram does not send messages coming from the sub-agent",
+  "url": "https://community.n8n.io/t/telegram-does-not-send-messages-coming-from-the-sub-agent/296362",
+  "category": "help-me-build-my-workflow",
+  "views": 55,
+  "replies": 4,
+  "created": "2026-05-20"
+ },
+ {
+  "title": "I am trying to create a workflow for my faceless youtube channel through Veo",
+  "url": "https://community.n8n.io/t/i-am-trying-to-create-a-workflow-for-my-faceless-youtube-channel-through-veo/297855",
+  "category": "help-me-build-my-workflow",
+  "views": 54,
+  "replies": 2,
+  "created": "2026-06-02"
+ },
+ {
+  "title": "Need help monitoring a local application's status with n8n",
+  "url": "https://community.n8n.io/t/need-help-monitoring-a-local-applications-status-with-n8n/301298",
+  "category": "help-me-build-my-workflow",
+  "views": 53,
+  "replies": 4,
+  "created": "2026-06-28"
+ },
+ {
+  "title": "Azerion NetSuite node",
+  "url": "https://community.n8n.io/t/azerion-netsuite-node/269497",
+  "category": "help-me-build-my-workflow",
+  "views": 53,
+  "replies": 2,
+  "created": "2026-02-24"
+ },
+ {
+  "title": "Shopify Order Fulfillment Status Showing Null in n8n HTTP Request",
+  "url": "https://community.n8n.io/t/shopify-order-fulfillment-status-showing-null-in-n8n-http-request/280857",
+  "category": "help-me-build-my-workflow",
+  "views": 53,
+  "replies": 2,
+  "created": "2026-03-24"
+ },
+ {
+  "title": "How to post a comment to youtube in n8n ver 2.26.8",
+  "url": "https://community.n8n.io/t/how-to-post-a-comment-to-youtube-in-n8n-ver-2-26-8/301395",
+  "category": "questions",
+  "views": 53,
+  "replies": 5,
+  "created": "2026-06-29"
+ },
+ {
+  "title": "How to Automate Academic Data Ingestion (Google Scholar Alternative) inside n8n without getting blocked?",
+  "url": "https://community.n8n.io/t/how-to-automate-academic-data-ingestion-google-scholar-alternative-inside-n8n-without-getting-blocked/301590",
+  "category": "questions",
+  "views": 52,
+  "replies": 2,
+  "created": "2026-07-01"
+ },
+ {
+  "title": "JSON Stringify can't send data to PDF",
+  "url": "https://community.n8n.io/t/json-stringify-cant-send-data-to-pdf/301735",
+  "category": "help-me-build-my-workflow",
+  "views": 51,
+  "replies": 3,
+  "created": "2026-07-02"
+ },
+ {
+  "title": "How to reduce AI detection score in n8n content generation workflow?",
+  "url": "https://community.n8n.io/t/how-to-reduce-ai-detection-score-in-n8n-content-generation-workflow/298703",
+  "category": "help-me-build-my-workflow",
+  "views": 51,
+  "replies": 2,
+  "created": "2026-06-08"
+ },
+ {
+  "title": "How to handle HTTP 429 rate limits and clean JSON parsing for academic research data in n8n workflows?",
+  "url": "https://community.n8n.io/t/how-to-handle-http-429-rate-limits-and-clean-json-parsing-for-academic-research-data-in-n8n-workflows/299513",
+  "category": "help-me-build-my-workflow",
+  "views": 50,
+  "replies": 2,
+  "created": "2026-06-15"
+ },
+ {
+  "title": "Preciso de um desenvolvedor",
+  "url": "https://community.n8n.io/t/preciso-de-um-desenvolvedor/298356",
+  "category": "help-me-build-my-workflow",
+  "views": 50,
+  "replies": 2,
+  "created": "2026-06-05"
+ },
+ {
+  "title": "Suggestion On social media automation",
+  "url": "https://community.n8n.io/t/suggestion-on-social-media-automation/294028",
+  "category": "help-me-build-my-workflow",
+  "views": 48,
+  "replies": 1,
+  "created": "2026-05-04"
+ },
+ {
+  "title": "Sending Emails in Salesforce SalesCloud for Outreach",
+  "url": "https://community.n8n.io/t/sending-emails-in-salesforce-salescloud-for-outreach/279134",
+  "category": "help-me-build-my-workflow",
+  "views": 48,
+  "replies": 1,
+  "created": "2026-03-19"
+ },
+ {
+  "title": "Unsure about which data to send to PDF Node",
+  "url": "https://community.n8n.io/t/unsure-about-which-data-to-send-to-pdf-node/299730",
+  "category": "help-me-build-my-workflow",
+  "views": 47,
+  "replies": 2,
+  "created": "2026-06-16"
+ },
+ {
+  "title": "Looking for 1 more real workflow case from another n8n team",
+  "url": "https://community.n8n.io/t/looking-for-1-more-real-workflow-case-from-another-n8n-team/284032",
+  "category": "help-me-build-my-workflow",
+  "views": 47,
+  "replies": 2,
+  "created": "2026-04-02"
+ },
+ {
+  "title": "Aggregate node option",
+  "url": "https://community.n8n.io/t/aggregate-node-option/283058",
+  "category": "help-me-build-my-workflow",
+  "views": 47,
+  "replies": 2,
+  "created": "2026-03-30"
+ },
+ {
+  "title": "N8n unable to create pdf file from SFTP to Salesforce",
+  "url": "https://community.n8n.io/t/n8n-unable-to-create-pdf-file-from-sftp-to-salesforce/288839",
+  "category": "help-me-build-my-workflow",
+  "views": 46,
+  "replies": 2,
+  "created": "2026-04-17"
+ },
+ {
+  "title": "How to send PNG binary files  to Fal.ai?",
+  "url": "https://community.n8n.io/t/how-to-send-png-binary-files-to-fal-ai/300020",
+  "category": "help-me-build-my-workflow",
+  "views": 45,
+  "replies": 2,
+  "created": "2026-06-18"
+ },
+ {
+  "title": "I need to build a workflow on N8N with the following requirements: I need to automate the process of changing data in the BOM section of SAP Business ONE using automation via a Zalo or Teams chatbot. I would appreciate the support of the N8N community",
+  "url": "https://community.n8n.io/t/i-need-to-build-a-workflow-on-n8n-with-the-following-requirements-i-need-to-automate-the-process-of-changing-data-in-the-bom-section-of-sap-business-one-using-automation-via-a-zalo-or-teams-chatbot-i-would-appreciate-the-support-of-the-n8n-community/297956",
+  "category": "help-me-build-my-workflow",
+  "views": 45,
+  "replies": 2,
+  "created": "2026-06-03"
+ },
+ {
+  "title": "Node Codes and Java Scripts involving AI Agents",
+  "url": "https://community.n8n.io/t/node-codes-and-java-scripts-involving-ai-agents/297727",
+  "category": "help-me-build-my-workflow",
+  "views": 44,
+  "replies": 3,
+  "created": "2026-06-01"
+ },
+ {
+  "title": "Logic for \"Search-First\" Google Drive folders & Human Intervention check (fromMe)",
+  "url": "https://community.n8n.io/t/logic-for-search-first-google-drive-folders-human-intervention-check-fromme/282895",
+  "category": "help-me-build-my-workflow",
+  "views": 44,
+  "replies": 2,
+  "created": "2026-03-30"
+ },
+ {
+  "title": "Wrong parameter name receipients vs. recipients on brevo node",
+  "url": "https://community.n8n.io/t/wrong-parameter-name-receipients-vs-recipients-on-brevo-node/301680",
+  "category": "help-me-build-my-workflow",
+  "views": 43,
+  "replies": 4,
+  "created": "2026-07-01"
+ },
+ {
+  "title": "Discussão de Arquitetura: Orquestração de APIs vs. Qualificação LLM Bare-Metal em Vendas High-Ticket",
+  "url": "https://community.n8n.io/t/discussao-de-arquitetura-orquestracao-de-apis-vs-qualificacao-llm-bare-metal-em-vendas-high-ticket/299843",
+  "category": "help-me-build-my-workflow",
+  "views": 43,
+  "replies": 3,
+  "created": "2026-06-17"
+ },
+ {
+  "title": "[recruitment] Looking for long-term AI Agent / Automation collaborators",
+  "url": "https://community.n8n.io/t/recruitment-looking-for-long-term-ai-agent-automation-collaborators/285429",
+  "category": "help-me-build-my-workflow",
+  "views": 43,
+  "replies": 1,
+  "created": "2026-04-07"
+ },
+ {
+  "title": "How to Feed AI with Data to better categorize responses",
+  "url": "https://community.n8n.io/t/how-to-feed-ai-with-data-to-better-categorize-responses/283561",
+  "category": "help-me-build-my-workflow",
+  "views": 42,
+  "replies": 3,
+  "created": "2026-04-01"
+ },
+ {
+  "title": "DOGMIS: Building an AI-Powered Stakeholder Intelligence Platform with n8n",
+  "url": "https://community.n8n.io/t/dogmis-building-an-ai-powered-stakeholder-intelligence-platform-with-n8n/298429",
+  "category": "help-me-build-my-workflow",
+  "views": 40,
+  "replies": 2,
+  "created": "2026-06-05"
+ },
+ {
+  "title": "N8n not connecting to elevenLabs agent",
+  "url": "https://community.n8n.io/t/n8n-not-connecting-to-elevenlabs-agent/301585",
+  "category": "help-me-build-my-workflow",
+  "views": 37,
+  "replies": 2,
+  "created": "2026-07-01"
+ },
+ {
+  "title": "N8n Geographical allocation",
+  "url": "https://community.n8n.io/t/n8n-geographical-allocation/280493",
+  "category": "help-me-build-my-workflow",
+  "views": 37,
+  "replies": 1,
+  "created": "2026-03-23"
+ },
+ {
+  "title": "Need help integrating Robokassa API with JWT in n8n (crypto/Buffer not available, 415 errors)",
+  "url": "https://community.n8n.io/t/need-help-integrating-robokassa-api-with-jwt-in-n8n-crypto-buffer-not-available-415-errors/287455",
+  "category": "help-me-build-my-workflow",
+  "views": 36,
+  "replies": 1,
+  "created": "2026-04-13"
+ },
+ {
+  "title": "No Save Button showing up on my workflow",
+  "url": "https://community.n8n.io/t/no-save-button-showing-up-on-my-workflow/301872",
+  "category": "help-me-build-my-workflow",
+  "views": 34,
+  "replies": 2,
+  "created": "2026-07-03"
+ },
+ {
+  "title": "Set up the Facebook Lead Ads Trigger",
+  "url": "https://community.n8n.io/t/set-up-the-facebook-lead-ads-trigger/294512",
+  "category": "help-me-build-my-workflow",
+  "views": 30,
+  "replies": 1,
+  "created": "2026-05-05"
+ },
+ {
+  "title": "Aplikasi conten",
+  "url": "https://community.n8n.io/t/aplikasi-conten/298740",
+  "category": "help-me-build-my-workflow",
+  "views": 29,
+  "replies": 1,
+  "created": "2026-06-09"
+ }
+]

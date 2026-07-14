@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fluxo · Des automatisations qui marchent, prouvé</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Caveat:wght@600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="prime">
+
+<nav class="p-header">
+  <a class="logo" href="index.html">Flux<span>o</span></a>
+  <div class="p-right" id="pRight">
+    <a class="p-demo" href="app.html?demo=1">Démo en direct</a>
+    <a class="pill pill-sm" href="connexion.html">Commencer</a>
+  </div>
+</nav>
+
+<main class="land">
+
+  <!-- HÉRO -->
+  <section class="p-hero">
+    <h1>Des automatisations qui marchent.<br><em>Pas qui ont l'air de marcher.</em></h1>
+    <p class="p-sub">Décrivez votre besoin en français. Fluxo construit l'automatisation,
+    l'exécute sur vos vraies données et ne livre que ce qui marche.</p>
+    <div class="p-cta">
+      <a class="pill" href="connexion.html">Commencer</a>
+      <a class="p-demo" href="app.html?demo=1">Démo en direct</a>
+    </div>
+  </section>
+
+  <!-- FILM EXPLICATIF (fait maison) : se déclenche seul et déroule le fonctionnement -->
+  <section class="p-video">
+    <div class="p-movie" id="movie">
+      <div class="browser-bar"><span></span><span></span><span></span><div class="browser-url">fluxo · comment ça marche</div></div>
+      <div class="mv-stage">
+
+        <div class="mv-scene mv-s1">
+          <div class="mv-chat">
+            <div class="mv-typing"><span id="mvType"></span><i class="mv-caret"></i></div>
+            <div class="mv-send pill pill-sm">Construire</div>
+          </div>
+        </div>
+
+        <div class="mv-scene mv-s2">
+          <div class="mv-graph">
+            <div class="mv-node" style="--d:.1s"><b>Déclencheur</b><small>8h00 · votre valeur</small></div>
+            <div class="mv-link" style="--d:.5s"></div>
+            <div class="mv-row3">
+              <div class="mv-node" style="--d:.7s"><b>Météo</b><small>sans clé</small></div>
+              <div class="mv-node" style="--d:1s"><b>Actus</b><small>sans clé</small></div>
+              <div class="mv-node" style="--d:1.3s"><b>Crypto</b><small>sans clé</small></div>
+            </div>
+            <div class="mv-link" style="--d:1.7s"></div>
+            <div class="mv-node" style="--d:1.9s"><b>Email quotidien</b><small>Gmail · votre compte</small></div>
+          </div>
+        </div>
+
+        <div class="mv-scene mv-s3">
+          <div class="report mv-report">
+            <div class="rep-row" style="--d:.3s"><i class="ok-dot"></i><div><b>Exécution sur vos données réelles</b><small>1 bulletin météo, 20 articles récupérés</small></div></div>
+            <div class="rep-row" style="--d:1.6s"><i class="warn-dot"></i><div><b>Champ vide détecté à l'étape « Extraire »</b><small class="rep-fix">réparé automatiquement</small></div></div>
+            <div class="rep-row rep-last" style="--d:3s"><i class="ok-dot"></i><div><b>9 étapes sur 9 produisent des données</b><small>votre horaire 8h00 est appliqué</small></div></div>
+          </div>
+        </div>
+
+        <div class="mv-scene mv-s4">
+          <div class="mv-done">
+            <div class="mv-check">✓</div>
+            <b>Livrée, prouvée, déployée dans votre n8n</b>
+            <small>Il ne reste que l'autorisation Gmail, un clic, chez vous.</small>
+          </div>
+        </div>
+
+      </div>
+      <div class="mv-bar">
+        <span class="mv-cap" id="mvCap">01 · Décrivez votre besoin</span>
+        <span class="mv-dots"><i class="on"></i><i></i><i></i><i></i></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 01, CANVAS : le plan en nœuds reliés + conversation (clone de leur sitemap) -->
+  <section class="p-step">
+    <p class="step-num">01</p>
+    <h2>Décrivez votre besoin.<br><em>Le plan se dessine.</em></h2>
+    <p class="p-text">Quelques questions, un plan clair. Vous validez une seule fois.</p>
+  </section>
+  <section class="p-canvas" id="pCanvas">
+    <div class="p-bubble p-bubble-user">Chaque matin à 8h, briefing : météo à Chartres, actus IA, cours du Bitcoin, par email.</div>
+    <div class="p-bubble p-bubble-ai"><span class="p-ai-logo">F</span>Bien sûr, voici le plan : Déclencheur, 3 sources sans clé, mise en forme, email.</div>
+    <svg viewBox="0 0 1000 560" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M300,120 C300,195 260,200 260,265" pathLength="1" fill="none" stroke="rgba(13,14,20,.28)" stroke-width="1.5"/>
+      <path d="M300,120 C300,205 500,205 500,265" pathLength="1" fill="none" stroke="rgba(13,14,20,.28)" stroke-width="1.5"/>
+      <path d="M300,120 C300,195 740,195 740,265" pathLength="1" fill="none" stroke="rgba(13,14,20,.28)" stroke-width="1.5"/>
+      <path d="M260,360 C260,430 500,420 500,455 M500,360 C500,410 500,410 500,455 M740,360 C740,430 500,420 500,455" pathLength="1" fill="none" stroke="rgba(13,14,20,.28)" stroke-width="1.5"/>
+    </svg>
+    <div class="p-node" style="left:30%;top:60px;--d:1.6s"><span class="p-nico">CRON</span><div><b>Déclencheur</b><small>tous les jours · 8h00</small></div><i>Modifier</i></div>
+    <div class="p-node p-node-ok" style="left:26%;top:265px;--d:2.3s"><span class="p-nico">API</span><div><b>Météo Chartres</b><small>open-meteo · sans clé</small></div><i>Modifier</i></div>
+    <div class="p-node p-node-ok" style="left:50%;top:265px;--d:2.6s"><span class="p-nico">RSS</span><div><b>Actus IA</b><small>Google News · sans clé</small></div><i>Modifier</i></div>
+    <div class="p-node p-node-ok" style="left:74%;top:265px;--d:2.9s"><span class="p-nico">API</span><div><b>Cours crypto</b><small>CoinGecko · sans clé</small></div><i>Modifier</i></div>
+    <div class="p-node" style="left:50%;top:455px;--d:3.6s"><span class="p-nico">MAIL</span><div><b>Email quotidien</b><small>Gmail · votre compte</small></div><i>Modifier</i></div>
+  </section>
+
+  <!-- 02, exécution réelle -->
+  <section class="p-step">
+    <p class="step-num">02</p>
+    <h2>On exécute tout, pour de vrai.<br><em>Et on répare ce qui casse.</em></h2>
+    <p class="p-text">Chaque étape tourne sur vos vraies données avant livraison. Ce qui casse est réparé, le reste est prouvé.</p>
+    <div class="run" id="runAnim">
+      <div class="run-track">
+        <div class="run-node"><span class="g-tag">API</span><div><b>Météo Chartres</b><small>en attente</small></div></div>
+        <div class="run-link"><i></i></div>
+        <div class="run-node"><span class="g-tag">JS</span><div><b>Extraire les données</b><small>en attente</small></div></div>
+        <div class="run-link"><i></i></div>
+        <div class="run-node"><span class="g-tag">JS</span><div><b>Assembler l'email</b><small>en attente</small></div></div>
+        <div class="run-link"><i></i></div>
+        <div class="run-node"><span class="g-tag">MAIL</span><div><b>Envoyer</b><small>en attente</small></div></div>
+      </div>
+      <div class="run-foot" id="runFoot">exécution sur vos données réelles</div>
+    </div>
+  </section>
+
+  <!-- 03, livré, vérifié -->
+  <section class="p-step">
+    <p class="step-num">03</p>
+    <h2>Déployé chez vous.<br><em>Ça marche, vraiment.</em></h2>
+    <p class="p-text">Un clic pour installer dans votre n8n. Il ne reste que l'autorisation Google ou Slack, chez vous.</p>
+    <div class="mailcard">
+      <div class="mail-head"><div class="mail-avatar">B</div><div><b>Briefing quotidien</b><small>reçu à 8h00 · envoyé par votre n8n</small></div><span class="chip ok-chip">automatique</span></div>
+      <div class="mail-body">
+        <p class="mail-subject">Votre briefing du jour</p>
+        <div class="mail-line"><span>Météo à Chartres</span><b>9° / 17°, éclaircies l'après-midi</b></div>
+        <div class="mail-line"><span>Actualités IA</span><b>5 articles sélectionnés ce matin</b></div>
+        <div class="mail-line"><span>Bitcoin</span><b>58 240 € <em class="up">+1,2 %</em></b></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TRIO DE CARTES LUMINEUSES (clone : Clean code / components / Core Web Vitals) -->
+  <section class="p-trio">
+    <div class="p-tcard p-tcard-dark">
+      <div class="p-orb"></div>
+      <h3>Du prouvé.<br>Construit avec rigueur.</h3>
+    </div>
+    <div class="p-tcard p-tcard-light">
+      <p><b>Ajoutez des étapes qui marchent, du premier coup.</b> On vous couvre, de la source de données à l'envoi final.</p>
+      <div class="p-tabs"><span>Gmail</span><span class="on">Sheets</span><span>Slack</span><span>Telegram</span><span>Drive</span></div>
+      <p><span style="color:#6b7280">Des modules propres, testés sur vraie donnée, réparés avant livraison.</span> <b>Moins de bricolage, plus de résultats.</b></p>
+    </div>
+    <div class="p-tcard p-tcard-green">
+      <p><b>Exécution réelle mesurée</b> avant chaque livraison. Chaque étape doit produire de la donnée.</p>
+      <div class="p-bignum">9/9</div>
+      <p class="p-bignum-label">étapes produisant des données réelles</p>
+    </div>
+  </section>
+
+  <!-- STICKERS (clone de leur section stickers) -->
+  <section class="p-stick">
+    <h2 style="text-align:center">Un site complet ?<br><em>Toute votre activité, automatisée.</em></h2>
+    <div class="p-stickzone">
+      <div class="p-note p-note-blue" style="left:6%;top:120px;--r:-7deg;--sd:.1s"><b>Reporting</b><ul><li>Budget commune</li><li>Ventes du jour</li><li>Tableau de bord</li></ul></div>
+      <div class="p-note p-note-orange" style="left:34%;top:30px;--r:4deg;--sd:.3s"><b>Veille</b><ul><li>Actus métier</li><li>Prix concurrents</li><li>Alertes</li></ul></div>
+      <div class="p-note p-note-green" style="left:56%;top:150px;--r:-3deg;--sd:.5s"><b>Briefing</b><ul><li>Météo + actus</li><li>Cours crypto</li><li>Email 8h00</li></ul></div>
+      <div class="p-note p-note-yellow" style="left:80%;top:60px;--r:6deg;--sd:.7s"><b>Docs</b><ul><li>Rapports HTML</li><li>Google Sheets</li><li>Archives Drive</li></ul></div>
+      <div class="p-holo" style="left:22%;top:330px;--r:-5deg;--sd:.9s">↓ &nbsp;DÉPLOYÉ DANS N8N</div>
+      <div class="p-badge-logo" style="left:52%;top:350px;--r:8deg;--sd:1.05s">n8n</div>
+      <div class="p-badge-logo" style="left:66%;top:320px;--r:-6deg;--sd:1.2s">Gmail</div>
+      <div class="p-badge-logo" style="left:78%;top:370px;--r:3deg;--sd:1.35s">Sheets</div>
+    </div>
+  </section>
+
+  <!-- COMPARAISON : le moat, rendu explicite -->
+  <section class="p-compare">
+    <p class="eyebrow" style="text-align:center">La différence</p>
+    <h2 style="text-align:center">Le seul qui exécute et vérifie<br><em>avant de vous livrer.</em></h2>
+    <p class="p-text" style="margin:18px auto 40px;text-align:center">Les générateurs IA écrivent un workflow puis vous le laissent. Les agences testent à la main, sur devis, en semaines. Fluxo l'exécute sur vos vraies données, le répare, et ne livre que du prouvé.</p>
+    <div class="cmp-wrap">
+      <table class="cmp">
+        <thead>
+          <tr><th></th><th class="cmp-me">Fluxo</th><th>Générateurs IA<span>n8n, Zapier, Make</span></th><th>Agences sur mesure</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Exécuté sur vos vraies données avant livraison</td><td class="cmp-me"><i class="y">oui</i></td><td><i class="n">non</i></td><td><i class="p">à la main</i></td></tr>
+          <tr><td>Répare tout seul l'étape qui casse, avant de livrer</td><td class="cmp-me"><i class="y">oui</i></td><td><i class="n">non</i></td><td><i class="n">non</i></td></tr>
+          <tr><td>229 sources publiques sans clé, dont l'open data français</td><td class="cmp-me"><i class="y">oui</i></td><td><i class="n">clé demandée d'emblée</i></td><td><i class="p">variable</i></td></tr>
+          <tr><td>Le workflow reste chez vous, dans votre n8n</td><td class="cmp-me"><i class="y">oui</i></td><td><i class="p">selon l'outil</i></td><td><i class="y">oui</i></td></tr>
+          <tr><td>Prêt en une minute, pas en semaines</td><td class="cmp-me"><i class="y">oui</i></td><td><i class="y">oui</i></td><td><i class="n">non</i></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small" style="text-align:center;margin-top:16px">Constat de notre veille marché 2025-2026 : aucun générateur grand public ne teste le workflow sur vos données réelles avant de le livrer.</p>
+  </section>
+
+  <!-- PRICING -->
+  <section class="p-pricing">
+    <h2 style="text-align:center">Besoin d'automatiser ?<br><em>Commencez avec Fluxo.</em></h2>
+    <div class="p-cards">
+      <div class="p-card">
+        <p class="p-plan">Découverte</p>
+        <p class="p-price">0 €<span> pour essayer</span></p>
+        <p class="p-plansub">Pour tester sur un vrai besoin.</p>
+        <a class="pill pill-white" href="connexion.html">Commencer</a>
+        <ul>
+          <li>400 crédits offerts (~3 automatisations)</li>
+          <li>Exécution sur données réelles</li>
+          <li>229 sources sans clé</li>
+          <li>Déploiement n8n en 1 clic</li>
+        </ul>
+      </div>
+      <div class="p-card p-card-hi">
+        <p class="p-plan">Pro</p>
+        <p class="p-price">29 €<span> / mois</span></p>
+        <p class="p-plansub">Pour automatiser toute votre activité.</p>
+        <a class="pill" href="connexion.html">Commencer</a>
+        <ul>
+          <li>8 000 crédits par mois (~50 automatisations)</li>
+          <li>Dépassement à prix connu : 5 € les 1 000 crédits</li>
+          <li>Réparation automatique continue</li>
+          <li>Connexion de vos comptes guidée</li>
+          <li>Modification par simple message</li>
+          <li>Support prioritaire</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="p-faq faq">
+    <h2>Vos questions,<br><em>répondues.</em></h2>
+    <div class="p-faqlist">
+      <details><summary>À qui s'adresse Fluxo ?</summary><p>Aux indépendants, TPE/PME et équipes qui veulent automatiser (reporting, veille, emails, tableurs) sans développeur, et sans découvrir au bout d'une semaine que « l'automatisation IA » ne tournait pas vraiment.</p></details>
+      <details><summary>Qu'est-ce que « vérifié » veut dire, concrètement ?</summary><p>Avant livraison, votre automatisation est exécutée en entier : chaque étape doit produire de la vraie donnée. Une étape vide ou cassée est réparée automatiquement, ou signalée honnêtement « à revoir », jamais masquée.</p></details>
+      <details><summary>Il me faut des clés API ?</summary><p>Dans la plupart des cas, non. Fluxo privilégie 229 sources publiques vérifiées sans clé (météo, actus, finance, sport, open data…). Une clé n'est demandée qu'en dernier recours, et Fluxo l'installe pour vous.</p></details>
+      <details><summary>Où tournent mes automatisations ?</summary><p>Dans votre espace n8n, chez vous. Fluxo construit, teste et déploie, vos identifiants et autorisations (Google, Slack…) restent dans votre n8n, jamais chez nous.</p></details>
+      <details><summary>Et si je veux modifier une automatisation ensuite ?</summary><p>Vous l'écrivez comme un message (« ajoute une copie sur Slack », « passe l'horaire à 18h »). Fluxo applique, ré-exécute et re-vérifie. Vos valeurs, email, horaire, sont imposées par le code.</p></details>
+      <details><summary>Quelle différence avec l'IA intégrée de n8n ?</summary><p>Les générateurs classiques livrent des squelettes qui « ont l'air corrects ». Fluxo exécute le workflow sur vos données réelles, répare, et ne livre que du prouvé, statuts honnêtes à l'appui.</p></details>
+      <details><summary>Comment fonctionnent les crédits ?</summary><p>Les crédits reflètent le travail réel : les jetons effectivement consommés, pondérés par le moteur utilisé, plus l'exécution de chaque étape sur données réelles. Une automatisation simple coûte ~60 à 200 crédits ; un cas difficile qui demande un moteur renforcé, ~250 à 700. Le forfait Pro inclut 8 000 crédits/mois et chaque dépense est visible en temps réel, ligne par ligne, pendant la construction.</p></details>
+      <details><summary>Quel support proposez-vous ?</summary><p>Support par email pour tous, prioritaire en Pro. Et comme chaque automatisation est livrée avec son rapport d'exécution, le diagnostic est immédiat.</p></details>
+    </div>
+  </section>
+
+</main>
+
+<section class="p-ctafinal">
+  <div class="p-marquee" aria-hidden="true"><div>
+    <span>automatisez&nbsp;·&nbsp;</span><span>automatisez&nbsp;·&nbsp;</span><span>automatisez&nbsp;·&nbsp;</span><span>automatisez&nbsp;·&nbsp;</span><span>automatisez&nbsp;·&nbsp;</span><span>automatisez&nbsp;·&nbsp;</span><span>automatisez&nbsp;·&nbsp;</span><span>automatisez&nbsp;·&nbsp;</span>
+  </div></div>
+  <div class="p-ctainner">
+    <h2>Prêt à automatiser<br><em>sans mauvaise surprise ?</em></h2>
+    <a class="pill" href="connexion.html" style="height:46px;padding:0 32px;font-size:16px">Commencer</a>
+    <p class="small" style="margin-top:14px">Sans carte bancaire · Vos accès restent chez vous</p>
+  </div>
+</section>
+
+<footer></footer>
+<script src="layout.js"></script>
+<script>
+/* connecté : le header affiche directement votre compte */
+(function(){
+  const u=localStorage.fluxo_user; if(!u) return;
+  const name=localStorage.fluxo_name||u.split('@')[0];
+  const credits=(+(localStorage.credits||8000)).toLocaleString('fr-FR');
+  document.getElementById('pRight').innerHTML=
+    '<a class="hd-link" href="projets.html">Mes automatisations</a>'+
+    '<a class="hd-credits" href="credits.html">'+credits+' crédits</a>'+
+    '<span class="account" style="position:relative"><span class="hd-avatar" style="cursor:pointer">'+(name[0]||'?').toUpperCase()+'</span>'+
+    '<div class="acct-menu"><div class="acct-head"><b>'+name.replace(/</g,'')+'</b><div class="small">'+u.replace(/</g,'')+'</div></div>'+
+    '<a href="profil.html">Mon profil</a>'+
+    '<a href="credits.html">Crédits et abonnement</a>'+
+    '<a href="profil.html#affil">Programme d\'affiliation</a>'+
+    '<a class="danger" id="pLogout">Se déconnecter</a></div></span>';
+  document.getElementById('pLogout').onclick=()=>{ localStorage.removeItem('fluxo_user'); location.reload(); };
+  // CONNECTÉ : « Commencer » et « Démo en direct » sont des appels à l'inscription,
+  // on les remplace partout par des actions de son espace.
+  document.querySelectorAll('a.pill, a.pill-white, a.pill-sm').forEach(a=>{
+    if(/commencer/i.test(a.textContent)){ a.textContent='Créer une automatisation'; a.href='app.html'; }
+  });
+  document.querySelectorAll('a.p-demo').forEach(a=>{
+    if(/d[ée]mo en direct/i.test(a.textContent)){ a.textContent='Mes automatisations'; a.href='projets.html'; }
+  });
+})();
+/* ── Film explicatif : timeline auto-jouée en boucle ── */
+(function(){
+  const scenes=[...document.querySelectorAll('.mv-scene')];
+  const dots=[...document.querySelectorAll('.mv-dots i')];
+  const caps=["01 · Décrivez votre besoin","02 · Le plan se dessine","03 · Exécuté et réparé, pour de vrai","04 · Livré, prouvé"];
+  const durs=[5200,5200,6200,4200];
+  const PROMPT="Chaque matin à 8h, briefing météo + actus IA + cours du Bitcoin, par email.";
+  let i=-1, typeTimer=null;
+  function typewrite(){
+    const el=document.getElementById('mvType'); el.textContent='';
+    let k=0; clearInterval(typeTimer);
+    typeTimer=setInterval(()=>{ el.textContent=PROMPT.slice(0,++k); if(k>=PROMPT.length) clearInterval(typeTimer); },42);
+  }
+  function play(n){
+    i=n;
+    scenes.forEach((s,k)=>{ s.classList.remove('on'); if(k===n){ void s.offsetWidth; s.classList.add('on'); } });
+    dots.forEach((d,k)=>d.classList.toggle('on',k===n));
+    document.getElementById('mvCap').textContent=caps[n];
+    if(n===0) typewrite();
+    setTimeout(()=>play((n+1)%scenes.length), durs[n]);
+  }
+  const mv=document.getElementById('movie');
+  const io=new IntersectionObserver(es=>{ if(es[0].isIntersecting && i<0){ io.disconnect(); play(0); } },{threshold:.35});
+  io.observe(mv);
+})();
+/* ── Exécution en direct (section 02) : boucle ── */
+(function(){
+  const run=document.getElementById('runAnim'); if(!run) return;
+  const nodes=[...run.querySelectorAll('.run-node')];
+  const links=[...run.querySelectorAll('.run-link')];
+  const foot=document.getElementById('runFoot');
+  const st=(n,cls,txt)=>{ n.className='run-node '+cls; n.querySelector('small').textContent=txt; };
+  function cycle(){
+    nodes.forEach(n=>st(n,'','en attente')); links.forEach(l=>l.classList.remove('fill'));
+    foot.textContent='exécution sur vos données réelles';
+    const T=[
+      [400, ()=>st(nodes[0],'running','exécution...')],
+      [1500,()=>{ st(nodes[0],'done','9° / 17° récupérés'); links[0].classList.add('fill'); }],
+      [1900,()=>st(nodes[1],'running','exécution...')],
+      [3000,()=>{ st(nodes[1],'fail','champ vide : title'); foot.textContent='problème détecté, réparation automatique...'; }],
+      [4600,()=>{ st(nodes[1],'done','réparé, ré-exécuté'); links[1].classList.add('fill'); foot.textContent='exécution sur vos données réelles'; }],
+      [5000,()=>st(nodes[2],'running','exécution...')],
+      [5900,()=>{ st(nodes[2],'done','email mis en forme'); links[2].classList.add('fill'); }],
+      [6300,()=>st(nodes[3],'wait','à connecter, un clic chez vous')],
+      [6700,()=>foot.textContent='4 étapes exécutées, tout produit des données réelles'],
+      [9200,cycle]
+    ];
+    T.forEach(([t,f])=>setTimeout(f,t));
+  }
+  const io=new IntersectionObserver(es=>{ if(es[0].isIntersecting){ io.disconnect(); cycle(); } },{threshold:.4});
+  io.observe(run);
+})();
+/* ── Stickers : posés un à un ── */
+(function(){
+  const z=document.querySelector('.p-stickzone'); if(!z) return;
+  const io=new IntersectionObserver(es=>{ if(es[0].isIntersecting){ z.classList.add('play'); io.disconnect(); } },{threshold:.3});
+  io.observe(z);
+})();
+/* ── Canvas : d'abord la grille, puis tout arrive peu à peu ── */
+(function(){
+  const c=document.getElementById('pCanvas'); if(!c) return;
+  const io=new IntersectionObserver(es=>{ if(!es[0].isIntersecting) return;
+    c.classList.add('play'); io.disconnect();
+    // traits dessinés en JS (délais accordés aux nœuds)
+    const paths=[...c.querySelectorAll('svg path')];
+    paths.forEach((p,k)=>{ const delay = k<3 ? 2000+k*300 : 3100;
+      setTimeout(()=>{ p.style.transition='stroke-dashoffset 1s ease'; p.style.strokeDashoffset='0'; }, delay); });
+  },{threshold:.3});
+  io.observe(c);
+})();
+</script>
+</body>
+</html>

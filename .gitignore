@@ -1,0 +1,12 @@
+.env
+sandbox/
+# clés et identifiants de test — jamais dans le dépôt
+eval/golden_creds.json
+eval/campaign_state.json
+outputs/
+__pycache__/
+*.pyc
+# corpus de templates communautaires (16 Mo, 10k fichiers) — non requis pour tourner
+data/templates/
+.DS_Store
+.claude/

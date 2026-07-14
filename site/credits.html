@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crédits · Fluxo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <a class="logo" href="index.html">Flux<span>o</span></a>
+  <div class="links">
+    <a href="app.html">Créer</a>
+    <a href="securite.html">Sécurité</a>
+    <a href="credits.html"><b>Crédits</b></a>
+    <span class="credits" id="navCredits">...</span>
+  </div>
+</nav>
+
+<div class="wrap" style="max-width:640px">
+  <h1 style="font-size:32px;margin-bottom:6px">Vos crédits</h1>
+  <p class="muted" style="margin-bottom:28px">Suivi de votre consommation, en temps réel.</p>
+
+  <div class="card" style="text-align:center;padding:38px">
+    <p class="small" style="text-transform:uppercase;letter-spacing:1px;color:var(--muted)">Solde restant</p>
+    <p class="price" style="font-size:52px" id="balance">...</p>
+    <div class="bar"><div class="fill" id="fill"></div></div>
+    <p class="small" id="ofTotal" style="margin-top:8px"></p>
+  </div>
+
+  <div class="card">
+    <b style="font-size:15px">Votre abonnement</b>
+    <div class="costline"><span>Formule</span><span>Pro</span></div>
+    <div class="costline"><span>Prix</span><span>29 € / mois</span></div>
+    <div class="costline"><span>Crédits inclus</span><span>8 000 / mois</span></div>
+    <div class="costline"><span>Dépassement</span><span>5 € les 1 000 crédits</span></div>
+    <div class="costline"><span>Renouvellement</span><span>le 1er du mois</span></div>
+  </div>
+
+  <div class="card">
+    <b style="font-size:15px">Comment se comptent les crédits</b>
+    <p class="small" style="margin:6px 0 10px;color:var(--muted)">Les crédits mesurent le travail réel :
+    les jetons effectivement consommés par la construction, pondérés par le moteur, plus l'exécution
+    de chaque étape sur données réelles. Rien de forfaitaire : le détail s'affiche en direct
+    pendant la construction.</p>
+    <div class="costline"><span>Analyse et plan</span><span>20 cr</span></div>
+    <div class="costline"><span>Génération, moteur rapide</span><span>8 cr / 1 000 jetons</span></div>
+    <div class="costline"><span>Génération, moteur renforcé</span><span>34 cr / 1 000 jetons</span></div>
+    <div class="costline"><span>Génération, moteur maximal</span><span>70 cr / 1 000 jetons</span></div>
+    <div class="costline"><span>Vérification sur données réelles</span><span>3 cr / étape</span></div>
+  </div>
+
+  <div class="card">
+    <b style="font-size:15px">En pratique (mesuré)</b>
+    <div class="costline"><span>Automatisation simple</span><span>≈ 60 à 200 cr</span></div>
+    <div class="costline"><span>Cas difficile (moteur renforcé)</span><span>≈ 250 à 700 cr</span></div>
+    <div class="costline"><span>Avec le forfait Pro</span><span>≈ 50 automatisations / mois</span></div>
+  </div>
+
+  <div style="text-align:center;margin-top:20px">
+    <button onclick="topup()">Recharger des crédits</button>
+    <button class="secondary" onclick="reset()">Réinitialiser (démo)</button>
+  </div>
+</div>
+
+<footer>
+  <span>Fluxo</span>
+  <a href="securite.html">Sécurité et données</a>
+  <a href="app.html">Créer</a>
+</footer>
+
+<style>
+.bar{height:12px;background:var(--line);border-radius:8px;overflow:hidden;margin-top:18px}
+.fill{height:100%;background:var(--accent);border-radius:8px;transition:width .5s}
+</style>
+
+<script>
+if(!localStorage.fluxo_user){ location.href='connexion.html'; }
+const TOTAL = 8000;
+const bal = Math.max(0, +(localStorage.credits || TOTAL));
+const fmt = n => n.toLocaleString('fr-FR');
+document.getElementById('balance').textContent = fmt(bal);
+document.getElementById('navCredits').textContent = fmt(bal) + ' crédits';
+document.getElementById('fill').style.width = Math.round(100*bal/TOTAL) + '%';
+document.getElementById('ofTotal').textContent = fmt(bal) + ' sur ' + fmt(TOTAL) + ' crédits ce mois';
+function topup(){ alert('Le paiement sera disponible au lancement. En attente de la mise en ligne.'); }
+function reset(){ localStorage.credits = TOTAL; location.reload(); }
+</script>
+
+<script src="layout.js"></script>
+</body>
+</html>

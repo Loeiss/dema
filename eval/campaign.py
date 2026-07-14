@@ -1,0 +1,201 @@
+"""Campagne de durcissement de masse — corpus de prompts réels contre Fluxo.
+
+Usage :
+    python3 eval/campaign.py --budget 5          # lance, s'arrête à ~5 € de jetons
+    python3 eval/campaign.py --budget 20 --resume  # reprend où on en était
+    python3 eval/campaign.py --report             # bilan du dernier passage
+
+Principe : chaque prompt du corpus (eval/corpus_market.jsonl, demandes réelles
+récoltées sur Upwork/Fiverr/Codeur/communauté n8n) est construit par le serveur
+local. Chaque build alimente déjà l'auto-apprentissage (recette si tout-vert,
+leçon sinon). La campagne ajoute : le PLAFOND EN EUROS (décompte sur les crédits
+réels, 1 cr ≈ 0,0005 $ de COGS interne ; on convertit prudemment à 0,001 €/cr
+pour couvrir les retries), la reprise, et le rapport par classe.
+
+Après une campagne : python3 eval/selftest.py --lessons  -> propositions de
+règles générales depuis les échecs groupés, à valider par la batterie.
+"""
+from __future__ import annotations
+
+import argparse
+import threading
+from concurrent.futures import ThreadPoolExecutor
+import json
+import pathlib
+import time
+import urllib.request
+
+HERE = pathlib.Path(__file__).parent
+B = "http://127.0.0.1:8800"
+CORPUS = HERE / "corpus_market.jsonl"
+STATE = HERE / "campaign_state.json"
+RESULTS = HERE / "campaign_results.jsonl"
+BADS = ("crash", "empty", "undefined", "empty_field", "error")
+EUR_PER_CREDIT = 0.001   # conversion prudente crédits -> euros de COGS OpenRouter
+
+
+def post(path: str, obj: dict, timeout: int = 60) -> dict:
+    r = urllib.request.Request(B + path, data=json.dumps(obj).encode(),
+                               headers={"Content-Type": "application/json"})
+    return json.loads(urllib.request.urlopen(r, timeout=timeout).read())
+
+
+def load_corpus() -> list[dict]:
+    if not CORPUS.exists():
+        raise SystemExit(f"Corpus absent : {CORPUS} (lancer d'abord la récolte).")
+    return [json.loads(l) for l in CORPUS.read_text().splitlines() if l.strip()]
+
+
+def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -> None:
+    corpus = load_corpus()
+    done: set[str] = set()
+    spent = 0.0
+    if resume and STATE.exists():
+        st = json.loads(STATE.read_text())
+        done, spent = set(st.get("done", [])), st.get("spent_eur", 0.0)
+        print(f"Reprise : {len(done)} déjà faits, {spent:.2f} € déjà dépensés.")
+    todo = [c for c in corpus if c["id"] not in done]
+    print(f"{len(todo)} prompt(s) à passer, plafond {budget_eur:.2f} €, "
+          f"{workers} en parallèle.")
+    lock = threading.Lock()
+    live_lock = threading.Lock()   # le petit VPS n8n encaisse UNE exécution à la fois
+    state = {"spent": spent, "done": done}
+
+    def _one(c):
+        with lock:
+            if state["spent"] >= budget_eur:
+                return
+        t0 = time.time()
+        try:
+            job = post("/api/build", {"ask": c["prompt"], "answers": "",
+                                      "plan": "", "sources": []})["job"]
+            d = {}
+            while time.time() - t0 < 720:
+                d = post("/api/status", {"job": job})
+                if d.get("done"):
+                    break
+                time.sleep(4)
+        except Exception as e:  # noqa: BLE001
+            print(f"[{c['id']}] ERREUR RÉSEAU {e}", flush=True)
+            return
+        ex = d.get("exec") or []
+        cost = d.get("costs") or {}
+        credits = cost.get("total") or 0
+        row = {
+            "id": c["id"], "domain": c.get("domain"),
+            "complexity": c.get("complexity"), "source": c.get("source"),
+            "secs": int(time.time() - t0), "credits": credits,
+            "model": cost.get("model"),
+            "nodes": len((d.get("workflow") or {}).get("nodes") or []),
+            "cfg": len([e for e in ex if e.get("status") == "config"]),
+            "bad": len([e for e in ex if e.get("status") in BADS]),
+            "issues": [f"{e.get('node')}: {str(e.get('msg'))[:80]}"
+                       for e in ex if e.get("status") in BADS
+                       or e.get("status") == "config"][:6],
+        }
+        if live and (d.get("workflow") or {}).get("nodes"):
+            try:
+                import sys as _sys
+                _sys.path.insert(0, str(HERE))
+                from live_verify import live_verify
+                with live_lock:
+                    lv = live_verify(d["workflow"])
+                    time.sleep(3)
+                lnodes = lv.get("nodes") or []
+                row["live"] = {
+                    "ran": lv.get("ran"),
+                    "activation_refused": bool(lv.get("activation_refused")),
+                    "ok": sum(1 for x in lnodes if x["status"] == "ok"),
+                    "accounts": sum(1 for x in lnodes
+                                    if x["status"] == "needs_account"),
+                    "errors": ([f"{x['node']}: {x['msg'][:70]}" for x in lnodes
+                                if x["status"] in ("error", "config")][:5]
+                               or ([lv["msg"][:150]] if lv.get("msg") else [])),
+                }
+            except Exception as e:  # noqa: BLE001
+                row["live"] = {"ran": False, "msg": str(e)[:120]}
+            try:
+                lerrs = (row.get("live") or {}).get("errors") or []
+                if lerrs:
+                    with lock, open(HERE / "lessons_queue.jsonl", "a") as lf:
+                        lf.write(json.dumps({
+                            "ts": int(time.time()), "ask": c["prompt"][:400],
+                            "model": "live", "issues": [
+                                {"node": x.split(":")[0], "status": "live",
+                                 "msg": x.split(":", 1)[-1][:140]} for x in lerrs],
+                        }, ensure_ascii=False) + "\n")
+            except Exception:  # noqa: BLE001
+                pass
+        with lock:
+            state["spent"] += credits * EUR_PER_CREDIT
+            state["done"].add(c["id"])
+            with open(RESULTS, "a") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            STATE.write_text(json.dumps({"done": sorted(state["done"]),
+                                         "spent_eur": state["spent"]}))
+            verdict = "VERT" if (row["cfg"] + row["bad"]) == 0 else \
+                f"{row['cfg']}cfg/{row['bad']}err"
+            print(f"[{c['id']}] {row['secs']}s {credits}cr {row['nodes']}n -> "
+                  f"{verdict} (cumul {state['spent']:.2f} €)", flush=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        list(pool.map(_one, todo))
+    # JUGE DE SUBSTANCE : les vrais livrables (emails reçus) sont relus et notés —
+    # « tout vert » inclut désormais un output final NON CREUX.
+    if live:
+        try:
+            import sys as _sys
+            _sys.path.insert(0, str(HERE))
+            from output_judge import judge as _judge
+            print("\n===== JUGE DE SUBSTANCE (livrables réels) =====")
+            _judge(limit=12, semantic=True)
+        except Exception as e:  # noqa: BLE001
+            print("juge de substance indisponible:", str(e)[:100])
+        report()
+
+
+def report() -> None:
+    if not RESULTS.exists():
+        print("Aucun résultat.")
+        return
+    rows = [json.loads(l) for l in RESULTS.read_text().splitlines() if l.strip()]
+    if not rows:
+        return
+    latest: dict[str, dict] = {}
+    for r in rows:                       # dernier passage de chaque prompt
+        latest[r["id"]] = r
+    rs = list(latest.values())
+    green = [r for r in rs if r["cfg"] + r["bad"] == 0]
+    spent = sum(r.get("credits") or 0 for r in rs) * EUR_PER_CREDIT
+    print(f"\n===== CAMPAGNE : {len(rs)} prompts, {len(green)} tout-vert "
+          f"({100 * len(green) // max(1, len(rs))} %), ~{spent:.2f} € =====")
+    by_cx: dict[str, list] = {}
+    for r in rs:
+        by_cx.setdefault(r.get("complexity") or "?", []).append(r)
+    for cx, lst in sorted(by_cx.items()):
+        g = sum(1 for r in lst if r["cfg"] + r["bad"] == 0)
+        print(f"  {cx:<9} {g}/{len(lst)} verts")
+    worst = sorted(rs, key=lambda r: -(r["cfg"] + r["bad"]))[:8]
+    print("  Pires cas :")
+    for r in worst:
+        if r["cfg"] + r["bad"] == 0:
+            break
+        print(f"   - {r['id']} ({r.get('domain')}) : {r['cfg']}cfg/{r['bad']}err "
+              f"-> {'; '.join(r.get('issues', [])[:2])}")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--budget", type=float, default=5.0,
+                    help="plafond de dépense en euros (jetons réels)")
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--report", action="store_true")
+    ap.add_argument("--live", action="store_true",
+                    help="exécution réelle dans le n8n de test (comptes dorés)")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="builds en parallèle (4 recommandé)")
+    a = ap.parse_args()
+    if a.report:
+        report()
+    else:
+        run(a.budget, a.resume, live=a.live, workers=a.workers)

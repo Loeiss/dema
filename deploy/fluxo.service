@@ -1,0 +1,21 @@
+[Unit]
+Description=Fluxo (n8n-verified) - generateur d'automatisations verifiees
+After=network.target
+
+[Service]
+Type=simple
+# ADAPTER : l'utilisateur et le chemin sur ton VPS
+User=fluxo
+WorkingDirectory=/opt/fluxo/n8n-verified
+# la cle OpenRouter est lue depuis /opt/fluxo/n8n-verified/.env par server.py
+Environment=FLUXO_PORT=8800
+Environment=FLUXO_HOST=127.0.0.1
+ExecStart=/usr/bin/python3 site/server.py
+Restart=always
+RestartSec=3
+# durcissement de base
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1468 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Créer une automatisation · Fluxo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <a class="logo" href="index.html">Flux<span>o</span></a>
+  <div class="links">
+    <a href="app.html"><b>Créer</b></a>
+    <a href="securite.html">Sécurité</a>
+    <a href="credits.html" class="credits" id="credits">8 000 crédits</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <div class="steps" id="steps">
+    <div class="step active" data-s="1">1. Activité</div>
+    <div class="step" data-s="2">2. Décrire</div>
+    <div class="step" data-s="3">3. Préciser</div>
+    <div class="step" data-s="4">4. Plan</div>
+    <div class="step" data-s="5">5. Construction</div>
+    <div class="step" data-s="6">6. Résultat</div>
+  </div>
+
+  <div id="p1">
+    <div class="card">
+      <h3>D'abord, parlez nous de votre activité</h3>
+      <p class="muted" style="margin:8px 0 16px">Quatre questions rapides. Elles aident à construire quelque chose d'adapté à votre métier.</p>
+      <div id="profileForm"></div>
+      <div style="margin-top:16px"><button onclick="saveProfile()">Continuer</button></div>
+    </div>
+  </div>
+
+  <div id="p2" hidden>
+    <div class="card">
+      <h3>Décrivez votre automatisation</h3>
+      <p class="muted" style="margin:8px 0 14px">En français, comme à un collègue. Si possible : <b>quand</b> ça se déclenche, <b>avec quels outils</b>, <b>quoi faire</b>, et <b>où va le résultat</b>.</p>
+      <div id="profSaved" class="small" style="margin:0 0 12px" hidden>Votre activité est enregistrée, on ne vous la redemande plus. <a onclick="editProfile()" style="cursor:pointer">Modifier</a></div>
+      <textarea id="ask" rows="5" placeholder="Exemple : chaque lundi matin, lire les réponses de mon formulaire Google, en faire un résumé et me l'envoyer par mail."></textarea>
+      <div style="margin-top:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <button onclick="askQuestions()">Continuer</button>
+        <button class="mic-btn" type="button" data-voice="ask" aria-label="Dicter à la voix">
+          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
+        <span class="small">Ou dictez à la voix. Cette étape coûte 20 crédits</span>
+      </div>
+      <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line)">
+        <b style="font-size:14px">Vous avez déjà un workflow ?</b>
+        <p class="muted small" style="margin:4px 0 10px">Importez-le : Fluxo le vérifie sur données réelles, répare ce qui casse et vous laisse le modifier par simple message.</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button class="secondary" onclick="document.getElementById('wfFile').click()">Importer un fichier JSON</button>
+          <button class="secondary" onclick="importFromN8n()">Depuis mon n8n</button>
+          <input type="file" id="wfFile" accept=".json,application/json" hidden onchange="importWorkflowFile(this)">
+        </div>
+        <div id="n8nPickList" hidden style="margin-top:12px"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="p3" hidden>
+    <div class="card">
+      <h3>Quelques précisions</h3>
+      <p class="muted" style="margin:8px 0 14px">Cochez, ou écrivez votre propre réponse dans « Autre ».</p>
+      <div id="questions"></div>
+      <div style="margin-top:14px"><button onclick="makePlan()">Voir le plan</button></div>
+    </div>
+  </div>
+
+  <div id="p4" hidden>
+    <div class="card">
+      <h3>Le plan, en clair</h3>
+      <p class="muted" style="margin:8px 0 6px">C'est la seule validation qu'on vous demande. Les comptes à connecter vous seront indiqués à la fin, une fois l'automatisation prête.</p>
+      <div class="notice" id="plan" style="white-space:pre-wrap;line-height:1.7"></div>
+    </div>
+    <div class="card" id="sourcesCard" hidden>
+      <h3>Vérification des sources de données</h3>
+      <p class="muted" style="margin:8px 0 12px" id="sourcesIntro"></p>
+      <div id="sourcesList"></div>
+    </div>
+    <div style="display:flex;gap:12px">
+      <button onclick="build()">C'est bien ça, construisez</button>
+      <button class="secondary" onclick="show(3)">Modifier mes réponses</button>
+    </div>
+  </div>
+
+  <div id="p5" hidden>
+    <div class="studio-top">
+      <div style="display:flex;align-items:center;gap:12px">
+        <h3 style="font-size:18px;margin:0"><span class="spin" id="buildSpin"></span><span id="buildTitle">Construction</span></h3>
+        <span class="small" id="timer">0:00</span>
+      </div>
+      <div class="btn-row"><button class="primary" id="buildDeploy" hidden onclick="finishToStudio()">Ouvrir le déploiement</button></div>
+    </div>
+    <div class="studio">
+      <div class="studio-left">
+        <div id="buildChat" class="chatwrap"></div>
+        <div class="chatbar">
+          <textarea id="buildMsg" rows="2" placeholder="Un changement, ou une clé demandée…"
+            oninput="autoGrow(this)"
+            onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();buildChatSend();}"></textarea>
+          <button class="mic-btn" type="button" data-voice="buildMsg" aria-label="Dicter à la voix">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button class="primary" onclick="buildChatSend()">Envoyer</button>
+        </div>
+      </div>
+      <div class="studio-right">
+        <div class="pv-tabs">
+          <span class="on" data-pv="progress" onclick="pvTab('progress')">Progression</span>
+          <span data-pv="preview" onclick="pvTab('preview')">Aperçu</span>
+        </div>
+        <div id="pvProgress" class="pv-pane">
+          <div class="pv-prog"><div class="progbar"><div class="progfill" id="progfill"></div></div>
+            <div class="small" id="progLabel" style="margin-top:6px">Préparation…</div></div>
+          <div id="buildlog"></div>
+          <div class="pv-cost">
+            <div class="costline"><span id="kPlan" data-lbl="Analyse et plan">Analyse et plan</span><span id="cPlan">20 cr</span></div>
+            <div class="costline"><span id="kGen" data-lbl="Génération">Génération</span><span id="cGen">…</span></div>
+            <div class="costline"><span id="kVerif" data-lbl="Vérification">Vérification</span><span id="cVerif">…</span></div>
+            <div class="costline"><span id="kFix" data-lbl="Réparations">Réparations</span><span id="cFix">…</span></div>
+            <div class="costline" style="border-top:1px solid var(--line);margin-top:4px;padding-top:7px;font-weight:600"><span>Total</span><span id="cTotal">…</span></div>
+            <div class="small" id="cMeta" style="margin-top:7px;color:var(--muted)"></div>
+          </div>
+        </div>
+        <div id="pvPreview" class="pv-pane" hidden><div id="buildGraph"></div></div>
+      </div>
+    </div>
+    <p id="buildDesc" hidden></p>
+  </div>
+
+  <div id="p6" hidden>
+    <div class="studio-top">
+      <div class="crumb" style="margin:0">Fluxo <span>/</span> Mes automatisations <span>/</span> <b id="crumbName">Automatisation</b></div>
+      <div class="btn-row">
+        <a class="link-btn" id="dl" download="automatisation.json">Télécharger</a>
+        <a class="link-btn" id="dlClient" href="#" onclick="exportClient(event)">Livrer au client</a>
+        <button class="link-btn" onclick="toggleGuide()">Aide au branchement</button>
+        <button class="secondary" onclick="backToChat()">Revenir à la conversation</button>
+        <button class="secondary" onclick="repairReal()">Vérifier et réparer</button>
+        <button class="primary" onclick="document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'})">Déployer</button>
+      </div>
+    </div>
+    <div class="studio">
+      <div class="studio-left">
+        <div class="card" style="margin:0 0 14px">
+          <h3 class="ok" id="resTitle" style="font-size:16.5px">✓ Votre automatisation est prête et vérifiée</h3>
+          <p class="muted" style="margin:8px 0 0;font-size:14px" id="resDesc">Elle a été exécutée réellement dans notre environnement de test.</p>
+          <div id="modBanner" class="notice" style="display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"></div>
+        </div>
+        <div id="modifyPanel" class="card" style="margin:0">
+          <b style="font-size:15px">Dites-nous ce que vous voulez changer</b>
+          <p class="small" style="margin:4px 0 10px">On l'applique, on complète les champs, et on re-vérifie.</p>
+          <textarea id="modifyText" rows="3" placeholder="Exemple : ajoute une copie sur Slack · change l'horaire pour 18h."></textarea>
+          <div id="modifyQuestions" style="margin-top:12px"></div>
+          <div style="margin-top:12px" class="btn-row">
+            <button id="modifyBtn" class="primary" onclick="applyModify()">Envoyer</button>
+          </div>
+          <div id="modifyDiag" style="margin-top:14px"></div>
+        </div>
+        <div id="substancePanel" class="card" style="margin:14px 0 0;background:var(--accent-soft)" hidden></div>
+        <div id="guide" class="notice" style="white-space:pre-wrap;margin-top:14px" hidden></div>
+      </div>
+      <div class="studio-right">
+        <div id="modules"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 id="connTitle">Comptes à connecter</h3>
+      <div id="connList"></div>
+    </div>
+
+    <div class="card">
+      <h3 id="deployTitle">Déployer dans votre espace n8n</h3>
+      <p class="muted" style="margin:8px 0 14px" id="deployDesc">Connectez votre n8n : on y installe l'automatisation et on l'active. C'est ensuite <b>n8n</b> qui affiche les vraies fenêtres d'autorisation (Google, Slack...), déjà validées par ces services.</p>
+      <label class="small">Adresse de votre n8n</label>
+      <input type="text" id="n8nUrl" placeholder="https://votre-espace.app.n8n.cloud" style="margin:6px 0 12px">
+      <label class="small">Clé API n8n <span class="muted">(dans n8n : Réglages → API → Créer une clé)</span></label>
+      <input type="text" id="n8nKey" placeholder="n8n_api_..." style="margin:6px 0 14px">
+      <button id="deployBtn" onclick="deploy()">Installer et activer</button>
+      <div id="deployResult" class="notice" style="margin-top:14px" hidden></div>
+    </div>
+
+    <div class="card">
+      <h3>Ou emporter vers Make ou Zapier</h3>
+      <p class="muted" style="margin:8px 0 14px">Votre automatisation est construite au format n8n. Vous pouvez aussi la transposer. On reste honnête sur ce qui marche automatiquement et ce qui se règle à la main.</p>
+      <div class="btn-row" style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="primary" onclick="makeDeploy()">Créer dans mon Make</button>
+        <button class="secondary" onclick="exportMake()">Télécharger le scénario Make</button>
+        <button class="secondary" onclick="exportZapier()">Guide de montage Zapier</button>
+      </div>
+      <div id="exportOut" style="margin-top:14px"></div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Inspecteur de nœud : panneau global (construction ET résultat) -->
+<div id="nodePanel" hidden>
+  <div class="np-head"><b id="npName">Nœud</b><button class="ghost" style="padding:4px 10px" onclick="document.getElementById('nodePanel').hidden=true">Fermer</button></div>
+  <div class="np-tabs">
+    <span class="on" data-t="out" onclick="npTab('out')">Sortie réelle</span>
+    <span data-t="st" onclick="npTab('st')">Statut</span>
+    <span data-t="cfg" onclick="npTab('cfg')">Réglages</span>
+  </div>
+  <pre id="npBody"></pre>
+</div>
+
+<footer>
+  <span>Fluxo</span>
+  <a href="securite.html">Sécurité et données</a>
+</footer>
+
+<style>
+.overlay{position:fixed;inset:0;background:rgba(26,25,21,.5);display:flex;align-items:center;justify-content:center;z-index:50}
+.oauth-box{background:#fff;border-radius:14px;padding:28px;max-width:400px;width:92%;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+.oauth-head{display:flex;gap:12px;align-items:center;border-bottom:1px solid var(--line);padding-bottom:14px}
+.oauth-logo{width:40px;height:40px;border-radius:9px;background:#4285F4;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700}
+.opt{border:1px solid var(--line-strong);border-radius:20px;padding:8px 14px;cursor:pointer;font-size:14px;display:inline-flex;align-items:center;gap:7px;background:var(--card);color:var(--ink);user-select:none;transition:all .15s}
+.opt:hover{border-color:var(--accent)}
+.opt input{margin:0;accent-color:var(--accent)}
+</style>
+
+<script src="chooser.js"></script>
+<script>
+if(!localStorage.fluxo_user){ location.href = 'connexion.html'; }
+let credits = +(localStorage.credits || 8000);
+let profile = {}, answers = {};
+const fmt = n => n.toLocaleString('fr-FR') + ' crédits';
+let _creditsBefore=credits;
+const _fmtInt = n => (n||0).toLocaleString('fr-FR');
+// affiche un total de crédits RÉEL (barre de coût + solde live)
+function showLiveTotal(total){
+  if($('cTotal')) $('cTotal').textContent=total+' cr';
+  const c=Math.max(0,_creditsBefore-total);
+  if($('credits')) $('credits').textContent=fmt(c);
+}
+function liveCredits(spent){ showLiveTotal(20+(spent||0)); }   // compat (estimation avant coûts réels)
+// coche une phase (○ en cours -> ✓ fait)
+function markPhase(id, done){
+  const e=$(id); if(!e) return;
+  const lbl=e.dataset.lbl||e.textContent.replace(/^[○✓]\s*/,'');
+  e.innerHTML=(done?'<b style="color:#10a37f">✓</b> ':'<span style="color:var(--muted)">○</span> ')+lbl;
+}
+// rendu du coût RÉEL, temps réel : chaque ligne se coche + crédits/jetons/moteur réels
+function renderCosts(c){
+  if(!c) return;
+  window._realCosts=true;                       // coupe l'estimation du timer
+  markPhase('kPlan', true);                      // analyse+plan : déjà fait avant le build
+  markPhase('kGen', !!c.gen_done);
+  markPhase('kVerif', !!c.verif_done);
+  markPhase('kFix', !!c.fix_done);
+  if($('cPlan')) $('cPlan').textContent=((c.plan!=null?c.plan:20))+' cr';
+  if($('cGen'))  $('cGen').textContent =(c.gen? c.gen+' cr':(c.gen_done?'0 cr':'…'));
+  if($('cVerif'))$('cVerif').textContent=(c.verif_done? (c.verif||0)+' cr':'…');
+  if($('cFix'))  $('cFix').textContent =(c.fix_done? (c.fix||0)+' cr':(c.fix? c.fix+' cr':'…'));
+  const tot=(c.total!=null)?c.total:((c.plan||20)+(c.gen||0)+(c.verif||0)+(c.fix||0));
+  showLiveTotal(tot);
+  if($('cMeta')){
+    const bits=[]; if(c.model) bits.push('Moteur : '+c.model);
+    const tk=(c.gen_tok||0)+(c.fix_tok||0); if(tk) bits.push(_fmtInt(tk)+' jetons réels');
+    if(c.fix_n) bits.push(c.fix_n+' réparation'+(c.fix_n>1?'s':''));
+    $('cMeta').textContent=bits.join(' · ');
+  }
+  // barre de progression pilotée par les VRAIES phases (plus de « Finalisation » qui bloque)
+  let pct=25, lbl='Génération…';
+  if(c.gen_done){ pct=58; lbl='Vérification sur données réelles…'; }
+  if(c.verif_done){ pct=88; lbl='Réparations et finalisation…'; }
+  if(c.fix_done){ pct=100; lbl='Terminé'; }
+  if($('progfill')) $('progfill').style.width=pct+'%';
+  if($('progLabel')) $('progLabel').textContent=lbl;
+}
+const $ = id => document.getElementById(id);
+function autoGrow(el){ el.style.height='auto'; el.style.height=Math.min(el.scrollHeight,160)+'px'; }
+
+// ===== Coffre de connexions : rempli UNE fois, réutilisé à toutes les automatisations =====
+// L'utilisateur donne son email et ses clés une seule fois ; on les capture et on les
+// ré-applique tout seul aux builds suivants. Tout reste dans SON navigateur (localStorage),
+// on ne l'envoie au serveur que le temps de vérifier/déployer, comme avant.
+function _vault(k){ try{ return JSON.parse(localStorage.getItem(k)||'{}'); }catch(e){ return {}; } }
+function _vaultSet(k,o){ try{ localStorage.setItem(k, JSON.stringify(o)); }catch(e){} }
+function _hostOf(u){ try{ return new URL(u).host; }catch(e){ return (String(u||'').split('/')[2])||String(u||''); } }
+function vaultSaveKey(url,key,authStyle){ if(!url||!key) return; const v=_vault('fluxo_keyvault'); v[_hostOf(url)]={apiKey:key,authStyle:authStyle||''}; _vaultSet('fluxo_keyvault',v); }
+function vaultGetKey(url){ return _vault('fluxo_keyvault')[_hostOf(url)]; }
+function vaultSaveCred(type,data){ if(!type||!data) return; const v=_vault('fluxo_credvault'); v[type]=data; _vaultSet('fluxo_credvault',v); }
+function vaultGetCred(type){ return _vault('fluxo_credvault')[type]; }
+function saveEmailFrom(txt){ const m=String(txt||'').match(/[\w.+-]+@[\w-]+\.[\w.-]{2,}/); if(m) localStorage.fluxo_email=m[0]; }
+function refreshCredits(){ $('credits').textContent = fmt(credits); localStorage.credits = credits; }
+function spend(n){ credits = Math.max(0, credits - n); refreshCredits(); }
+refreshCredits();
+
+function show(n){
+  for(let i=1;i<=6;i++) $('p'+i).hidden = (i!==n);
+  document.querySelectorAll('.step').forEach(s=>{
+    const k=+s.dataset.s; s.className='step'+(k<n?' done':k===n?' active':'');
+    s.title = k<n ? 'Revenir à cette étape' : '';
+  });
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+// fil d'étapes cliquable : on peut toujours REVENIR à une étape déjà passée
+document.querySelectorAll('.step').forEach(s=>{
+  s.addEventListener('click', ()=>{
+    const k=+s.dataset.s;
+    if(!s.classList.contains('done')) return;          // pas de saut en avant
+    show(k);
+  });
+});
+async function api(path, body){
+  const r = await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  return r.json();
+}
+
+// options cliquables (profil + questions)
+function optionBlock(q, i, withOther){
+  const hasOpts = q.opts && q.opts.length;
+  // question ouverte (pas de choix) -> simple champ texte, pas de "Autre"
+  if(!hasOpts){
+    return `<div class="qblock" style="margin-bottom:18px"><b style="font-size:15px">${q.q}</b>
+      <input type="text" class="otherField" data-i="${i}" placeholder="Votre réponse..." style="margin-top:8px;display:block"></div>`;
+  }
+  // toujours des cases décochables : un clic sélectionne, un second désélectionne
+  // (choix unique = on décoche simplement les autres réponses de la question)
+  const clean = q.opts.filter(o=>String(o).trim().toLowerCase()!=='autre');   // pas de double « Autre »
+  const opts = clean.map(o=>`<label class="opt"><input type="checkbox" ${q.multi?'':'data-single="1"'} name="q${i}" value="${o.replace(/"/g,'&quot;')}" onchange="optChanged(this)">${o}</label>`).join('');
+  const other = withOther ? `<label class="opt"><input type="checkbox" onchange="const f=this.closest('.qblock').querySelector('.otherField'); f.hidden=!this.checked; if(this.checked)f.focus(); styleOpts()">Autre</label>` : '';
+  const field = withOther ? `<input type="text" class="otherField" data-i="${i}" placeholder="Précisez votre réponse..." hidden style="margin-top:10px">` : '';
+  return `<div class="qblock" style="margin-bottom:18px"><b style="font-size:15px">${q.q}</b>
+    <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px">${opts}${other}</div>${field}</div>`;
+}
+function optChanged(inp){
+  // choix unique : cocher une réponse décoche les autres (mais on peut tout décocher)
+  if(inp.checked && inp.dataset.single){
+    document.querySelectorAll(`input[name="${inp.name}"]`).forEach(x=>{ if(x!==inp) x.checked=false; });
+  }
+  styleOpts();
+}
+function styleOpts(){
+  document.querySelectorAll('.opt').forEach(l=>{
+    const inp=l.querySelector('input'); if(!inp)return;
+    l.classList.toggle('sel', inp.checked);
+  });
+}
+
+// ---- Étape 1 : profil ----
+async function loadProfile(){
+  const d = await api('profile',{});
+  $('profileForm').innerHTML = d.questions.map((q,i)=>optionBlock(q,i,true)).join('');
+}
+function collect(container, defs){
+  const res={};
+  defs.forEach((q,i)=>{
+    const vals=[...document.querySelectorAll(`${container} input[name="q${i}"]:checked`)].map(x=>x.value);
+    const other=document.querySelector(`${container} .otherField[data-i="${i}"]`);
+    if(other && !other.hidden && other.value.trim()) vals.push(other.value.trim());
+    if(vals.length) res[q.key||q.q]=vals.join(', ');
+  });
+  return res;
+}
+let profileDefs=[];
+function saveProfile(){
+  profile = collect('#profileForm', profileDefs);
+  try{ localStorage.fluxo_profile = JSON.stringify(profile); }catch(e){}
+  if($('profSaved')) $('profSaved').hidden = !Object.keys(profile).length;
+  show(2);
+}
+// pré-cocher le formulaire de profil avec des réponses déjà enregistrées (pour « Modifier »)
+function fillProfile(container, defs, saved){
+  defs.forEach((q,i)=>{
+    let val = saved[q.key||q.q]; if(!val) return;
+    val = String(val);
+    const boxes = [...document.querySelectorAll(`${container} input[name="q${i}"]`)];
+    const other = document.querySelector(`${container} .otherField[data-i="${i}"]`);
+    const qblock = [...document.querySelectorAll(`${container} .qblock`)][i];
+    if(!boxes.length){ if(other) other.value = val; return; }                 // question ouverte
+    // les réponses sont jointes par « , » MAIS une option peut contenir des virgules :
+    // on matche donc sur la valeur ENTIÈRE de l'option (délimitée par début / « , » / fin)
+    let remaining = val;
+    boxes.forEach(b=>{
+      const esc = b.value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+      if(new RegExp('(^|,\\s*)'+esc+'(\\s*,|$)').test(val)){ b.checked=true; remaining=remaining.replace(b.value,''); }
+    });
+    remaining = remaining.split(',').map(s=>s.trim()).filter(Boolean).join(', ');   // ce qui reste = réponse libre
+    if(remaining && other && qblock){
+      other.hidden=false; other.value=remaining;
+      const otherBox=[...qblock.querySelectorAll('label.opt input')].find(x=>(x.parentNode.textContent||'').trim()==='Autre');
+      if(otherBox) otherBox.checked=true;
+    }
+  });
+  styleOpts();
+}
+// « Modifier » : rouvre l'étape 1 avec les réponses déjà cochées
+function editProfile(){
+  loadProfile().then(()=>{ fillProfile('#profileForm', profileDefs, profile); show(1); });
+}
+
+// ---- Étape 2 -> questions ----
+let qDefs=[];
+async function askQuestions(){
+  const ask=$('ask').value.trim();
+  if(ask.length<12){ toast('Décrivez un peu plus votre besoin.'); return; }
+  spend(20); show(3);
+  $('questions').innerHTML='<span class="spin"></span>Préparation des questions...';
+  const d=await api('questions',{ask, profile});
+  if(d.questions){
+    qDefs=d.questions;
+    $('questions').innerHTML=d.questions.map((q,i)=>optionBlock(q,i,true)).join('');
+  } else {
+    qDefs=[];
+    $('questions').innerHTML=`<div style="white-space:pre-wrap;font-size:15px">${d.text||'Erreur.'}</div><textarea id="answersText" rows="4" style="margin-top:12px" placeholder="Vos réponses..."></textarea>`;
+  }
+}
+function answersString(){
+  if(qDefs.length){ const r=collect('#questions',qDefs); return Object.entries(r).map(([k,v])=>`${k}: ${v}`).join(' | '); }
+  const t=$('answersText'); return t?t.value:'';
+}
+
+// ---- Étape 4 : plan + connecteurs ----
+async function makePlan(){
+  show(4);
+  $('plan').innerHTML='<span class="spin"></span>Rédaction du plan...';
+  $('sourcesCard').hidden=true;
+  const ask=$('ask').value, answers=answersString();
+  // plan + reality-check des sources EN PARALLÈLE (on interroge vraiment les sources)
+  const [d, sc] = await Promise.all([
+    api('plan',{ask, answers, profile}),
+    api('source-check',{ask, answers}).catch(()=>({sources:[]}))  // ne bloque jamais le plan
+  ]);
+  $('plan').textContent=d.text||d.error||'Erreur.';
+  window._sources=(sc&&sc.sources)||[];   // gardées pour la génération (forme réelle des données)
+  renderSources(window._sources);
+}
+function renderSources(sources){
+  if(!sources.length){ $('sourcesCard').hidden=true; return; }
+  $('sourcesCard').hidden=false;
+  const attn=sources.some(s=>s.status==='none'||s.status==='unverified');
+  $('sourcesIntro').innerHTML = attn
+    ? 'On a vérifié d\'où viennent les données <b>en interrogeant réellement les sources</b>. Un point d\'attention ci-dessous, mieux vaut le savoir maintenant qu\'après.'
+    : 'On a vérifié d\'où viennent les données <b>en interrogeant réellement les sources</b> : tout est disponible.';
+  const ICON={ok:'✅',auth:'clé',unverified:'⚠️',none:'✕'};
+  const LABEL={ok:'source vérifiée, renvoie de vraies données',auth:'source disponible, une clé ou des paramètres suffisent',unverified:'source non confirmée, à valider avant de compter dessus',none:'pas d\'API publique fiable'};
+  $('sourcesList').innerHTML=sources.map((s,idx)=>{
+    const st=s.status||'unverified';
+    const fields=(st==='ok'&&s.fields&&s.fields.length)?'<div class="small" style="margin-top:4px">champs réels reçus : '+s.fields.slice(0,8).join(', ')+'</div>':'';
+    const note=s.note?'<div class="small" style="margin-top:4px">'+s.note.replace(/</g,'&lt;')+'</div>':'';
+    const link=(s.url&&(st==='ok'||st==='auth'))?' <a href="'+s.url+'" target="_blank" class="small">voir la source →</a>':'';
+    // source à clé : on demande la clé, on appelle la source AVEC, et on récupère la vraie forme
+    let keyUi='';
+    if(st==='auth'&&s.url){
+      keyUi='<div style="margin-top:7px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">'
+        +'<input type="text" data-keyidx="'+idx+'" placeholder="Votre clé API pour cette source" style="flex:1;min-width:180px;font-size:13px;padding:6px 8px">'
+        +'<button class="secondary" style="font-size:13px;padding:6px 12px" onclick="verifySourceKey('+idx+')">Vérifier avec ma clé</button></div>'
+        +'<div class="small" data-keymsg="'+idx+'" style="margin-top:4px"></div>';
+    }
+    // évaluation scraping quand il n'y a pas d'API
+    let scr='';
+    if(s.scrape&&s.scrape.viable==='maybe'){
+      scr='<div class="small" style="margin-top:4px"><b>Scraping possible</b> mais fragile ('+String(s.scrape.why||'').replace(/</g,'&lt;')+'). On peut le construire, à condition de vérifier qu\'il renvoie la vraie donnée'+(s.scrape.page_url?', <a href="'+s.scrape.page_url+'" target="_blank">la page</a>':'')+'.</div>';
+    } else if(s.scrape&&s.scrape.viable==='hard'){
+      scr='<div class="small" style="margin-top:4px"><b>Scraping direct impossible</b> ('+String(s.scrape.why||'').replace(/</g,'&lt;')+'). Il faut une <b>API dédiée</b> (souvent payante) ou un <b>service de scraping</b> (Apify, ScrapingBee, Bright Data).</div>';
+    }
+    return '<div class="module" style="display:block"><b>'+(ICON[st]||'•')+' '+String(s.need).replace(/</g,'&lt;')+'</b>'+link
+      +'<div class="small" style="margin-top:2px">'+(LABEL[st]||'')+'</div>'+fields+note+scr+keyUi+'</div>';
+  }).join('');
+  autoApplyVaultKeys(sources);   // COFFRE : clés déjà enregistrées -> appliquées toutes seules
+}
+// clé d'une source déjà donnée une fois -> on la ré-applique et on re-vérifie, sans rien redemander
+function autoApplyVaultKeys(sources){
+  sources.forEach((s,idx)=>{
+    if((s.status||'')!=='auth' || s._vaultTried) return;
+    const v=vaultGetKey(s.url); if(!v||!v.apiKey) return;
+    s._vaultTried=true;   // une seule tentative auto (si la clé mémorisée est périmée, on n'insiste pas)
+    const inp=document.querySelector('input[data-keyidx="'+idx+'"]');
+    const msg=document.querySelector('[data-keymsg="'+idx+'"]');
+    if(inp) inp.value=v.apiKey;
+    if(msg) msg.innerHTML='<span class="spin"></span> Clé déjà enregistrée, on l\'applique...';
+    verifySourceKey(idx);
+  });
+}
+// source à clé : on appelle la source AVEC la clé, on détecte le style d'auth, on récupère
+// la vraie forme -> elle passe en ✅ et alimente le build (le traitement d'après sera juste)
+async function verifySourceKey(idx){
+  const s=(window._sources||[])[idx]; if(!s) return;
+  const inp=document.querySelector('input[data-keyidx="'+idx+'"]');
+  const msg=document.querySelector('[data-keymsg="'+idx+'"]');
+  const key=(inp&&inp.value.trim())||'';
+  if(!key){ if(msg)msg.textContent='Collez votre clé d\'abord.'; return; }
+  if(msg)msg.innerHTML='<span class="spin"></span> On appelle la source avec votre clé...';
+  let d; try{ d=await api('verify-source-key',{url:s.url,key}); }catch(e){ if(msg)msg.textContent='Vérification indisponible.'; return; }
+  if(d&&d.ok){
+    s.status='ok'; s.fields=d.fields||[]; s.sample=d.sample||''; s.count=d.count;
+    s.apiKey=key; s.authStyle=d.auth_style; if(d.tested_url) s.url=d.tested_url;
+    vaultSaveKey(s.url, key, d.auth_style);   // COFFRE : mémorisée pour les prochaines fois
+    renderSources(window._sources);   // re-render -> ✅ avec les vrais champs
+  } else if(msg){
+    msg.innerHTML='⚠️ Cette clé n\'a pas renvoyé de données (mauvaise clé, ou format d\'authentification non reconnu). Réessayez ou vérifiez la clé.';
+  }
+}
+
+// ---- Construction ----
+let _timer=null, _t0=0;
+function startTimer(){
+  _t0=Date.now();
+  const phases=[[0,'Recherche d\'exemples vérifiés...'],[30,'Génération...'],
+                [60,'Vérification structurelle...'],[85,'Finalisation...']];
+  _timer=setInterval(()=>{
+    const s=Math.floor((Date.now()-_t0)/1000);
+    $('timer').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+    if(window._realCosts) return;   // dès que les coûts RÉELS arrivent, ils pilotent la barre
+    // avant les premiers coûts réels : barre indéterminée douce (pas de faux crédits)
+    const pct=Math.min(22, Math.round(100*(1-Math.exp(-s/15))));
+    $('progfill').style.width=pct+'%';
+    let lbl=phases[0][1]; phases.forEach(p=>{ if(pct>=p[0]) lbl=p[1]; });
+    $('progLabel').textContent=lbl;
+  },500);
+}
+function stopTimer(done){
+  if(_timer){ clearInterval(_timer); _timer=null; }
+  if(done){ $('progfill').style.width='100%'; $('progLabel').textContent='Terminé';
+    const s=Math.floor((Date.now()-_t0)/1000);
+    $('timer').textContent='✓ '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
+}
+
+function runName(){
+  const t=$('ask').value.trim().replace(/\s+/g,' ');
+  return t ? (t.charAt(0).toUpperCase()+t.slice(1,44)+(t.length>44?'...':'')) : 'Automatisation';
+}
+// Écran Construction type studio (chat + Progression/Aperçu)
+let _logLines=[], _buildDone=false, _queuedChange='';
+function resetBuildStudio(first){
+  _logLines=[]; _buildDone=false; window._previewShown=false; window._keysAsked=false;
+  window._realCosts=false;
+  $('buildSpin').style.display=''; $('buildTitle').textContent='Construction';
+  $('buildDeploy').hidden=true; $('buildChat').innerHTML='';
+  $('buildlog').innerHTML=''; $('buildGraph').innerHTML='';
+  ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
+  ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
+  if($('cMeta')) $('cMeta').textContent=''; if($('cPlan')) $('cPlan').textContent='20 cr';
+  pvTab('progress');
+  if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
+  const plan=$('plan').textContent.trim();
+  if(plan) addBubble('ai', plan);
+}
+function addBubble(kind, text){
+  const b=document.createElement('div'); b.className='bubble '+kind;
+  b.innerHTML=(kind==='ai'?'<span class="btag">Fluxo</span>':'')+esc(text);
+  $('buildChat').appendChild(b); $('buildChat').scrollTop=1e9;
+}
+function pvTab(t){
+  document.querySelectorAll('.pv-tabs span').forEach(x=>x.classList.toggle('on',x.dataset.pv===t));
+  $('pvProgress').hidden=(t!=='progress'); $('pvPreview').hidden=(t!=='preview');
+}
+function renderProgress(log){
+  const lines=(log||'').split(String.fromCharCode(10)).map(x=>x.trim()).filter(Boolean);
+  $('buildlog').innerHTML=lines.map(l=>'<div class="logrow">'+esc(l)+'</div>').join('');
+  $('buildlog').scrollTop=1e9;
+  for(let i=_logLines.length;i<lines.length;i++) addBubble('ai', lines[i]);
+  _logLines=lines;
+}
+function buildChatSend(){
+  const t=$('buildMsg').value.trim(); if(!t) return;
+  $('buildMsg').value=''; addBubble('user', t);
+  if(!_buildDone){
+    _queuedChange=(_queuedChange?_queuedChange+' ; ':'')+t;
+    addBubble('ai','Note. Je l\'applique des la fin de la construction.');
+  } else {
+    $('modifyText').value=t; applyModify();
+  }
+}
+function finishToStudio(){ if(window._buildResult) showResult(window._buildResult, {modified:window._isModify}); }
+
+// ── IMPORT D'UN WORKFLOW EXISTANT : fichier JSON ou directement depuis votre n8n.
+// Le workflow importé entre dans le studio comme un résultat : « Vérifier et
+// réparer » l'exécute sur données réelles, « Modifier » le change par message.
+function openImported(wf, sourceName){
+  if(!wf || !wf.nodes || !wf.nodes.length){ toast('Ce fichier ne contient pas un workflow n8n valide.'); return; }
+  const d={ workflow: wf, modules: describeMods(wf), exec: [], guide:'', log:'',
+            costs:{plan:0,gen:0,verif:0,fix:0,total:0} };
+  window._buildResult=d; window._result=d;
+  if($('crumbName')) $('crumbName').textContent=(wf.name||sourceName||'Workflow importé').slice(0,48);
+  saveRun(d,{name: wf.name||sourceName||'Workflow importé'});
+  showResult(d,{});
+  toast('Workflow importé. Lancez « Vérifier et réparer » pour l\'exécuter sur données réelles.');
+}
+function importWorkflowFile(inp){
+  const f=inp.files && inp.files[0]; if(!f) return;
+  const r=new FileReader();
+  r.onload=()=>{ try{ openImported(JSON.parse(r.result), f.name.replace(/\.json$/i,'')); }
+                 catch(e){ toast('JSON illisible : '+e.message); } inp.value=''; };
+  r.readAsText(f);
+}
+async function importFromN8n(){
+  const url=localStorage.fluxo_n8n_url||prompt('Adresse de votre n8n (ex : https://n8n.72-60-88-134.sslip.io)');
+  if(!url) return;
+  const key=localStorage.fluxo_n8n_key||prompt('Votre clé API n8n (Settings → n8n API)');
+  if(!key) return;
+  localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
+  const box=$('n8nPickList'); box.hidden=false;
+  box.innerHTML='<span class="spin"></span> Lecture de vos workflows...';
+  let d; try{ d=await api('n8n-list',{n8n_url:url, api_key:key}); }
+  catch(e){ box.innerHTML='n8n injoignable — vérifiez l\'adresse et la clé.'; return; }
+  const wfs=d.workflows||[];
+  if(!wfs.length){ box.innerHTML='Aucun workflow trouvé dans ce n8n.'; return; }
+  box.innerHTML='<b class="small">Choisissez le workflow à importer :</b>'+wfs.map(w=>
+    '<div class="costline" style="cursor:pointer" onclick="pullFromN8n(\''+w.id+'\')">'+
+    '<span>'+String(w.name).replace(/</g,'&lt;').slice(0,60)+'</span><span>'+(w.active?'actif':'inactif')+'</span></div>').join('');
+}
+async function pullFromN8n(id){
+  const box=$('n8nPickList'); box.innerHTML='<span class="spin"></span> Import...';
+  try{
+    const d=await api('n8n-pull',{n8n_url:localStorage.fluxo_n8n_url, api_key:localStorage.fluxo_n8n_key, id:id});
+    window._source={n8n_url:localStorage.fluxo_n8n_url, api_key:localStorage.fluxo_n8n_key, id:id};
+    box.hidden=true; openImported(d.workflow, d.workflow&&d.workflow.name);
+  }catch(e){ box.innerHTML='Import impossible.'; }
+}
+
+// LIVRAISON CLIENT : workflow SANS vos credentials de test + checklist de mise en
+// service. Vous testez avec VOS comptes, le client branche les siens en 1 clic.
+async function exportClient(ev){
+  ev.preventDefault();
+  const wf=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
+  if(!wf||!wf.nodes){ toast('Aucune automatisation à livrer.'); return; }
+  let r; try{ r=await api('export-client',{workflow:wf}); }
+  catch(e){ toast('Export indisponible.'); return; }
+  const base=(($('crumbName')&&$('crumbName').textContent)||'automatisation').trim()
+    .toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)||'automatisation';
+  const dl=(name,txt,mime)=>{ const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([txt],{type:mime})); a.download=name;
+    document.body.appendChild(a); a.click(); a.remove(); };
+  dl(base+'-livraison.json', JSON.stringify(r.workflow,null,1), 'application/json');
+  dl(base+'-mise-en-service.txt', r.guide||'', 'text/plain');
+  const n=(r.stripped_nodes||[]).length;
+  toast('Livraison prête : JSON sans vos comptes'+(n?(' ('+n+' credential(s) retiré(s))'):'')+' + checklist client.');
+}
+
+// Revenir à la conversation depuis le résultat (même après déploiement) : on repasse au
+// studio-chat, où chaque message s'applique comme une modification puis se re-vérifie.
+// C'est ce qui permet de dire « tu n'as pas demandé ma clé API » et de corriger, sans repartir de zéro.
+function backToChat(){
+  _buildDone=true; window._isModify=false;
+  if(window._result){ window._buildResult=window._result; }
+  show(5);
+  $('buildTitle').textContent='Conversation'; $('buildSpin').style.display='none';
+  $('buildDeploy').hidden=false;                 // on garde l'accès au déploiement
+  // run repris (aucun historique de chat) -> on amorce avec le contexte
+  if(!$('buildChat').children.length){
+    addBubble('ai','Voici « '+(window._runName||'votre automatisation')+' ». Dites-moi ce que vous voulez changer, ou une clé API à ajouter (ex : « ajoute ma clé de scraping pour l\'étape Extraire »), je l\'applique et je re-vérifie.');
+  } else {
+    addBubble('ai','On continue. Dites-moi le changement ou la clé à ajouter, je l\'applique et je re-vérifie.');
+  }
+  setTimeout(()=>{ if($('buildMsg')){ $('buildMsg').focus(); } }, 60);
+}
+
+// ── Clés demandées DANS le chat, étape par étape (accessible pendant ET après déploiement)
+window._chatKeys = window._chatKeys || {};
+async function askKeysInChat(wf){
+  const plan = await api('cred-plan',{workflow:wf});
+  window._credPlan = plan;
+  (plan.apikey||[]).forEach(c=>{
+    if((window._chatKeys[c.type]||{})[ (c.fields||[{}])[0].name ]) return;   // déjà fournie ce build
+    const saved=vaultGetCred(c.type);   // COFFRE : clé déjà donnée une fois -> on la réutilise
+    if(saved && Object.keys(saved).length){
+      window._chatKeys[c.type]=saved;
+      addBubble('ai','✓ Clé '+esc(c.label)+' déjà enregistrée, je la réutilise pour l\'étape « '+esc((c.nodes||[]).join(', '))+' ». Rien à recoller.');
+      return;
+    }
+    const id='k'+Math.random().toString(36).slice(2,8);
+    const fields=(c.fields||[]).map(f=>'<input type="password" autocomplete="off" data-k="'+id+'" data-field="'+f.name+'" placeholder="'+f.label+'" style="margin:6px 0;font-size:13px">').join('');
+    const link=c.link?' <a href="'+c.link+'" target="_blank">obtenir la clé →</a>':'';
+    addBubbleHTML('ai','<b>Il me faut ta clé '+esc(c.label)+'</b> pour l\'étape « '+esc((c.nodes||[]).join(', '))+' ».'+link
+      +'<div class="small" style="margin-top:2px">Rien n\'est écrit dans le nœud tant que tu ne l\'as pas donnée.</div>'
+      +fields+'<button class="primary" style="margin-top:4px;padding:8px 16px;font-size:13px" onclick="chatKeySave(\''+id+'\',\''+c.type+'\',\''+esc(c.label)+'\')">Enregistrer la clé</button>');
+  });
+  (plan.oauth||[]).forEach(c=>{
+    addBubbleHTML('ai','Pour <b>'+esc(c.label)+'</b>, l\'autorisation se fait en 1 clic dans ton n8n au déploiement (Google/Slack affichent leur vraie fenêtre). Rien à coller ici.');
+  });
+}
+function chatKeySave(id,type,label){
+  const data={};
+  document.querySelectorAll('input[data-k="'+id+'"]').forEach(el=>{ if(el.value.trim()) data[el.dataset.field]=el.value.trim(); });
+  if(!Object.keys(data).length){ toast('Colle la clé d\'abord.'); return; }
+  window._chatKeys[type]=data;
+  vaultSaveCred(type, data);   // COFFRE : réutilisée aux prochaines automatisations
+  document.querySelectorAll('input[data-k="'+id+'"]').forEach(el=>{ el.disabled=true; });
+  addBubble('ai','✓ Clé '+label+' enregistrée. Je l\'installe dans ton n8n au déploiement, elle ne quitte pas ton espace.');
+}
+function addBubbleHTML(kind, html){
+  const b=document.createElement('div'); b.className='bubble '+kind;
+  b.innerHTML=(kind==='ai'?'<span class="btag">Fluxo</span>':'')+html;
+  $('buildChat').appendChild(b); $('buildChat').scrollTop=1e9;
+}
+
+async function build(){
+  window._isModify=false; window._buildResult=null; _creditsBefore=credits;
+  show(5); resetBuildStudio(true); startTimer();
+  window._runName=cleanName(runName());
+  // COFFRE email : on capture l'email donné, et s'il manque on réutilise celui déjà enregistré
+  let answers=answersString();
+  saveEmailFrom($('ask').value+' '+answers);
+  if(!/@/.test(answers) && localStorage.fluxo_email) answers += ' | email: '+localStorage.fluxo_email;
+  const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, sources:window._sources||[]});
+  window._job=d.job;
+  poll(d.job);
+}
+// crée les credentials à CLÉ API dans n8n et les rattache aux étapes du workflow
+async function attachApiKeys(url,key,wf,box){
+  const plan=window._credPlan||{apikey:[]};
+  const msgs=[];
+  for(const c of (plan.apikey||[])){
+    const data={};
+    (c.fields||[]).forEach(f=>{
+      const el=document.querySelector('input[data-cred="'+c.type+'"][data-field="'+f.name+'"]');
+      let v = (el&&el.value.trim()) || ((window._chatKeys||{})[c.type]||{})[f.name] || '';  // clé donnée dans le chat
+      if(v) data[f.name]=v;
+    });
+    if(Object.keys(data).length < (c.fields||[]).length) continue;  // incomplet -> on saute
+    box.innerHTML='<span class="spin"></span>Connexion de '+c.label+'...';
+    const cr=await api('n8n-create-credential',{n8n_url:url, api_key:key, type:c.type, name:'Fluxo '+c.label, data});
+    if(cr.ok){
+      (wf.nodes||[]).forEach(n=>{ if((c.nodes||[]).includes(n.name)){ n.credentials=n.credentials||{}; n.credentials[c.type]={id:cr.id,name:cr.name}; } });
+      msgs.push('✓ '+c.label+' connecté');
+    } else { msgs.push('⚠ '+c.label+' : '+(cr.error||'échec')); }
+  }
+  return msgs;
+}
+// style d'auth détecté -> credential n8n générique (header ou query)
+function authStyleToCred(style, key){
+  const H=(name,value)=>({type:'httpHeaderAuth', data:{name, value}});
+  const Q=(name)=>({type:'httpQueryAuth', data:{name, value:key}});
+  switch(style){
+    case 'headerBearer': return H('Authorization','Bearer '+key);
+    case 'headerApiKey': return H('X-API-Key', key);
+    case 'headerApikey': return H('apikey', key);
+    case 'headerAuthorization': return H('Authorization', key);
+    case 'queryApikey': return Q('apikey');
+    case 'queryApiKey': return Q('api_key');
+    case 'queryKey': return Q('key');
+    case 'queryToken': return Q('token');
+    case 'queryAccessKey': return Q('access_key');
+    default: return H('Authorization','Bearer '+key);
+  }
+}
+function _hostOf(u){ try{ return new URL(u).hostname; }catch(e){ return ''; } }
+// clés API vérifiées à la source -> crée le credential (header/query) dans n8n ET le lie
+// aux nodes qui appellent cette source, avec le style d'auth détecté
+async function attachSourceKeys(n8nUrl, n8nKey, wf){
+  const srcs=(window._sources||[]).filter(s=>s.apiKey && s.authStyle && s.url);
+  const msgs=[];
+  for(const s of srcs){
+    const host=_hostOf(s.url); if(!host) continue;
+    const nodes=(wf.nodes||[]).filter(n=>{ let u=n.parameters&&n.parameters.url; u=(u&&u.value)||u||''; return String(u).includes(host); });
+    if(!nodes.length) continue;
+    const {type, data}=authStyleToCred(s.authStyle, s.apiKey);
+    const cr=await api('n8n-create-credential',{n8n_url:n8nUrl, api_key:n8nKey, type, name:'Fluxo '+host, data});
+    if(cr.ok){
+      nodes.forEach(n=>{ n.parameters=n.parameters||{}; n.parameters.authentication='genericCredentialType'; n.parameters.nodeCredentialType=type; n.credentials=n.credentials||{}; n.credentials[type]={id:cr.id,name:cr.name}; });
+      msgs.push('✓ Clé '+host+' branchée');
+    } else msgs.push('⚠ '+host+' : '+(cr.error||'échec'));
+  }
+  return msgs;
+}
+async function deploy(){
+  const url=$('n8nUrl').value.trim(), key=$('n8nKey').value.trim();
+  if(!url.startsWith('http')||!key){ toast('Renseignez l\'adresse de votre n8n et votre clé API.'); return; }
+  localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
+  const box=$('deployResult'); box.hidden=false;
+  box.innerHTML='<span class="spin"></span>Préparation...';
+  const wf=(window._result && window._result.workflow) || null;
+  if(!wf){ box.innerHTML='<b>Aucune automatisation à installer.</b>'; return; }
+  let keyMsgs=await attachApiKeys(url,key,wf,box);             // clés API (connecteurs)
+  keyMsgs=keyMsgs.concat(await attachSourceKeys(url,key,wf));  // clés vérifiées à la source
+  const src=window._source;
+  const oauthLeft=((window._credPlan||{}).oauth||[]).map(c=>c.label);
+  box.innerHTML='<span class="spin"></span>Installation dans votre n8n...';
+  let d;
+  if(src && src.id){ d=await api('n8n-update',{n8n_url:url, api_key:key, id:src.id, workflow:wf}); }
+  else { d=await api('deploy',{job:window._job, workflow:wf, n8n_url:url, api_key:key}); }
+  if(d.ok){
+    box.innerHTML='<b class="ok">✓ '+((src&&src.id)?'Mise à jour effectuée':'Installé'+(d.active?' et activé':''))+' dans votre n8n.</b>'
+      +(keyMsgs.length?'<div class="small" style="margin-top:6px">'+keyMsgs.join('<br>')+'</div>':'')
+      +(oauthLeft.length
+        ? '<div class="notice" style="margin-top:10px;background:hsl(38 95% 92%)"><b>Dernière étape : autoriser '+oauthLeft.join(', ')+' (1 clic chacun).</b><br>Ouvrez l'+"'"+'automatisation, cliquez l'+"'"+'étape marquée puis « Sign in ». C'+"'"+'est la seule chose que Fluxo ne peut pas faire à votre place.</div>'
+        : '<div class="ok small" style="margin-top:8px">Tout est connecté, rien d'+"'"+'autre à faire.</div>')
+      +'<a href="'+d.editor+'" target="_blank" style="display:inline-block;margin-top:8px">Ouvrir dans n8n →</a>';
+  } else {
+    box.innerHTML='<b>Impossible d'+"'"+'installer :</b> '+(d.error||'erreur')+'<div class="small" style="margin-top:6px">Vérifiez l'+"'"+'adresse et la clé API n8n (Réglages → API).</div>';
+  }
+}
+let _pollFails=0;
+async function poll(job){
+  let d;
+  try{ d=await api('status',{job}); }
+  catch(e){ _pollFails++;                     // hoquet réseau / serveur qui redémarre : on NE FIGE PAS
+    if(_pollFails>20){ stopTimer(false); $('buildSpin').style.display='none';
+      addBubble('ai','La construction a été interrompue (connexion perdue). Vous pouvez relancer.'); return; }
+    setTimeout(()=>poll(job), 2000); return; }
+  _pollFails=0;
+  if(!d || d.error===undefined && !('log' in d)){ setTimeout(()=>poll(job),2000); return; }
+  try{
+  renderProgress(d.log||'');
+  // APERÇU EN TEMPS RÉEL : dès que la structure est prête (avant la vérification), on la
+  // dessine nœud par nœud, et on demande les clés tout de suite (pendant que ça vérifie).
+  if(!d.done && !window._isModify && d.workflow && d.workflow.nodes && d.workflow.nodes.length && !window._previewShown){
+    window._previewShown=true;
+    $('buildTitle').textContent='Aperçu en direct';
+    pvTab('preview');
+    const wfp=d.workflow, modp=d.modules||[];
+    setTimeout(()=>{ try{ renderGraph(wfp, [], modp, 'buildGraph'); }catch(e){} }, 40);  // structure, statuts après
+    if(!window._keysAsked){ window._keysAsked=true; try{ askKeysInChat(d.workflow); }catch(e){} }
+  }
+  if(d.costs){ renderCosts(d.costs); }
+  if(d.done){ stopTimer(true); _buildDone=true; $('buildSpin').style.display='none';
+    if(d.costs){ const c=d.costs; const tot=(c.total!=null)?c.total:((c.plan||20)+(c.gen||0)+(c.verif||0)+(c.fix||0)); spend(tot); } refreshCredits();
+    const isMod=window._isModify;
+    // MODIFICATION : on retourne directement au studio de résultat
+    if(isMod){ if(d.error){ showResult(d,{modified:true, failed:true}); } else { saveRun(d,{update:true}); showResult(d,{modified:true}); } window._isModify=false; return; }
+    // CONSTRUCTION : on RESTE sur l'écran, l'aperçu se remplit, le déploiement s'ouvre au clic
+    if(d.error){ addBubble('ai', d.error); $('buildTitle').textContent='À revoir'; return; }
+    window._buildResult=d; saveRun(d,{});
+    $('buildTitle').textContent='Prête';
+    if(d.workflow && d.workflow.nodes){
+      pvTab('preview');                                    // l'onglet doit être VISIBLE avant de mesurer
+      setTimeout(()=>renderGraph(d.workflow, d.exec||[], d.modules||[], 'buildGraph'), 40);
+    }
+    $('buildDeploy').hidden=false;
+    addBubble('ai','C\'est prêt et vérifié. Ouvrez le déploiement quand vous voulez, ou dites-moi un changement.');
+    if(!window._keysAsked){ window._keysAsked=true; askKeysInChat(d.workflow); }  // (déjà demandées en aperçu ? on ne redouble pas)
+    if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>{ $('modifyText').value=q; applyModify(); }, 400); }
+  }
+  else setTimeout(()=>poll(job),1500);
+  }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job),1500); }   // une erreur de rendu ne fige plus
+}
+function saveRun(d, opts){
+  opts = opts || {};
+  let list=[]; try{ list=JSON.parse(localStorage.fluxo_runs||'[]'); }catch(e){}
+  const src = window._source || undefined;
+  const keepId = (window._result && window._result.id)
+              || (src && src.id ? 'src'+src.id : null);
+  // MODIFICATION : on met à jour la MÊME automatisation (pas de doublon)
+  if(opts.update && keepId){
+    const run={ id:keepId, name:window._runName||'Automatisation',
+      date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow,
+      modules:d.modules, guide:d.guide, changes:d.changes, source:src, modified:true };
+    const i=list.findIndex(r=>r.id===keepId);
+    if(i>=0) list[i]=run; else list.unshift(run);
+    localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
+    window._result=Object.assign({}, d, {id:keepId});
+    return;
+  }
+  // CRÉATION : nouvelle entrée
+  const run={ id:'r'+Date.now(), name:window._runName||'Automatisation',
+    date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow,
+    modules:d.modules, guide:d.guide, changes:d.changes, source:src };
+  list.unshift(run); localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
+  window._result=Object.assign({}, d, {id:run.id});
+}
+const MOD_LABELS={webhook:'Reçoit le déclenchement.',scheduletrigger:'Déclenche à l\'horaire choisi.',manualtrigger:'Point de départ.',httprequest:'Échange des données avec un service en ligne.',code:'Transforme les données.',if:'Choisit un chemin selon une condition.',switch:'Aiguille selon plusieurs cas.',set:'Prépare les champs de données.',agent:'Fait analyser ou rédiger par l\'IA.',lmchat:'Le modèle d\'IA.',readwritefile:'Écrit le résultat dans un fichier.',gmail:'Envoie ou lit des mails Gmail.',slack:'Envoie un message sur Slack.',googlesheets:'Lit ou écrit dans un Google Sheets.',telegram:'Envoie un message Telegram.',rssfeedread:'Lit un flux d\'actualité.',noop:'Étape de passage.',merge:'Fusionne des données.'};
+function describeMods(wf){
+  return (wf.nodes||[]).map(n=>{
+    const t=(n.type||'').toLowerCase();
+    const desc=Object.keys(MOD_LABELS).find(k=>t.includes(k));
+    return {name:n.name||'Étape', desc:desc?MOD_LABELS[desc]:'Traite les données.'};
+  });
+}
+// services connus qui demandent une autorisation dans n8n
+const SVC={gmail:'Gmail',googlesheets:'Google Sheets',googledrive:'Google Drive',googlecalendar:'Google Agenda',slack:'Slack',telegram:'Telegram',notion:'Notion',airtable:'Airtable',hubspot:'HubSpot',outlook:'Outlook',microsoft:'Microsoft',openai:'OpenAI',mistral:'Mistral',whatsapp:'WhatsApp',shopify:'Shopify'};
+function connectorsOf(wf){
+  const found={};
+  (wf.nodes||[]).forEach(n=>{ const t=(n.type||'').toLowerCase();
+    Object.keys(SVC).forEach(k=>{ if(t.includes(k)) found[SVC[k]]=1; }); });
+  return Object.keys(found);
+}
+const SVC_STEPS={
+  'Gmail':['Ouvrez l\'étape Gmail dans n8n','Champ « Credential » → « Create New »','Cliquez « Sign in with Google » et choisissez votre compte'],
+  'Google Sheets':['Ouvrez l\'étape Google Sheets','« Credential » → « Create New »','« Sign in with Google » et validez'],
+  'Google Agenda':['Ouvrez l\'étape','« Credential » → « Create New »','« Sign in with Google »'],
+  'Google Drive':['Ouvrez l\'étape','« Credential » → « Create New »','« Sign in with Google »'],
+  'Slack':['Ouvrez l\'étape Slack','« Credential » → « Create New »','Autorisez l\'accès à votre espace Slack'],
+  'Telegram':['Créez un bot via @BotFather (/newbot) dans Telegram','Copiez le token fourni','Collez-le dans le Credential Telegram de n8n'],
+  'OpenAI':['Créez une clé sur platform.openai.com → API keys','Collez la clé dans le Credential OpenAI de n8n'],
+  'Notion':['Créez une intégration sur notion.so/my-integrations','Collez le token dans le Credential Notion'],
+  'Outlook':['Ouvrez l\'étape','« Credential » → « Create New »','« Sign in with Microsoft »'],
+  'Microsoft':['Ouvrez l\'étape','« Credential » → « Create New »','« Sign in with Microsoft »']
+};
+async function renderConnectors(wf){
+  const plan=await api('cred-plan',{workflow:wf});
+  window._credPlan=plan;
+  const hasAny=(plan.apikey||[]).length||(plan.oauth||[]).length||(plan.other||[]).length;
+  if(!hasAny){ $('connTitle').textContent='Aucun compte à connecter'; $('connList').innerHTML='<p class="muted">Cette automatisation ne nécessite aucun service externe.</p>'; return; }
+  $('connTitle').textContent='Vos comptes';
+  let html='';
+  // Services à CLÉ API : Fluxo les branche lui-même -> l'utilisateur colle la clé ICI
+  if((plan.apikey||[]).length){
+    html+='<p class="muted" style="margin-bottom:10px"><b>Collez vos clés ici</b>, Fluxo les installe pour vous dans n8n au déploiement. Rien d\'autre à faire de votre côté.</p>';
+    html+=plan.apikey.map(c=>{
+      const fields=c.fields.map(f=>'<input type="'+(f.secret?'password':'text')+'" data-cred="'+c.type+'" data-field="'+f.name+'" placeholder="'+f.label+'" autocomplete="off" style="margin:6px 0">').join('');
+      const link=c.link?' <a href="'+c.link+'" target="_blank" class="small">obtenir la clé →</a>':'';
+      return '<div class="module" style="display:block"><b>'+c.label+'</b>'+link
+        +'<div class="small" style="margin:2px 0 4px">pour l\'étape : '+c.nodes.join(', ')+'</div>'+fields+'</div>';
+    }).join('');
+  }
+  // Services OAuth : autorisation inévitable côté fournisseur (1 clic, dans n8n)
+  if((plan.oauth||[]).length){
+    html+='<div class="notice" style="margin-top:12px"><b>Comptes à autoriser en 1 clic : '+plan.oauth.map(c=>c.label).join(', ')+'</b>'
+      +'<div class="small" style="margin-top:4px">L\'autorisation Google / Microsoft / Slack exige votre clic dans leur fenêtre officielle, elle se fait dans n8n juste après l\'installation. C\'est la seule chose que Fluxo ne peut pas faire à votre place.</div></div>';
+  }
+  if((plan.other||[]).length){
+    html+='<div class="small" style="margin-top:10px">À connecter dans n8n : '+plan.other.map(c=>c.type).join(', ')+'.</div>';
+  }
+  $('connList').innerHTML=html;
+}
+// étiquette technique d'un type de nœud
+function nodeTag(t){ t=(t||'').toLowerCase();
+  if(t.includes('scheduletrigger')||t.includes('cron')) return 'CRON';
+  if(t.includes('webhook')) return 'HOOK';
+  if(t.includes('rssfeed')) return 'RSS';
+  if(t.includes('httprequest')) return 'API';
+  if(t.includes('code')||t.includes('function')) return 'JS';
+  if(t.includes('gmail')||t.includes('emailsend')||t.includes('smtp')) return 'MAIL';
+  if(t.includes('sheets')) return 'SHEET';
+  if(t.includes('slack')) return 'SLACK';
+  if(t.includes('telegram')) return 'TG';
+  if(t.includes('if')||t.includes('switch')) return 'IF';
+  if(t.includes('merge')) return 'MERGE';
+  return 'NODE'; }
+
+// le VRAI workflow affiché comme le graphe animé de la landing :
+// description sous chaque nœud, erreurs visibles dessus
+function renderGraph(wf, exec, mods, boxId){
+  const box=document.getElementById(boxId||'modules'); box.innerHTML=''; box.classList.add('g-wrap','gcanvas');
+  const nodes=(wf.nodes||[]).filter(n=>n.name);
+  if(!nodes.length){ box.innerHTML='<p class="small" style="padding:14px">Aucun module.</p>'; return; }
+  const conns=wf.connections||{};
+  const descOf={}; (mods||[]).forEach(m=>descOf[m.name]=m.desc);
+  const exOf={}; (exec||[]).forEach(e=>exOf[e.node]=e);
+  // profondeur de chaque nœud (BFS depuis les racines)
+  const kids={}, indeg={};
+  nodes.forEach(n=>{ kids[n.name]=[]; indeg[n.name]=0; });
+  Object.entries(conns).forEach(([src,c])=>{ (c.main||[]).flat().forEach(t=>{
+    if(t&&kids[src]&&indeg[t.node]!==undefined){ kids[src].push(t.node); indeg[t.node]++; } }); });
+  const depth={}; let queue=nodes.filter(n=>!indeg[n.name]).map(n=>n.name);
+  if(!queue.length) queue=[nodes[0].name];
+  queue.forEach(n=>depth[n]=0);
+  // GARDE ANTI-CYCLE : un workflow n8n peut reboucler (SplitInBatches, IF qui revient...).
+  // Sans borne, ce plus-long-chemin part en boucle infinie et FIGE la page. On plafonne la
+  // profondeur au nombre de nœuds (dans un graphe acyclique le plus long chemin est < N).
+  const N=nodes.length; let _guard=0, _GMAX=N*N+200;
+  while(queue.length && _guard++<_GMAX){ const n=queue.shift();
+    (kids[n]||[]).forEach(k=>{ const d=(depth[n]||0)+1;
+      if(d<=N && (depth[k]===undefined||d>depth[k])){ depth[k]=d; queue.push(k); } }); }
+  nodes.forEach(n=>{ if(depth[n.name]===undefined) depth[n.name]=0; });
+  // rangées
+  const rows={}; nodes.forEach(n=>{ (rows[depth[n.name]]=rows[depth[n.name]]||[]).push(n); });
+  const maxD=Math.max(0,...Object.values(depth));
+  const ROW=200, PAD=40, COLW=248, NODEW=214;
+  const maxRow=Math.max(1,...Object.values(rows).map(r=>r.length));
+  const innerW=Math.max(box.clientWidth-28, maxRow*COLW+40);
+  const innerH=PAD*2 + maxD*ROW + 130;
+  const BAD=['crash','empty','undefined','empty_field','error'];
+  // canevas interne large -> le panneau DÉFILE au lieu d'entasser
+  const inner=document.createElement('div'); inner.className='g-inner';
+  inner.style.width=innerW+'px'; inner.style.height=innerH+'px';
+  box.appendChild(inner);
+  const pos={};
+  Object.keys(rows).sort((a,b)=>a-b).forEach(d=>{
+    const row=rows[d], n=row.length;
+    row.forEach((nd,i)=>{
+      const e=exOf[nd.name]||{};
+      let st='', corner='', extra='';
+      if(e.status==='config'){ st='g-wait'; corner='<i class="g-corner g-corner-wait">•</i>';
+        extra='<small class="g-wait-txt">à compléter : '+String(e.msg||'').replace(/</g,'&lt;').slice(0,80)+'</small>'; }
+      else if(BAD.includes(e.status)){ st='g-bad'; corner='<i class="g-corner g-corner-bad">!</i>';
+        extra='<small class="g-err">'+String(e.msg||'étape à revoir').replace(/</g,'&lt;').slice(0,90)+'</small>'; }
+      else if(e.status==='ok'){ st='g-ok'; corner='<i class="g-corner g-corner-ok">✓</i>'; }
+      else if(e.status==='ratelimit'){ st='g-ok'; corner='<i class="g-corner g-corner-ok">✓</i>';
+        extra='<small class="g-wait-txt">source vérifiée · débit atteint pendant le test</small>'; }
+      else if(e.status==='auth'||nd.credentials){ st='g-wait'; corner='<i class="g-corner g-corner-wait">•</i>';
+        extra='<small class="g-wait-txt">à connecter</small>'; }
+      const el=document.createElement('div'); el.className='g-node '+st;
+      el.style.width=NODEW+'px';
+      el.style.left=((i+0.5)*(innerW/n))+'px'; el.style.top=(PAD+d*ROW)+'px';
+      el.style.setProperty('--d',(d*0.5+i*0.18)+'s');    // apparition en cascade, nœud par nœud
+      el.innerHTML=corner+'<span class="g-tag">'+nodeTag(nd.type)+'</span><div><b>'
+        +String(nd.name).replace(/</g,'&lt;')+'</b><small>'
+        +String(descOf[nd.name]||'Traite les données.').replace(/</g,'&lt;')+'</small>'+extra+'</div>';
+      el.style.cursor='pointer'; el.onclick=()=>showNodePanel(nd.name);
+      _npData[nd.name]={ status:e.status, msg:e.msg, sample:e.sample, count:e.count,
+        params:JSON.stringify(nd.parameters||{},null,1).slice(0,900) };
+      inner.appendChild(el); pos[nd.name]=el;
+    });
+  });
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class','g-svg'); inner.prepend(svg);
+  requestAnimationFrame(()=>{
+    svg.setAttribute('viewBox','0 0 '+innerW+' '+innerH);
+    let paths='';
+    Object.entries(kids).forEach(([src,list])=>list.forEach(k=>{
+      const a=pos[src], b=pos[k]; if(!a||!b) return;
+      const x1=a.offsetLeft+a.offsetWidth/2, y1=a.offsetTop+a.offsetHeight;
+      const x2=b.offsetLeft+b.offsetWidth/2, y2=b.offsetTop;
+      paths+='<path pathLength="1" d="M'+x1+','+y1+' C'+x1+','+(y1+50)+' '+x2+','+(y2-50)+' '+x2+','+y2+'"/>';
+    }));
+    svg.innerHTML=paths;
+    [...svg.querySelectorAll('path')].forEach((p,i)=>{ setTimeout(()=>{ p.style.transition='stroke-dashoffset .6s ease'; p.style.strokeDashoffset='0'; }, 300+i*120); });
+    box.classList.add('play');
+  });
+  addGraphZoom(box, inner);
+}
+function addGraphZoom(box, inner){
+  const old=box.parentNode.querySelector('.g-zoom'); if(old) old.remove();
+  let z=1; const bar=document.createElement('div'); bar.className='g-zoom';
+  bar.innerHTML='<button class="ghost" data-z="-">−</button><button class="ghost" data-z="fit">Ajuster</button><button class="ghost" data-z="+">+</button>';
+  box.parentNode.insertBefore(bar, box);
+  const apply=()=>{ inner.style.transform='scale('+z+')'; inner.style.transformOrigin='top left'; box.style.height=(inner.offsetHeight*z+20)+'px'; };
+  bar.addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b)return; const a=b.dataset.z;
+    if(a==='-') z=Math.max(.4,z-.1); else if(a==='+') z=Math.min(1.4,z+.1);
+    else z=Math.min(1,(box.clientWidth-24)/inner.offsetWidth); apply(); });
+}
+
+let _npData={};
+function npTab(t){
+  document.querySelectorAll('.np-tabs span').forEach(x=>x.classList.toggle('on',x.dataset.t===t));
+  const d=_npData[document.getElementById('npName').textContent]||{};
+  const body=document.getElementById('npBody');
+  if(t==='out') body.textContent=d.sample||'Pas de donnée locale pour ce nœud (compte à connecter ou nœud de service).';
+  else if(t==='st') body.textContent=(d.status||'non exécuté')+(d.msg?' : '+d.msg:'')+(d.count?'\n'+d.count+' élément(s) produit(s)':'');
+  else body.textContent=d.params||'';
+}
+function esc(x){ return String(x).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function cleanName(t){
+  t=String(t||'').replace(/^[#>*_\s`-]+/,'').split('\n')[0]
+     .replace(/\*\*/g,'').replace(/[#>*_`]/g,'').replace(/\s+/g,' ').trim();
+  return (t? t.charAt(0).toUpperCase()+t.slice(1,60) : 'Automatisation');
+}
+function mdLite(t){
+  return esc(t).split('\n').map(l=>{
+    l=l.replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')
+       .replace(/\bhttps?:\/\/[^\s)]+/g,m=>'<a href="'+m+'" target="_blank">'+m+'</a>');
+    if(/^#{1,6}\s/.test(l)) return '<div style="font-weight:650;margin:14px 0 4px;font-size:15px">'+l.replace(/^#{1,6}\s/,'')+'</div>';
+    if(/^\s*[-*]\s/.test(l)) return '<div style="padding-left:16px">• '+l.replace(/^\s*[-*]\s/,'')+'</div>';
+    return l.trim()? '<div>'+l+'</div>' : '<div style="height:8px"></div>';
+  }).join('');
+}
+function showNodePanel(name){
+  document.getElementById('npName').textContent=name;
+  document.getElementById('nodePanel').hidden=false;
+  npTab('out');
+}
+function showResult(d, opts){
+  window._runName=cleanName(window._runName||'Automatisation');
+  const _cn=document.getElementById('crumbName'); if(_cn) _cn.textContent=window._runName;
+  opts = opts || {};
+  show(6);
+  $('modifyPanel').hidden = true;                       // referme le panneau de modif
+  const keepId = (d && d.id) || (window._result && window._result.id);
+  window._result = Object.assign({}, d, keepId ? {id:keepId} : {});
+  if('source' in d) window._source = d.source;          // persiste à travers les modifs
+  // titre selon création vs modification
+  if(opts.modified){
+    $('resTitle').textContent = opts.failed ? '⚠ Modification non appliquée' : '✓ Modification appliquée';
+    $('resDesc').textContent = opts.failed
+      ? (d.error||'Votre automatisation n\'a pas été modifiée.')
+      : 'Voici précisément ce qui a changé :';
+    const b=$('modBanner'); b.style.display='flex'; b.style.flexDirection='column'; b.style.alignItems='stretch';
+    if(opts.failed){
+      b.style.background='hsl(0 85% 95%)';
+      b.innerHTML='<span>'+(d.error||'Aucun changement.')+'</span>';
+    } else {
+      b.style.background='';
+      const chg=(d.changes&&d.changes.length)?d.changes:['(aucun changement visible)'];
+      b.innerHTML='<b style="margin-bottom:6px">Ce qui a changé</b><ul class="clean" style="margin:0">'
+        + chg.map(c=>'<li>'+String(c).replace(/</g,'&lt;')+'</li>').join('') + '</ul>'
+        + '<a href="projets.html" style="margin-top:8px">Enregistrée dans Mes automatisations, voir →</a>';
+    }
+  } else {
+    // HONNÊTE : on ne dit "prête et vérifiée" QUE si l'exécution réelle est tout-OK.
+    const ex=(d.exec||[]);
+    const bad=ex.filter(e=>['crash','empty','undefined','empty_field','error','config'].includes(e.status));
+    if(ex.length && bad.length){
+      $('resTitle').textContent='⚠ Automatisation construite, '+bad.length+(bad.length>1?' étapes à revoir':' étape à revoir');
+      $('resTitle').className='';
+      $('resDesc').textContent='On l\'a exécutée sur vos vraies données. La plupart fonctionne, mais certaines étapes ne sont pas encore complètes, détail ci-dessous. On ne vous dit pas « ça marche » tant que ce n\'est pas vrai.';
+      const b=$('modBanner'); b.style.display='flex'; b.style.flexDirection='column'; b.style.alignItems='stretch'; b.style.background='hsl(38 95% 92%)';
+      b.innerHTML='<b style="margin-bottom:6px">Étapes à revoir (exécutées sur vos vraies données)</b><ul style="margin:0;list-style:none">'
+        +bad.map(e=>'<li style="padding:5px 0">'+(e.status==='config'?'○':'✕')+' <b>'+String(e.node).replace(/</g,'&lt;')+'</b>, '+String(e.msg||'').replace(/</g,'&lt;')+'</li>').join('')+'</ul>';
+    } else {
+      $('resTitle').textContent= ex.length ? '✓ Prête, exécutée et vérifiée sur vos vraies données' : '✓ Votre automatisation est prête';
+      $('resTitle').className='ok';
+      $('resDesc').textContent= ex.length ? 'Chaque étape a été exécutée sur vos vraies données et produit bien un résultat. Voici les modules :' : 'Voici chaque module et son rôle :';
+      $('modBanner').style.display='none'; $('modBanner').style.background='';
+    }
+  }
+  const src = window._source;
+  // préremplir la connexion n8n
+  if(src){ $('n8nUrl').value=src.n8n_url; $('n8nKey').value=src.api_key; }
+  else { if(localStorage.fluxo_n8n_url) $('n8nUrl').value=localStorage.fluxo_n8n_url;
+         if(localStorage.fluxo_n8n_key) $('n8nKey').value=localStorage.fluxo_n8n_key; }
+  // mode "mise à jour en place" si le workflow vient de n8n
+  if(src && src.id){
+    $('deployTitle').textContent='Mettre à jour dans votre n8n';
+    $('deployDesc').innerHTML='On met à jour <b>le même workflow</b> dans votre n8n (pas de nouvelle version).';
+    $('deployBtn').textContent='Mettre à jour dans n8n';
+  } else {
+    $('deployTitle').textContent='Déployer dans votre espace n8n';
+    $('deployBtn').textContent='Installer et activer';
+  }
+  renderConnectors(d.workflow||{});
+  const mods=(d.modules && d.modules.length)?d.modules:describeMods(d.workflow||{});
+  renderGraph(d.workflow||{}, d.exec||[], mods);
+  const blob=new Blob([JSON.stringify(d.workflow||{},null,1)],{type:'application/json'});
+  $('dl').href=URL.createObjectURL(blob);
+  $('guide').innerHTML=mdLite(d.guide||'');
+  $('guide').hidden = true;   // replié par défaut, s'ouvre via « Guide »
+}
+function toggleGuide(){ $('guide').hidden=!$('guide').hidden; }
+
+// ── Export multi-plateforme : Make (blueprint importable) + Zapier (guide) ──
+function _esc(s){ return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+async function exportMake(){
+  const wf=(window._result&&window._result.workflow)||{};
+  const out=$('exportOut'); out.innerHTML='<span class="spin"></span> Génération native du scénario Make...';
+  const zone=((JSON.parse(localStorage.fluxo_platforms||'{}').make)||{}).zone||'eu2';
+  const goal=window._runName||wf.name||'';
+  let d; try{ d=await api('export-make',{workflow:wf, zone, goal}); }catch(e){ out.textContent='Export indisponible.'; return; }
+  if(!d||!d.ok){ out.textContent='Export impossible.'; return; }
+  const blob=new Blob([JSON.stringify(d.blueprint,null,1)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  let html='<div class="notice"><b>Scénario Make prêt.</b> '
+    +'<a href="'+url+'" download="'+_esc(d.filename||'scenario-make.json')+'">Télécharger le fichier</a>'
+    +'<div class="small" style="margin-top:6px">Dans Make : <b>Créer un scénario</b> → menu <b>(...)</b> en bas → <b>Import Blueprint</b> → choisissez ce fichier. Puis connectez chaque application et réglez l\'horloge.</div></div>';
+  const n=(d.blueprint&&d.blueprint.flow)?d.blueprint.flow.length:0;
+  const modeTxt=d.mode==='native'?'Généré nativement pour Make':'Généré par traduction depuis n8n';
+  html+='<div class="small" style="margin-top:8px">'+modeTxt+' · '+n+' module'+(n>1?'s':'')+'.</div>';
+  if(d.caveats&&d.caveats.length){
+    html+='<div class="notice" style="background:hsl(38 95% 92%);margin-top:10px"><b>À vérifier après import</b>'
+      +'<ul style="margin:6px 0 0;padding-left:18px">'+d.caveats.map(c=>'<li>'+_esc(c)+'</li>').join('')+'</ul></div>';
+  }
+  out.innerHTML=html;
+}
+async function makeDeploy(){
+  const mk=(JSON.parse(localStorage.fluxo_platforms||'{}').make)||{};
+  const out=$('exportOut');
+  if(!mk.token){ out.innerHTML='<div class="notice">Connectez d\'abord Make dans <a href="profil.html">votre profil → Plateformes</a>, puis revenez.</div>'; return; }
+  const wf=(window._result&&window._result.workflow)||{};
+  const goal=window._runName||wf.name||'';
+  out.innerHTML='<span class="spin"></span> Génération native et création du scénario dans votre Make...';
+  let d; try{ d=await api('make-deploy',{workflow:wf, goal:goal, config:{zone:mk.zone||'eu2', token:mk.token}}); }catch(e){ out.textContent='Création indisponible.'; return; }
+  if(!d||!d.ok){ out.innerHTML='<div class="notice" style="background:hsl(0 85% 95%)"><b>Création impossible.</b> '+_esc((d&&d.error)||'Erreur')+'</div>'; return; }
+  const modeTxt = d.mode==='native' ? 'Généré nativement pour Make.' : 'Généré par traduction depuis n8n.';
+  let html='<div class="notice" style="background:hsl(160 55% 93%)"><b>Scénario créé dans votre Make.</b> '
+    +'<a href="'+_esc(d.editor)+'" target="_blank" rel="noopener">Ouvrir dans Make</a>'
+    +'<div class="small" style="margin-top:6px">'+modeTxt+' Validé par Make à la création. Il est créé <b>inactif</b> (Make l\'exige) : connectez chaque application, vérifiez, puis activez-le.</div></div>';
+  if(d.caveats&&d.caveats.length){
+    html+='<div class="notice" style="background:hsl(38 95% 92%);margin-top:10px"><b>À vérifier</b>'
+      +'<ul style="margin:6px 0 0;padding-left:18px">'+d.caveats.map(c=>'<li>'+_esc(c)+'</li>').join('')+'</ul></div>';
+  }
+  out.innerHTML=html;
+}
+async function exportZapier(){
+  const wf=(window._result&&window._result.workflow)||{};
+  const out=$('exportOut'); out.innerHTML='<span class="spin"></span> Préparation du guide Zapier...';
+  let d; try{ d=await api('export-zapier',{workflow:wf}); }catch(e){ out.textContent='Guide indisponible.'; return; }
+  const steps=d.steps||[];
+  let html='<div class="notice"><b>Guide de montage Zapier.</b> Zapier ne permet pas l\'installation automatique d\'un Zap : créez un Zap et ajoutez ces étapes dans l\'ordre.</div>';
+  html+='<div style="margin-top:10px">'+steps.map(s=>{
+    const roleTag=s.role==='trigger'?' · déclencheur':s.role==='filter'?' · filtre':'';
+    const cfg=s.config||{};
+    let body='';
+    Object.keys(cfg).forEach(k=>{
+      if(k==='code'){ body+='<pre style="white-space:pre-wrap;background:var(--card-2);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:11.5px;margin:6px 0 0;max-height:150px;overflow:auto">'+_esc(cfg[k])+'</pre>'; }
+      else if(String(cfg[k]).trim()){ body+='<div class="small" style="margin-top:2px"><b>'+_esc(k)+'</b> : '+_esc(String(cfg[k]).slice(0,200))+'</div>'; }
+    });
+    return '<div class="module" style="display:block"><b>Étape '+s.order+' · '+_esc(s.app)+' — '+_esc(s.event)+roleTag+'</b>'
+      +'<div class="small" style="margin-top:2px">'+_esc(s.name)+'</div>'+body+'</div>';
+  }).join('')+'</div>';
+  if(d.caveats&&d.caveats.length){
+    html+='<div class="notice" style="background:hsl(38 95% 92%);margin-top:10px"><b>À savoir</b>'
+      +'<ul style="margin:6px 0 0;padding-left:18px">'+d.caveats.map(c=>'<li>'+_esc(c)+'</li>').join('')+'</ul></div>';
+  }
+  out.innerHTML=html;
+}
+
+// Vérif de substance : on appelle VRAIMENT les sources et on prouve qu'elles renvoient des données
+async function checkSubstance(){
+  const p=$('substancePanel'); p.hidden=false;
+  const wf=(window._result&&window._result.workflow)||{};
+  p.innerHTML='<span class="spin"></span> On interroge vos sources en vrai pour vérifier qu\'elles renvoient bien des données...';
+  let d; try{ d=await api('substance-check',{workflow:wf}); }catch(e){ p.innerHTML='Vérification indisponible.'; return; }
+  const nodes=d.nodes||[];
+  const src=window._source;
+  const fromN8n = !!(src && src.id);
+  if(!nodes.length && !fromN8n){ p.innerHTML='<b>Aucune étape de récupération de données à vérifier</b><div class="small" style="margin-top:4px">Cette automatisation ne lit pas de source externe testable ici.</div>'; return; }
+  const ICON={ok:'✅',empty:'✕',auth:'clé',dynamic:'⏳'};
+  let html='';
+  if(nodes.length){
+    html+='<b style="font-size:15px">Test des sources, renvoient-elles des données ?</b>'
+      +'<p class="small" style="margin:4px 0 10px">On a appelé chaque source pour vérifier qu\'elle renvoie bien quelque chose, pas un résultat vide :</p>';
+    html+=nodes.map(n=>{
+      const st=n.status;
+      const samp=(st==='ok'&&n.sample)?'<div class="small" style="margin-top:2px">échantillon réel : « '+String(n.sample).replace(/</g,'&lt;')+' »</div>':'';
+      return '<div class="module" style="display:block"><b>'+(ICON[st]||'•')+' '+String(n.node).replace(/</g,'&lt;')+'</b>'
+        +'<div class="small" style="margin-top:2px">'+String(n.msg||'').replace(/</g,'&lt;')+'</div>'+samp+'</div>';
+    }).join('');
+  }
+  // Exécution réelle du traitement : on lance le vrai code sur la vraie donnée (sans n8n)
+  const ex=d.exec||[];
+  const EX={ok:'✅',undefined:'⚠️',crash:'✕',empty:'✕',empty_field:'✕',error:'✕',auth:'clé',skip:'·',ratelimit:'✅'};
+  if(ex.length){
+    html+='<b style="font-size:15px;display:block;margin-top:14px">Test du traitement, le code tourne-t-il vraiment ?</b>'
+      +'<p class="small" style="margin:4px 0 8px">On a lancé le vrai code de vos étapes sur la donnée récupérée :</p>';
+    html+=ex.map(n=>'<div class="module" style="display:block"><b>'+(EX[n.status]||'•')+' '+String(n.node).replace(/</g,'&lt;')+'</b>'
+      +'<div class="small" style="margin-top:2px">'+String(n.msg||'').replace(/</g,'&lt;')+'</div></div>').join('');
+  }
+  if((d.field_warnings||[]).length && !ex.length){
+    html+='<div class="notice" style="margin-top:10px;font-size:13.5px"><b>Points à vérifier</b>, le code lit des champs que la source ne semble pas fournir : <b>'
+      +d.field_warnings.join(', ')+'</b>. Risque de sortie vide si ces noms sont faux.</div>';
+  }
+  // Workflow venu de ton n8n : lire sa DERNIÈRE exécution réelle (nodes à compte inclus)
+  if(fromN8n){
+    p.innerHTML=(html||'')+'<div class="small" style="margin-top:12px"><span class="spin"></span> Lecture de la dernière exécution dans votre n8n...</div>';
+    try{
+      const lv=await api('n8n-verify',{n8n_url:src.n8n_url, api_key:src.api_key, id:src.id});
+      const LV={ok:'✅',error:'✕',empty:'⚠️'};
+      html+='<b style="font-size:15px;display:block;margin-top:14px">Votre dernier vrai passage dans n8n</b>';
+      if(!lv.ran){ html+='<p class="small" style="margin:4px 0">'+String(lv.msg||'Ce workflow n\'a pas encore été exécuté.').replace(/</g,'&lt;')+'</p>'; }
+      else{
+        html+='<p class="small" style="margin:4px 0 8px">Lu depuis le vrai run n8n (comptes/Gmail/Sheets inclus, on ne déclenche rien) :</p>';
+        html+=(lv.nodes||[]).map(n=>'<div class="module" style="display:block"><b>'+(LV[n.status]||'•')+' '+String(n.node).replace(/</g,'&lt;')+'</b>'
+          +'<div class="small" style="margin-top:2px">'+String(n.msg||'').replace(/</g,'&lt;')+'</div></div>').join('');
+      }
+    }catch(e){ html+='<p class="small" style="margin-top:10px">Lecture de l\'exécution n8n indisponible.</p>'; }
+  }
+  p.innerHTML=html;
+}
+
+// Lit le dernier run RÉEL du n8n et repeint le graphe avec les vrais statuts de TOUS
+// les nodes (Sheets, Podio, Drive inclus). Renvoie le résultat, ou null si non connecté.
+async function paintRealRun(){
+  const src=window._source;
+  const url=(src&&src.n8n_url)||$('n8nUrl').value.trim()||localStorage.fluxo_n8n_url||'';
+  const key=(src&&src.api_key)||$('n8nKey').value.trim()||localStorage.fluxo_n8n_key||'';
+  const id=(src&&src.id)||'';
+  if(!url||!key||!id) return null;
+  let lv; try{ lv=await api('n8n-verify',{n8n_url:url, api_key:key, id}); }catch(e){ return null; }
+  if(!lv || !lv.ok || !lv.ran) return lv||null;
+  const wf=(window._result&&window._result.workflow)||{};
+  const exec=(lv.nodes||[]).map(n=>({node:n.node,status:n.status,msg:n.msg,count:n.count,sample:n.sample}));
+  const mods=(window._result&&window._result.modules&&window._result.modules.length)?window._result.modules:describeMods(wf);
+  renderGraph(wf, exec, mods, 'modules');
+  return lv;
+}
+
+// Vérifier et réparer : lit le run réel n8n (comptes inclus), repeint le graphe avec les
+// vrais statuts, puis teste et répare le traitement à partir de ces vraies sorties.
+async function repairReal(){
+  const p=$('substancePanel'); p.hidden=false;
+  const wf=(window._result&&window._result.workflow)||{};
+  const src=window._source;
+  const t0=Date.now(); const secs=()=>Math.round((Date.now()-t0)/1000)+'s';
+  p.innerHTML='<span class="spin"></span> On teste et répare sur vos vraies données...';
+  const payload={workflow:wf, sources:window._sources||[]};
+  if(src && src.id){ payload.n8n_url=src.n8n_url; payload.api_key=src.api_key; payload.id=src.id; }
+  let d; try{ d=await api('repair',payload); }catch(e){ p.innerHTML='Réparation indisponible.'; return; }
+  const job=d.job;
+  let st={}, tries=0, fails=0;
+  while(true){
+    await new Promise(r=>setTimeout(r,1500));
+    tries++;
+    try{ st=await api('status',{job}); fails=0; }
+    catch(e){ if(++fails>20) break; continue; }   // hoquet réseau -> on réessaie, on ne casse pas
+    const last=((st.log||'').trim().split('\n').slice(-1)[0])||'';
+    if(!st.done) p.innerHTML='<span class="spin"></span> <b>('+secs()+')</b> '+last.replace(/</g,'&lt;')
+      +'<div class="small" style="margin-top:5px">On exécute vraiment chaque étape sur vos données. C\'est plus long qu\'un simple aperçu, mais c\'est ce qui rend le « vérifié » vrai. Vous pouvez laisser tourner.</div>';
+    if(st.done) break;
+    if(tries>200){ break; }   // borne dure (~5 min) : jamais de boucle sans fin
+  }
+  // met à jour le workflow réparé partout (modules, téléchargement, guide)
+  if(st.workflow && st.workflow.nodes){
+    const keepId=(window._result&&window._result.id);
+    showResult(Object.assign({}, st, keepId?{id:keepId}:{}));
+  }
+  // rapport de réparation
+  const ex=st.exec||[];
+  const EX={ok:'✅',undefined:'⚠️',crash:'✕',empty:'✕',empty_field:'✕',error:'✕',auth:'clé',skip:'·',ratelimit:'✅'};
+  const fixed=(st.log||'').split('\n').filter(l=>/réparée|complétée|rétablie/.test(l));
+  let html='<b style="font-size:15px">Ce qu\'on a réparé, puis re-testé</b>';
+  if(fixed.length) html+='<ul class="clean" style="margin:6px 0">'+fixed.map(l=>'<li>'+l.replace(/</g,'&lt;')+'</li>').join('')+'</ul>';
+  if(ex.length){
+    html+='<p class="small" style="margin:4px 0 8px">On a relancé le vrai code de chaque étape sur vos données :</p>';
+    html+=ex.map(n=>'<div class="module" style="display:block"><b>'+(EX[n.status]||'•')+' '+String(n.node).replace(/</g,'&lt;')+'</b>'
+      +'<div class="small" style="margin-top:2px">'+String(n.msg||'').replace(/</g,'&lt;')+'</div></div>').join('');
+  } else if(!fixed.length){
+    html+='<div class="small" style="margin-top:4px">Rien à réparer côté traitement (aucune chaîne source→code exécutable, ou tout est déjà bon).</div>';
+  }
+  // routage des erreurs de la dernière exécution réelle n8n (comptes inclus)
+  const live=st.live;
+  if(live && live.ran && (live.nodes||[]).length){
+    const LV={proposed:'🔧',needs_account:'clé',todo:'⚠️'};
+    html+='<b style="font-size:15px;display:block;margin-top:14px">Erreurs de votre dernier passage dans n8n</b>'
+      +'<p class="small" style="margin:4px 0 8px">Pour chacune, on vous dit quoi faire :</p>';
+    html+=(live.nodes||[]).map(n=>'<div class="module" style="display:block"><b>'+(LV[n.status]||'•')+' '+String(n.node).replace(/</g,'&lt;')+'</b>'
+      +'<div class="small" style="margin-top:2px">'+String(n.msg||'').replace(/</g,'&lt;')+'</div></div>').join('');
+  }
+  html+='<div class="small" style="margin-top:8px;opacity:.8">« clé » = un compte reste à connecter dans n8n. 🔧 = correction proposée, à confirmer en relançant le workflow. ✅ = étape qui produit déjà des données.</div>';
+  // repeindre le graphe avec les VRAIS statuts du dernier run n8n (Sheets, Podio, Drive inclus)
+  const lv=await paintRealRun();
+  if(lv && lv.ran){
+    const bad=(lv.nodes||[]).filter(n=>n.status==='error'||n.status==='empty').length;
+    html='<b class="'+(bad?'':'ok')+'">'+(bad?'⚠ '+bad+' étape(s) en échec à votre dernier run n8n':'✓ Toutes les étapes ont produit des données à votre dernier run n8n')
+      +'</b><div class="small" style="margin:4px 0 12px">Graphe repeint avec les statuts réels, comptes inclus. Cliquez un nœud pour voir sa vraie sortie. Relancez dans n8n pour confirmer les corrections ci-dessous.</div>'+html;
+  }
+  $('substancePanel').innerHTML=html; $('substancePanel').hidden=false;
+}
+
+// Vérifier le run RÉEL dans le n8n du client : couvre TOUS les nodes (Sheets, Podio,
+// Drive...), pas seulement ceux exécutables en local. Repeint le graphe avec les vrais
+// statuts, lecture seule, on ne déclenche rien.
+async function verifyOnN8n(){
+  const src=window._source;
+  const url=(src&&src.n8n_url)||$('n8nUrl').value.trim()||localStorage.fluxo_n8n_url||'';
+  const key=(src&&src.api_key)||$('n8nKey').value.trim()||localStorage.fluxo_n8n_key||'';
+  const id=(src&&src.id)||'';
+  if(!url||!key){ toast('Connectez votre n8n en bas (adresse + clé), puis relancez.'); $('deployTitle').scrollIntoView({behavior:'smooth'}); return; }
+  if(!id){ toast('Déployez d\'abord dans n8n et lancez-le une fois, puis vérifiez le run.'); $('deployTitle').scrollIntoView({behavior:'smooth'}); return; }
+  const p=$('substancePanel'); p.hidden=false;
+  p.innerHTML='<span class="spin"></span> Lecture de la dernière exécution réelle dans votre n8n (tous les nodes, on ne déclenche rien)...';
+  let lv; try{ lv=await api('n8n-verify',{n8n_url:url, api_key:key, id}); }catch(e){ p.innerHTML='Lecture n8n indisponible.'; return; }
+  if(!lv.ok){ p.innerHTML='<b>n8n :</b> '+String(lv.error||'indisponible').replace(/</g,'&lt;'); return; }
+  if(!lv.ran){ p.innerHTML='<b>Pas encore d\'exécution.</b><div class="small" style="margin-top:4px">'+String(lv.msg||'Lancez le workflow une fois dans n8n, puis revenez ici.').replace(/</g,'&lt;')+'</div>'; return; }
+  const wf=(window._result&&window._result.workflow)||{};
+  const exec=(lv.nodes||[]).map(n=>({node:n.node,status:n.status,msg:n.msg,count:n.count,sample:n.sample}));
+  const mods=(window._result&&window._result.modules&&window._result.modules.length)?window._result.modules:describeMods(wf);
+  renderGraph(wf, exec, mods, 'modules');           // repeint le graphe avec les vrais statuts
+  const bad=exec.filter(e=>e.status==='error'||e.status==='empty').length;
+  p.innerHTML='<b class="'+(bad?'':'ok')+'">'+(bad? '⚠ '+bad+' étape(s) en échec au dernier run réel' : '✓ Toutes les étapes ont produit des données au dernier run réel')+'</b>'
+    +'<div class="small" style="margin-top:4px">Statuts réels lus dans votre n8n, comptes inclus. Cliquez un nœud pour voir sa vraie sortie.</div>';
+  toast('Graphe mis à jour avec le run réel n8n.');
+}
+
+// ---- Modifier une automatisation existante ----
+let modQDefs=[];
+async function openModify(){
+  const p=$('modifyPanel'); p.hidden=false;
+  $('modifyQuestions').innerHTML=''; modQDefs=[]; $('modifyText').value='';
+  $('modifyBtn').textContent='Envoyer'; $('modifyBtn').setAttribute('onclick','applyModify()');
+  // 1) analyser l'état réel du workflow et l'afficher
+  $('modifyDiag').innerHTML='<span class="spin"></span> Analyse de votre automatisation...';
+  const d=await api('diagnose',{workflow:(window._result&&window._result.workflow)||{}});
+  const iss=d.issues||[];
+  const grp={remplir:[],connecter:[],structure:[]};
+  iss.forEach(i=>grp[i.type||'structure'].push(i.text));
+  const fixable=grp.remplir.length+grp.structure.length;
+  let html='';
+  // Ce que Fluxo peut corriger tout seul (champs, structure)
+  if(fixable){
+    html+='<b style="font-size:15px">Ce qu\'on peut corriger et compléter automatiquement :</b><ul class="clean" style="margin:8px 0 12px">';
+    grp.structure.forEach(t=>html+=`<li>${t}</li>`);
+    grp.remplir.forEach(t=>html+=`<li>${t}</li>`);
+    html+='</ul><button onclick="auditFix()">Corriger et compléter automatiquement</button>';
+  } else {
+    html+='<b class="ok">✓ Structure et champs complets, rien à corriger ici.</b>';
+  }
+  // Ce qui se fait DANS n8n (autoriser les comptes), pas ici : purement informatif
+  if(grp.connecter.length){
+    html+='<div class="notice" style="margin-top:14px;font-size:13.5px"><b>À connecter vous-même dans n8n</b>, Fluxo ne peut pas le faire à votre place (l\'autorisation OAuth exige votre clic et votre mot de passe) :<ul class="clean" style="margin:6px 0 0">';
+    grp.connecter.forEach(t=>html+=`<li>${t}</li>`);
+    html+='</ul></div>';
+  }
+  $('modifyDiag').innerHTML=html;
+}
+// mode AUDIT : corriger tous les problèmes détectés (pose d'abord les questions)
+function auditFix(){
+  $('modifyText').value="Corrige tous les problèmes détectés et complète les champs manquants pour que l'automatisation soit parfaite et prête à tourner.";
+  applyModify();
+}
+
+// étape 1 : demander des précisions si la modif est ambiguë
+async function applyModify(){
+  const instr=$('modifyText').value.trim();
+  if(instr.length<5){ toast('Décrivez la modification voulue.'); return; }
+  const base=(window._result && window._result.workflow);
+  if(!base){ toast('Aucune automatisation à modifier.'); return; }
+  $('modifyBtn').innerHTML='<span class="spin"></span>Analyse...';
+  const q=await api('modify-questions',{workflow:base, instruction:instr});
+  if(q.questions && q.questions.length){
+    modQDefs=q.questions;
+    $('modifyQuestions').innerHTML='<p class="small" style="margin-bottom:6px">Quelques précisions pour bien faire :</p>'
+      + q.questions.map((qq,i)=>optionBlock(qq,i,true)).join('');
+    $('modifyBtn').innerHTML='Appliquer et re-vérifier';
+    $('modifyBtn').setAttribute('onclick','runModifyNow()');
+  } else {
+    runModifyNow();
+  }
+}
+// étape 2 : lancer la modification (avec les réponses éventuelles)
+async function runModifyNow(){
+  const instr=$('modifyText').value.trim();
+  let answers='';
+  if(modQDefs.length){
+    const r=collect('#modifyQuestions', modQDefs);
+    answers=Object.entries(r).map(([k,v])=>k+' : '+v).join(' ; ');
+  }
+  const base=(window._result && window._result.workflow);
+  window._isModify=true;
+  $('buildTitle').textContent='Modification en cours';
+  $('buildDesc').textContent='On applique votre changement et on vérifie la structure (connexions, champs, code). Cela ne prend que quelques secondes.';
+  show(5); resetBuildStudio(false); startTimer();
+  const d=await api('modify',{workflow:base, instruction:instr, answers});
+  window._job=d.job; poll(d.job);
+}
+
+// reprise d'un run (depuis "Mes automatisations" ou la bannière), pas de tokens gâchés
+function allRuns(){ try{ return JSON.parse(localStorage.fluxo_runs||'[]'); }catch(e){ return []; } }
+function resumeLast(){
+  const r=allRuns()[0]; if(r){ window._result=r; window._runName=r.name; showResult(r); }
+}
+function dismissResume(){}
+
+// si on arrive depuis "Mes automatisations", ouvrir directement le run choisi
+const resumeId=localStorage.fluxo_resumeId;
+if(resumeId){
+  localStorage.removeItem('fluxo_resumeId');
+  const r=allRuns().find(x=>x.id===resumeId);
+  if(r){ window._result=r; window._runName=r.name;
+    // reprise DIRECTE au résultat (là où ça s'est arrêté), protégée : un rendu qui casse
+    // ne doit jamais te laisser coincé sur l'étape 1
+    setTimeout(()=>{ try{ showResult(r); }catch(e){ show(6); } }, 50); }
+  else { setTimeout(()=>show(2), 50); }   // run introuvable -> on n'est pas bloqué muet à l'étape 1
+}
+
+// DÉMO EN DIRECT : ?demo=1 charge une automatisation DÉJÀ construite et vérifiée au vert,
+// instantanément (pour montrer/pitcher, sans passer par tout le flux ni dépendre du réseau).
+if(new URLSearchParams(location.search).get('demo')){
+  fetch('demo.json').then(r=>r.json()).then(d=>{
+    window._result=d; window._runName=d.name;
+    setTimeout(()=>showResult(d),60);
+  }).catch(()=>{});
+}
+
+// si on arrive de l'accueil avec une idée déjà tapée, on la reprend et on saute à « Décrire »
+const _seed=localStorage.fluxo_seed_ask;
+if(_seed && !resumeId){
+  localStorage.removeItem('fluxo_seed_ask');
+  setTimeout(()=>{ if($('ask')){ $('ask').value=_seed; } show(2); },30);
+}
+
+// profil defs (mêmes clés que le backend)
+fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+  .then(r=>r.json()).then(d=>{
+    profileDefs=d.questions;
+    loadProfile().then(()=>{
+      let saved=null; try{ saved=JSON.parse(localStorage.fluxo_profile||'null'); }catch(e){}
+      if(saved && Object.keys(saved).length){
+        profile=saved; fillProfile('#profileForm', profileDefs, profile);
+        // activité déjà connue : on saute l'étape métier au démarrage à froid
+        if(!resumeId && !_seed){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
+      }
+    });
+  });
+</script>
+
+<script src="layout.js"></script>
+</body>
+</html>

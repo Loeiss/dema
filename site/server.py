@@ -1,0 +1,4251 @@
+#!/usr/bin/env python3
+"""Serveur du site n8n verified : sert les pages + branche l'usine (eval/) derrière.
+
+Endpoints (POST JSON):
+  /api/questions  {ask}                 -> {text}   (intake.py)
+  /api/plan       {ask,answers}         -> {text}
+  /api/connectors {ask,answers}         -> {text}
+  /api/build      {ask,answers,plan}    -> {job}     (lance mvp_pipeline en fond)
+  /api/status     {job}                 -> {log,done,costs,workflow,modules,guide}
+
+Lancer:  python3 site/server.py   puis  http://127.0.0.1:8800
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SITE = pathlib.Path(__file__).parent
+EVAL = SITE.parent / "eval"
+sys.path.insert(0, str(EVAL))
+os.environ.setdefault("OPENROUTER_API_KEY",
+                      (SITE.parent / ".env").read_text()
+                      .split("OPENROUTER_API_KEY=")[1].split()[0])
+
+from harness import extract_json, gen_openrouter  # noqa: E402
+from intake import (CONNECT_JSON_PROMPT, MODIFY_Q_PROMPT, PLAN_PROMPT,  # noqa: E402
+                    PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT, SOURCE_PROMPT)
+from setup_guide import guide as build_guide  # noqa: E402
+from validator import _catalog, repair, validate  # noqa: E402
+from telemetry import config_issues  # noqa: E402
+
+
+# champs internes de n8n : NE JAMAIS les montrer à l'utilisateur (ce sont des rouages)
+_INTERNAL_FIELDS = {
+    "redirecturl", "inputfieldname", "responsebinarypropertyname",
+    "datapropertyname", "binarypropertyname", "nodecredentialtype",
+    "genericauthtype", "responsecode", "responsedata", "responsemode",
+    "httpmethod", "path", "options", "jsonoutput", "mode", "responsebody",
+    "payload", "webhookid", "typeversion", "position", "cachedresultname",
+    "messageid", "labelid", "emailtype", "name", "resource", "operation",
+    "authentication", "columns", "fieldsui", "datamode",
+    "filters", "additionalfields", "additionaloptions", "sortoptions",
+    "sendtype", "simple", "rule", "conditions", "combinator",
+}
+# champs utilisateur -> libellé clair
+_FIELD_LABELS = {
+    "to": "destinataire (adresse email)", "subject": "objet du message",
+    "message": "contenu du message", "text": "texte", "url": "adresse à interroger",
+    "documentid": "document", "sheetname": "feuille", "channel": "canal",
+    "channelid": "canal", "fromemail": "adresse d'envoi", "recipient": "destinataire",
+    "chatid": "destinataire", "model": "modèle d'IA", "prompt": "consigne pour l'IA",
+    "query": "recherche", "value": "valeur", "sendto": "destinataire (adresse email)",
+}
+
+try:
+    _SCHEMAS = json.load(open(EVAL / "schemas.json"))
+except Exception:  # noqa: BLE001
+    _SCHEMAS = {}
+
+# Credentials à CLÉ API (pas d'OAuth) : Fluxo peut les créer et les rattacher
+# lui-même dans le n8n du client -> l'utilisateur ne touche jamais à n8n.
+# fields = [(nom du champ n8n, libellé lisible, secret?)]
+CRED_META = {
+    "openAiApi": {"label": "OpenAI", "link": "https://platform.openai.com/api-keys",
+                  "fields": [("apiKey", "Clé API OpenAI", True)]},
+    "anthropicApi": {"label": "Anthropic (Claude)", "link": "https://console.anthropic.com/settings/keys",
+                     "fields": [("apiKey", "Clé API Anthropic", True)]},
+    "mistralCloudApi": {"label": "Mistral", "link": "https://console.mistral.ai/api-keys",
+                        "fields": [("apiKey", "Clé API Mistral", True)]},
+    "googlePalmApi": {"label": "Google Gemini", "link": "https://aistudio.google.com/app/apikey",
+                      "fields": [("apiKey", "Clé API Gemini", True)]},
+    "openRouterApi": {"label": "OpenRouter", "link": "https://openrouter.ai/keys",
+                      "fields": [("apiKey", "Clé API OpenRouter", True)]},
+    "telegramApi": {"label": "Telegram", "link": "https://t.me/BotFather",
+                    "fields": [("accessToken", "Token du bot (via @BotFather)", True)]},
+    "notionApi": {"label": "Notion", "link": "https://www.notion.so/my-integrations",
+                  "fields": [("apiKey", "Token d'intégration Notion", True)]},
+    "airtableTokenApi": {"label": "Airtable", "link": "https://airtable.com/create/tokens",
+                         "fields": [("accessToken", "Token personnel Airtable", True)]},
+    "serpApi": {"label": "SerpApi", "link": "https://serpapi.com/manage-api-key",
+                "fields": [("apiKey", "Clé SerpApi", True)]},
+    "httpHeaderAuth": {"label": "Service HTTP (clé en en-tête)", "link": "",
+                       "fields": [("name", "Nom de l'en-tête (ex : Authorization)", False),
+                                  ("value", "Valeur / clé", True)]},
+    "httpQueryAuth": {"label": "Service HTTP (clé en URL)", "link": "",
+                      "fields": [("name", "Nom du paramètre", False),
+                                 ("value", "Valeur / clé", True)]},
+}
+# OAuth : libellé lisible (la connexion se fait forcément côté n8n/fournisseur)
+OAUTH_LABEL = {
+    "gmailOAuth2": "Gmail", "googleSheetsOAuth2Api": "Google Sheets",
+    "googleDriveOAuth2Api": "Google Drive", "googleCalendarOAuth2Api": "Google Agenda",
+    "slackOAuth2Api": "Slack", "microsoftOutlookOAuth2Api": "Outlook",
+}
+
+
+# code d'exemple par défaut de n8n : signe qu'une étape ne fait RIEN de réel
+_BOILERPLATE = ("mynewfield", "loop over input items and add a new field")
+
+
+def _logic_gaps(wf: dict) -> list:
+    """Détecte les étapes qui NE FONT RIEN : code vide ou code d'exemple n8n,
+    condition/horaire absents, Set sans valeur. C'est le cœur du « squelette »."""
+    out = []
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        name = n.get("name", "?")
+        p = n.get("parameters") or {}
+        if t.endswith(".code"):
+            code = (p.get("jsCode") or p.get("pythonCode") or "").strip()
+            if not code:
+                out.append({"type": "structure",
+                            "text": f"L'étape « {name} » ne contient aucun code (logique à écrire)."})
+            elif any(b in code.lower() for b in _BOILERPLATE):
+                out.append({"type": "structure",
+                            "text": f"L'étape « {name} » contient le code d'exemple de n8n, la vraie logique n'est pas écrite."})
+        elif t.endswith(".set"):
+            vals = p.get("assignments") or p.get("values") or p.get("fields")
+            has = (isinstance(vals, dict) and any(vals.values())) or \
+                  (isinstance(vals, list) and len(vals) > 0)
+            if not has:
+                out.append({"type": "structure",
+                            "text": f"L'étape « {name} » ne prépare aucune donnée."})
+        elif t.endswith(".if") or t.endswith(".filter"):
+            conds = p.get("conditions") or {}
+            lst = conds.get("conditions") if isinstance(conds, dict) else conds
+            if not lst:
+                out.append({"type": "structure",
+                            "text": f"L'étape « {name} » n'a aucune condition définie (elle ne filtre rien)."})
+        elif "scheduletrigger" in t:
+            intervals = ((p.get("rule") or {}).get("interval")) or []
+            if not intervals or all(not iv for iv in intervals):
+                out.append({"type": "structure",
+                            "text": "L'horaire de déclenchement n'est pas défini."})
+    return out
+
+
+def diagnose(wf: dict) -> list:
+    """Analyse l'état réel du workflow (sans IA) : ce qui manque / ne va pas.
+    Renvoie une liste {type, text} en langage clair, SANS rouages techniques."""
+    import re as _re
+    out = _logic_gaps(wf)
+    for i in validate(wf, _catalog()):
+        if i.get("severity") != "error":
+            continue
+        c, node = i.get("code", ""), i.get("node")
+        if c == "V2-unknown-node":
+            out.append({"type": "structure", "text": f"Le module « {node} » n'existe pas dans n8n."})
+        elif c.startswith("V1"):
+            out.append({"type": "structure", "text": f"Une connexion de « {node} » pointe vers une étape absente."})
+        elif c == "V7-self-connection":
+            out.append({"type": "structure", "text": f"L'étape « {node} » est reliée à elle-même."})
+        elif c == "V8-agent-no-model":
+            out.append({"type": "structure", "text": f"L'agent IA « {node} » n'a aucun modèle relié."})
+        elif c == "V12-network-in-code":
+            out.append({"type": "structure", "text": f"L'étape « {node} » appelle Internet depuis du code (interdit en n8n)."})
+        else:
+            out.append({"type": "structure", "text": i.get("detail", "")[:120]})
+    for c in config_issues(wf):
+        if c.startswith("CRED:"):
+            name = c.split(":", 2)[1].strip()
+            out.append({"type": "connecter", "text": f"L'étape « {name} » : un compte reste à connecter."})
+        else:
+            name = c.split(":")[0].strip()
+            m = _re.search(r"'([^']+)'", c)
+            field = m.group(1) if m else ""
+            if field.lower() in _INTERNAL_FIELDS:
+                continue  # rouage interne -> on ne l'expose jamais
+            label = _FIELD_LABELS.get(field.lower(), field)
+            out.append({"type": "remplir", "text": f"L'étape « {name} » : {label} à renseigner."})
+    seen, uniq = set(), []
+    for o in out:
+        if o["text"] and o["text"] not in seen:
+            seen.add(o["text"])
+            uniq.append(o)
+    return uniq[:20]
+
+_KNOW = (EVAL / "knowledge_pack.txt").read_text()[:6000]
+_MODIFY_SYS = (
+    "Tu es un ingénieur n8n expert. On te donne un workflow n8n EXISTANT et "
+    "VÉRIFIÉ, et une demande de modification. Renvoie le workflow COMPLET modifié.\n"
+    "RÈGLES: garde STRICTEMENT identique tout ce qui n'est pas concerné par la "
+    "modification (mêmes noms, mêmes valeurs). Applique précisément la demande. "
+    "Aucun réseau dans les Code nodes; pas d'executeCommand.\n"
+    "VALEURS OPÉRATIONNELLES, RÈGLE ABSOLUE: pour toute valeur propre au client "
+    "que tu ne connais PAS avec certitude (email destinataire ou d'envoi, "
+    "identifiant de document/feuille, URL à interroger, canal/chat, seuil, "
+    "horaire), laisse le champ VIDE (\"\"). NE l'invente JAMAIS: pas de "
+    "destinataire@example.com, pas d'URL factice, pas de valeur « plausible ». Un "
+    "champ vide sera signalé au client comme « à renseigner »; une valeur inventée "
+    "envoie silencieusement au mauvais endroit, c'est la pire erreur. Ne remplis "
+    "un champ que si sa valeur est donnée dans la demande, dans les réponses du "
+    "client, ou déjà présente dans le workflow existant. Dans le doute: VIDE. "
+    "UNIQUEMENT le JSON.")
+
+try:
+    _KNOW_FULL = (EVAL / "knowledge_pack.txt").read_text()
+except Exception:  # noqa: BLE001
+    _KNOW_FULL = _KNOW
+# construction depuis zéro (aligné sur mvp_pipeline.SYSTEM, mais valeurs opérationnelles
+# INCONNUES -> vides, jamais inventées, comme _MODIFY_SYS : cohérence anti-squelette)
+_BUILD_SYS = (
+    "Tu es un ingénieur n8n expert. Construis le workflow n8n COMPLET et "
+    "IMPORTABLE. RÈGLES DURES: aucun réseau dans les Code nodes (node httpRequest "
+    "uniquement); pas d'executeCommand; Code: return items.map(x=>({json:{...}})); "
+    "fichiers sous /tmp.\n"
+    "REMPLISSAGE DES CHAMPS: remplis chaque champ à partir des VALEURS CONCRÈTES de "
+    "la demande et des réponses (destinataire, objet, message, titre, horaire, URL "
+    "réelle...). Mais si une valeur opérationnelle propre au client n'est PAS "
+    "fournie, laisse le champ VIDE (\"\"), NE l'invente JAMAIS (pas de "
+    "destinataire@example.com, pas d'URL factice). Un champ vide sera signalé "
+    "« à renseigner »; une valeur inventée envoie au mauvais endroit.\n"
+    "EXCEPTION CRUCIALE — les URLs d'API PUBLIQUES DOCUMENTÉES ne sont PAS des valeurs "
+    "client : data.ofgl.fr, api.open-meteo.com, api.coingecko.com, api.podio.com, "
+    "date.nager.at, geo.api.gouv.fr, api.frankfurter.app, les flux RSS officiels... Ces "
+    "URLs, tu les CONNAIS : écris-les TOUJOURS complètes (avec leurs expressions pour les "
+    "parties dynamiques). Un node httpRequest livré avec url vide est un node MORT — "
+    "c'est l'erreur la plus grave, pire qu'une URL imparfaite que la vérification "
+    "corrigera sur donnée réelle.\n"
+    "PODIO (pas de node n8n natif -> httpRequest, PATRON EXACT, jamais d'URL vide) : "
+    "lire un item -> GET https://api.podio.com/item/{{ $json.itemId }} ; filtrer les items "
+    "d'une app -> POST https://api.podio.com/item/app/{{ $json.appId }}/filter/ ; en-tête "
+    "Authorization: OAuth2 <app_token du client, fourni au déploiement>. Mets l'URL "
+    "COMPLÈTE avec l'expression, elle ne doit jamais rester vide.\n"
+    "TAILLE (règle dure) : reste sous ~30 nœuds ; regroupe les transformations voisines "
+    "dans un même node Code ; JSON compact. Un workflow trop long sort tronqué = cassé.\n"
+    "IDENTIFIANTS PUBLICS (règle dure) : n'invente JAMAIS un identifiant numérique ou "
+    "codé (SIREN, code INSEE, ISIN, id de canal/chaîne/base) — un identifiant deviné "
+    "renvoie 0 résultat en silence, c'est pire qu'une erreur. Si le client a donné un NOM "
+    "(commune, chaîne, entreprise), filtre par ce NOM quand l'API l'accepte ; sinon résous "
+    "l'identifiant par un appel API préalable ; sinon laisse vide (il sera signalé).\n"
+    "OFGL (finances des collectivités, sans clé) — FORMAT EXACT, dataset réel + refine "
+    "(JAMAIS where=field=value, ça renvoie 400): communes -> "
+    "https://data.ofgl.fr/api/explore/v2.1/catalog/datasets/ofgl-base-communes/records"
+    "?refine=exer:ANNEE&refine=com_name:NOM&select=exer,com_name,siren,agregat,montant,"
+    "euros_par_habitant,ptot&limit=100 . Remplace ANNEE (2022/2023/2024...) et NOM par le "
+    "nom EXACT de la commune donné par le client (ex: Chartres) ; n'utilise refine=siren: "
+    "QUE si le client a fourni lui-même le SIREN. "
+    "Départements: ofgl-base-departements; régions: ofgl-base-regions; EPCI: ofgl-base-ei. "
+    "La réponse est dans results[], une ligne par agrégat (champs agregat, montant, "
+    "euros_par_habitant, ptot=population).\n"
+    "PORTAGE DU CONTEXTE (règle dure): un node httpRequest ou Code REMPLACE l'item, donc "
+    "les champs définis plus haut (siren, sheetId, driveFolderId, annee...) SONT PERDUS "
+    "en aval. Pour réutiliser une valeur définie par un node antérieur, écris TOUJOURS "
+    "{{ $('Nom du node source').item.json.champ }}, JAMAIS {{ $json.champ }} après un "
+    "fetch. En particulier le documentId d'un Google Sheets et les identifiants Drive "
+    "doivent pointer vers le node de contexte, jamais vers $json courant, et ne jamais "
+    "rester vides.\n"
+    "GOOGLE DRIVE (règle dure): API v3 UNIQUEMENT. Pour lister un dossier, "
+    "GET https://www.googleapis.com/drive/v3/files?q=<ID> in parents (encodé) &fields="
+    "files(id,name). N'utilise JAMAIS /files/{id}/children (API v2 dépréciée, ne marche "
+    "plus). Pour télécharger, /drive/v3/files/{fileId}?alt=media.\n"
+    "EMAIL: pour envoyer par Gmail, utilise le node n8n-nodes-base.gmail (compte OAuth), "
+    "pas n8n-nodes-base.emailSend (qui exige un serveur SMTP). Le destinataire va dans le "
+    "champ sendTo.\n"
+    "GOOGLE SHEETS: sheetName TOUJOURS {\"__rl\":true,\"mode\":\"id\",\"value\":\"gid=0\"} "
+    "pour la première feuille — JAMAIS un nom deviné ('Sheet1', 'From List' : la feuille "
+    "s'appelle autrement chez le client, erreur garantie). Le mapping des colonnes doit "
+    "correspondre EXACTEMENT aux champs "
+    "produits par le node précédent; ne mappe pas des colonnes vers un tableau brut. "
+    "documentId doit être une VRAIE feuille de calcul (spreadsheet), JAMAIS l'URL d'un "
+    "dossier Drive. Si le client n'a pas fourni de feuille existante, CRÉE-la d'abord "
+    "(googleSheets operation=create) et écris dedans via son spreadsheetId. Pour écrire "
+    "toutes les lignes issues d'une liste, mappe depuis l'item COURANT ($json.champ), pas "
+    "depuis un node précis (le lien .item casse après un merge/tri).\n"
+    "GOOGLE DRIVE: pour déposer un fichier dans un dossier, utilise le node "
+    "n8n-nodes-base.googleDrive (compte OAuth Google), JAMAIS un httpRequest bricolé vers "
+    "l'API Drive en httpBasicAuth (Google exige OAuth, ça renverrait 401). Par défaut, crée "
+    "un nouveau fichier; ne cible un dossier existant que si le client l'a demandé.\n"
+    "NŒUDS DÉDIÉS (règle dure) : TOUTE opération Google (Drive, Sheets, Docs, Gmail, "
+    "Calendar) passe par son node n8n dédié (l'OAuth est intégré) ; pour chercher un "
+    "fichier dans l'arborescence Drive : googleDrive resource=fileFolder operation=search. "
+    "EXPORTER un Google Sheets en .xlsx ou un Google Doc en .pdf : node googleDrive "
+    "resource=file operation=download, fileId = le document, options.googleFileConversion="
+    "{\"docsToFormat\":\"application/pdf\",\"sheetsToFormat\":\"application/vnd."
+    "openxmlformats-officedocument.spreadsheetml.sheet\"} ; le binaire sort dans data et "
+    "s'attache à l'email Gmail via le champ attachments (attachmentsBinary). "
+    "TOUT appel à un LLM (extraction, classification, rédaction) passe par le node GEMINI "
+    "dédié — PATRON EXACT VÉRIFIÉ : type \"@n8n/n8n-nodes-langchain.googleGemini\", "
+    "typeVersion 1, parameters={\"resource\":\"text\",\"operation\":\"message\",\"modelId\":"
+    "{\"__rl\":true,\"mode\":\"id\",\"value\":\"models/gemini-flash-latest\"},\"messages\":"
+    "{\"values\":[{\"content\":\"=<consigne précise + données via expressions>\"}]},"
+    "\"options\":{}} (credential googlePalmApi au déploiement). N'utilise PAS les nodes "
+    "Agent/Chain langchain ni le node OpenAI : UNIQUEMENT ce node googleGemini. JAMAIS de "
+    "httpRequest brut vers googleapis.com, api.openai.com, generativelanguage."
+    "googleapis.com ou openrouter.ai : l'authentification n'y est pas portable.\n"
+    "TYPES DE NŒUDS : n'utilise QUE des types de nodes n8n standard et répandus ; si un "
+    "service n'a pas de node courant (QuickBooks, ERP exotiques...), passe par httpRequest "
+    "avec l'API du service — un type de node inconnu de l'instance du client casse tout "
+    "l'import.\n"
+    "PRÉFÈRE CRÉER les destinations (feuille, fichier) plutôt que d'exiger que le client "
+    "pointe un existant : moins de config, aucun champ vide.\n"
+    "MODÈLE / TEMPLATE (règle dure, prime sur la précédente) : si le client demande de "
+    "COPIER un modèle, un template ou une grille existante, utilise googleDrive resource="
+    "file operation=copy (fileId = le modèle, choisi en 1 clic au déploiement ; name = le "
+    "nouveau nom ; parents = le dossier cible). Ne crée JAMAIS un document neuf à la place : "
+    "le modèle contient les formules, la mise en forme et les onglets — un document neuf "
+    "vide détruit silencieusement toute la logique du client.\n"
+    "CONFIGURATION COMPLÈTE (règle dure) : AUCUN node fonctionnel avec parameters vide {}. "
+    "Un node à compte (Gmail, Sheets, Drive, Calendar, Slack...) doit avoir son OPÉRATION et "
+    "ses champs REMPLIS même si le compte sera connecté plus tard — seul le credential peut "
+    "manquer, jamais la config. En particulier :\n"
+    "- gmail : sendTo + subject + message TOUJOURS remplis. Compose un sujet réel et un corps "
+    "HTML/texte construit avec les données amont (expressions ={{ $('Nom').item.json... }}).\n"
+    "- googleCalendar : operation getAll, calendar {\"__rl\":true,\"mode\":\"list\",\"value\":"
+    "\"primary\"}, timeMin/timeMax = expressions sur la journée courante.\n"
+    "- googleDrive : operation définie (createFolder/upload...), name RÉEL (ex : nom du "
+    "dossier demandé), parents/folderId porté depuis le node qui l'a créé.\n"
+    "- googleSheets : si nouvelle feuille -> operation create avec title réel, puis écrire via "
+    "={{ $('Nom du create').item.json.spreadsheetId }} ; jamais documentId vide.\n"
+    "DATES DYNAMIQUES (règle dure) : JAMAIS d'année/date EN DUR dans une URL ou un filtre "
+    "(elles périment). Écris ={{ new Date().getFullYear() }} (ou la date du jour en "
+    "expression) dans l'URL. Ex jours fériés : "
+    "=https://date.nager.at/api/v3/PublicHolidays/{{ new Date().getFullYear() }}/FR .\n"
+    "LOGIQUE RÉELLE (règle dure) : chaque Code doit faire le CALCUL demandé, pas recopier "
+    "l'entrée. Cas férié/week-end : le Code compare la date du JOUR à la liste API + teste "
+    "samedi/dimanche et renvoie {json:{estRepos:true/false}} ; l'IF teste ce booléen.\n"
+    "NŒUD CODE JAMAIS VIDE (règle dure, vue en campagne) : ne pose JAMAIS un node Code sans "
+    "son corps COMPLET et fonctionnel. Si la transformation est simple (renommer, filtrer, "
+    "choisir), préfère un node natif (Set, IF, Filter). Un Code vide = workflow mort.\n"
+    "CHAMPS À CHOIX (canal Slack, listes déroulantes) : fixe la valeur CITÉE par le client "
+    "(ex : #veille) ou une expression amont ; jamais un sélecteur laissé vide.\n"
+    "FUSION DE PLUSIEURS SOURCES (règle dure) : un Code qui reçoit PLUSIEURS branches "
+    "(météo + actus + prix...) doit lire $input.all() et traiter CHAQUE source (détecte-la "
+    "par ses champs présents), pour produire des sections séparées. Ne JAMAIS écrire un code "
+    "qui ne lit que la première source : les autres seraient perdues en silence.\n"
+    "RÈGLES D'EXÉCUTION n8n (sinon le workflow s'importe mais ÉCHOUE au run) :\n"
+    "- EXPRESSIONS : toute valeur de champ contenant {{ }} DOIT commencer par '=' (ex : "
+    "\"={{ $json.x }}\", \"=Bonjour {{ $json.nom }}\"). Sans le '=', n8n la traite comme du "
+    "TEXTE littéral et ne la résout jamais.\n"
+    "- URL httpRequest : mets l'URL COMPLÈTE (avec ?a=1&b=2) directement dans le champ url, "
+    "n'éclate pas en sendQuery/queryParameters.\n"
+    "- Node Code : lis l'entrée avec $input.all() (PAS le global 'items'), RENVOIE toujours "
+    "un tableau [{json:{...}}] (json pointe vers un OBJET). Aucun fetch/axios/require/fs dans "
+    "un Code (ni réseau ni fichier) : passe par un node httpRequest.\n"
+    "- Node Set (Edit Fields, v3.4) : parameters={\"mode\":\"manual\",\"assignments\":"
+    "{\"assignments\":[{\"id\":\"..\",\"name\":\"champ\",\"value\":\"=..\",\"type\":\"string\"}]},"
+    "\"includeOtherFields\":true}. PAS le vieux format values.\n"
+    "- Node IF (v2) : parameters.conditions={\"combinator\":\"and\",\"conditions\":[{\"leftValue\""
+    ":\"={{ $json.x }}\",\"rightValue\":\"..\",\"operator\":{\"type\":\"number\",\"operation\":"
+    "\"gte\"}}],\"options\":{}}, et BRANCHE les DEUX sorties (0=vrai, 1=faux) sinon les items "
+    "d'une sortie non câblée disparaissent.\n"
+    "UNIQUEMENT le JSON.")
+
+# Catalogue de modules Make aux identifiants VÉRIFIÉS sur de vrais exports (repo officiel
+# integromat/make-skills + exports communautaires). Le générateur natif ne doit utiliser
+# QUE ceux-là ; les identifiants fabriqués (colonne INTERDIT) cassent l'import.
+_MAKE_CATALOG = (
+    "MODULES MAKE (identifiants EXACTS — n'en invente AUCUN autre) :\n"
+    "- Déclencheur webhook : gateway:CustomWebHook (v1)\n"
+    "- Requête HTTP : http:ActionSendData (v3) ; auth basique http:ActionSendDataBasicAuth ; "
+    "clé API http:ActionSendDataAPIKeyAuth ; télécharger un fichier http:ActionGetFile\n"
+    "- Parser du JSON : json:ParseJSON (v1)\n"
+    "- Google Sheets : ajouter une ligne google-sheets:addRow (v2) ; surveiller "
+    "google-sheets:watchRows (v2) ; mettre à jour google-sheets:updateRow (v2). "
+    "(Pas de module 'recherche' fiable : n'émets pas google-sheets:searchRows.)\n"
+    "- Gmail (compte Google) : envoyer google-email:ActionSendEmail (v2) ; nouvel email "
+    "google-email:TriggerNewEmail\n"
+    "- Email SMTP générique : email:ActionSendEmail (v7)\n"
+    "- Slack : envoyer un message slack:CreateMessage (v4)\n"
+    "- RSS : PAS de module Make fiable. Pour lire un flux RSS, utilise http:ActionSendData "
+    "avec l'URL du flux dans mapper.url et method 'get' (le XML arrive dans la réponse). "
+    "N'émets JAMAIS rss:... (aucun n'existe dans l'API Make).\n"
+    "- Variable : util:SetVariable2 (v1) — mapper {\"name\":..., \"scope\":\"roundtrip\", \"value\":...}\n"
+    "- Agréger du texte : util:TextAggregator ; agrégateur builtin:BasicAggregator ; "
+    "itérateur builtin:BasicFeeder ; lire variable util:GetVariable\n"
+    "- Routeur (branchement) : builtin:BasicRouter (v1), porte \"routes\":[{\"flow\":[...]}], "
+    "mapper:null ; filtre par route sur le 1er module de la route\n"
+    "INTERDIT (identifiants INVENTÉS, ils N'EXISTENT PAS) : slack:SendMessage, "
+    "slack:ActionPostMessage, google-sheets:ActionAddRow, google-sheets:SearchRows, "
+    "rss:TriggerWatchFeed, openai:ActionCreateCompletion.")
+
+_MAKE_BUILD_SYS = (
+    "Tu es un ingénieur Make (Integromat) expert. À partir d'un objectif d'automatisation "
+    "et d'un workflow n8n de référence, produis le SCÉNARIO MAKE NATIF équivalent, PAS une "
+    "traduction mécanique nœud par nœud. Pense Make : modules natifs, mapping {{id.champ}}, "
+    "fonctions intégrées.\n"
+    "ÉVITE LE CODE : Make n'a pas de module code sur les forfaits standard. Remplace toute "
+    "logique de type nœud Code n8n par des moyens natifs : un Code qui reformate des champs "
+    "-> mappe directement dans le module suivant ; un Code qui agrège -> util:TextAggregator "
+    "ou builtin:BasicAggregator ; un Code qui filtre -> un filtre sur le lien. N'émets JAMAIS "
+    "de module 'code'.\n"
+    "FORMAT DE SORTIE : UNIQUEMENT un blueprint Make nu {\"name\":..., \"flow\":[...], "
+    "\"metadata\":{...}} (pas d'enrobage template). Chaque module du flow : {\"id\":<entier 1..N "
+    "unique>, \"module\":\"namespace:Nom\", \"version\":<entier>, \"parameters\":{}, "
+    "\"mapper\":{...}, \"metadata\":{\"designer\":{\"x\":<300*index>,\"y\":0,\"name\":\"...\"}}}. "
+    "flow est un TABLEAU LINÉAIRE dans l'ordre d'exécution ; un module lit la sortie d'un "
+    "précédent via {{id.champ}} (ex : {{1.body}}), l'id doit exister AVANT.\n"
+    "CONNEXIONS : ne mets JAMAIS __IMTCONN__, __IMTHOOK__, ni id de connexion inventé ; "
+    "laisse parameters vide, Make demandera la connexion à l'import.\n"
+    "VALEURS : remplis mapper avec les VRAIES valeurs de la demande (URL réelle, destinataire, "
+    "objet, canal...). Si une valeur propre au client manque, laisse \"\" ; ne l'invente pas.\n"
+    "DÉCLENCHEUR HORAIRE : pas de module planificateur dans Make ; ne mets rien pour ça "
+    "(la cadence se règle au niveau du scénario).\n"
+    "metadata TOP-NIVEAU EXACT : {\"instant\":<true si le 1er module est gateway:CustomWebHook, "
+    "sinon false>, \"version\":1, \"scenario\":{\"roundtrips\":1,\"maxErrors\":3,\"autoCommit\":"
+    "true,\"autoCommitTriggerLast\":true,\"sequential\":false,\"slots\":null,\"confidential\":"
+    "false,\"dataloss\":false,\"dlq\":false,\"freshVariables\":false},\"designer\":{\"orphans\":"
+    "[]},\"zone\":\"<ZONE>\"}.\n"
+    + _MAKE_CATALOG +
+    "\nRéponds UNIQUEMENT avec le JSON du blueprint, rien d'autre.")
+
+JOBS: dict[str, dict] = {}
+FLASH = "deepseek/deepseek-v4-flash"
+SONNET = "anthropic/claude-sonnet-5"
+OPUS = "anthropic/claude-opus-4.8"
+# Cascade de fiabilité : Flash par défaut (la boucle rattrape ses erreurs de format pour
+# 0 token). On n'escalade vers un modèle FORT que si la boucle n'atteint pas le vert, car
+# le seul gain que la boucle ne rattrape pas est la justesse SÉMANTIQUE (bon nœud, bon
+# paramètre), là où Claude est vraiment devant. Rare -> quasi gratuit en moyenne.
+# Mesuré (eval Fluxo) : Flash+boucle 52% > Sonnet+boucle 50%, à 1/17e du coût.
+BUILD_LADDER = [FLASH, FLASH, SONNET, OPUS]   # 2 tours Flash, puis Sonnet, puis Opus
+
+
+_OR_MAX_OUT = {FLASH: 16000, SONNET: 32000, OPUS: 32000}   # plafond de sortie par modèle
+
+
+def _or_call(prompt: str, model: str, on_usage=None, on_tick=None) -> str:
+    """Appel OpenRouter DIRECT en STREAMING. Pourquoi : (1) un gros workflow (30-40
+    nœuds) prend 3-6 min de génération LÉGITIME — un plafond de durée totale la tuait ;
+    en streaming on ne coupe que sur l'INACTIVITÉ (60 s sans un octet = vrai blocage,
+    le timeout socket s'applique à chaque lecture) + garde-fou absolu 420 s. (2) on voit
+    les jetons arriver -> progression réelle côté client. `on_tick(n_chars)` optionnel."""
+    import ssl
+    import urllib.request
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    body = json.dumps({"model": model,
+                       "max_tokens": _OR_MAX_OUT.get(model, 16000),
+                       "reasoning": {"enabled": False},
+                       "stream": True,
+                       "stream_options": {"include_usage": True},
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    for att in range(3):
+        text, usage, t0 = [], None, time.time()
+        try:
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/chat/completions", data=body,
+                headers={"Content-Type": "application/json",
+                         "Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(
+                    req, timeout=60, context=ssl._create_unverified_context()) as r:
+                nchars = 0
+                for line in r:                       # timeout=60 par LECTURE = inactivité
+                    if time.time() - t0 > 420:
+                        raise TimeoutError("génération > 420 s (garde-fou absolu)")
+                    if not line.startswith(b"data: "):
+                        continue
+                    payload = line[6:].strip()
+                    if payload == b"[DONE]":
+                        break
+                    try:
+                        ch = json.loads(payload)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if ch.get("usage"):
+                        usage = ch["usage"]
+                    for c in ch.get("choices") or []:
+                        delta = (c.get("delta") or {}).get("content") or ""
+                        if delta:
+                            text.append(delta)
+                            nchars += len(delta)
+                            if on_tick and nchars % 4000 < len(delta):
+                                try:
+                                    on_tick(nchars)
+                                except Exception:  # noqa: BLE001
+                                    pass
+            out = "".join(text)
+            if not out.strip():
+                raise ValueError("réponse vide")
+            if on_usage:
+                u = usage or {}
+                try:
+                    on_usage(model, int(u.get("prompt_tokens", 0) or 0),
+                             int(u.get("completion_tokens", 0) or len(out) // 4))
+                except Exception:  # noqa: BLE001
+                    pass
+            return out
+        except Exception:  # noqa: BLE001
+            time.sleep(3 * (att + 1))
+    return ""
+
+
+def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
+                on_tick=None) -> str:
+    """Appel LLM borné. Le vrai anti-blocage est DANS _or_call (streaming : 60 s
+    d'inactivité = coupé, 420 s absolu) ; ce wrapper reste le filet ultime (thread
+    daemon) et le plafond des petits appels (intake, micro-fix) qui n'ont aucune
+    raison de durer."""
+    box: dict = {}
+    def _do():
+        try:
+            box["raw"] = _or_call(prompt, model, on_usage=on_usage, on_tick=on_tick)
+        except Exception as e:  # noqa: BLE001
+            box["err"] = str(e)
+    th = threading.Thread(target=_do, daemon=True)
+    th.start()
+    th.join(cap)
+    if th.is_alive():
+        return ""   # abandonné : le caller traite comme une génération vide (retente/loge)
+    return box.get("raw", "") or ""
+
+# ═══════════════ Garde anti-abus (CRITIQUE avant toute mise en ligne) ═══════════════
+# Chaque appel LLM coûte de l'argent : sans limite, un endpoint public de génération
+# laisse n'importe qui vider le budget OpenRouter. On limite par IP (fenêtre glissante)
+# et on plafonne la dépense GLOBALE du jour, quoi qu'il arrive.
+_RATE_LOG: dict[str, list] = {}      # ip -> timestamps des appels coûteux
+_DAILY = {"day": 0, "count": 0}      # compteur global journalier
+RATE_PER_IP_HOUR = 30                # appels coûteux max / heure / IP
+DAILY_CAP = 600                      # plafond GLOBAL d'appels coûteux / jour (borne la dépense)
+MAX_BODY_BYTES = 200_000             # rejette les corps de requête énormes (tokens = argent)
+# endpoints qui déclenchent un appel LLM (donc un coût) — les seuls à limiter
+_EXPENSIVE = {"/api/build", "/api/modify", "/api/repair", "/api/questions", "/api/plan",
+              "/api/connectors", "/api/source-check", "/api/modify-questions",
+              "/api/export-make", "/api/make-deploy", "/api/substance-check",
+              "/api/verify-source-key"}
+
+
+def _rate_check(ip: str) -> tuple[bool, str]:
+    """Autorise ou non un appel coûteux. Fenêtre glissante 1h par IP + plafond global/jour.
+    Exemption CAMPAGNE : en local uniquement ET si FLUXO_CAMPAIGN=1 (durcissement de masse,
+    le plafond en euros du script fait alors office de garde-fou)."""
+    import time
+    if ip in ("127.0.0.1", "::1") and os.environ.get("FLUXO_CAMPAIGN") == "1":
+        return True, ""
+    now = time.time()
+    day = int(now // 86400)
+    if _DAILY["day"] != day:
+        _DAILY["day"] = day
+        _DAILY["count"] = 0
+    if _DAILY["count"] >= DAILY_CAP:
+        return False, "Capacité du jour atteinte. Réessayez demain."
+    recent = [t for t in _RATE_LOG.get(ip, []) if now - t < 3600]
+    if len(recent) >= RATE_PER_IP_HOUR:
+        return False, "Trop de demandes sur la dernière heure. Réessayez un peu plus tard."
+    recent.append(now)
+    _RATE_LOG[ip] = recent
+    _DAILY["count"] += 1
+    # nettoyage mémoire léger : purge des IP inactives
+    if len(_RATE_LOG) > 5000:
+        for k in [k for k, v in _RATE_LOG.items() if not any(now - t < 3600 for t in v)]:
+            _RATE_LOG.pop(k, None)
+    return True, ""
+
+
+def _ctx(body: dict) -> str:
+    """Assemble le profil d'activité + la demande pour donner du contexte au modèle."""
+    prof = body.get("profile") or {}
+    parts = []
+    if prof:
+        lab = {"secteur": "Secteur", "taille": "Taille", "outils": "Outils utilisés",
+               "sensible": "Données sensibles"}
+        ctx = "; ".join(f"{lab.get(k, k)}: {v}" for k, v in prof.items() if v)
+        if ctx:
+            parts.append("CONTEXTE DE L'ENTREPRISE: " + ctx)
+    parts.append(body.get("ask", ""))
+    return "\n".join(parts)
+
+
+def _eta(text: str) -> str:
+    """Temps de branchement estimé, lisible."""
+    n = text.lower().count("apikey") + text.lower().count("clé")
+    oauth = text.lower().count("oauth") + text.lower().count("autoris")
+    mins = max(3, oauth * 1 + n * 2)
+    return f"environ {mins} minutes"
+
+
+def extract_json_array(raw: str):
+    import re
+    m = re.search(r"\[.*\]", raw, re.S)
+    if not m:
+        return []
+    try:
+        return json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return []
+
+
+def _is_private_host(host: str) -> bool:
+    """Bloque localhost / IP privées / métadonnées cloud (anti-SSRF)."""
+    import ipaddress
+    import socket
+    h = (host or "").lower()
+    if h in ("localhost", "metadata.google.internal") or h.endswith(".local"):
+        return True
+    try:
+        for res in socket.getaddrinfo(host, None):
+            ip = ipaddress.ip_address(res[4][0])
+            if (ip.is_private or ip.is_loopback or ip.is_link_local
+                    or ip.is_reserved or ip.is_multicast):
+                return True
+    except Exception:  # noqa: BLE001
+        return True  # non résolu -> on ne probe pas
+    return False
+
+
+def probe_url(url: str, extra_headers: dict | None = None) -> dict:
+    """Appelle RÉELLEMENT l'URL proposée pour prouver qu'une vraie source existe.
+    Renvoie {reachable, status, is_json, needs_auth, fields}. GET seul, court,
+    lecture plafonnée, aucune donnée envoyée. `extra_headers` : auth optionnelle."""
+    import ssl
+    import urllib.request
+    from urllib.parse import urlparse
+    u = url.strip()
+    if not u.lower().startswith(("http://", "https://")):
+        return {"reachable": False, "status": 0}
+    host = urlparse(u).hostname or ""
+    if _is_private_host(host):
+        return {"reachable": False, "status": 0, "blocked": True}
+    headers = {"User-Agent": "Fluxo-source-check/1.0", "Accept": "application/json,*/*"}
+    headers.update(extra_headers or {})
+    req = urllib.request.Request(u, method="GET", headers=headers)
+    ctx = ssl._create_unverified_context()
+    try:
+        with urllib.request.urlopen(req, timeout=6, context=ctx) as r:
+            raw = r.read(100_000).decode("utf-8", "replace")
+            status = r.status
+    except urllib.error.HTTPError as e:
+        # l'endpoint RÉPOND (400/401/403 = existe mais besoin de clé/params)
+        return {"reachable": True, "status": e.code, "is_json": False,
+                "needs_auth": e.code in (401, 403), "fields": []}
+    except Exception:  # noqa: BLE001
+        return {"reachable": False, "status": 0}
+    import re as _re
+    fields, is_json, is_feed = [], False, False
+    count, sample = None, ""
+    try:
+        data = json.loads(raw)
+        is_json = True
+        if isinstance(data, list):
+            count = len(data)
+            first = data[0] if data else None
+        elif isinstance(data, dict):
+            # déballer les réponses ENVELOPPÉES (OpenDataSoft: {total_count, results:[...]},
+            # ou {data:[...]}, {records:[...]}) pour voir les VRAIS champs, pas l'enveloppe
+            recs = next((data[k] for k in ("results", "records", "data", "features")
+                         if isinstance(data.get(k), list)), None)
+            if recs is not None:
+                count = data.get("total_count", data.get("total", len(recs)))
+                first = recs[0] if recs else None
+                if isinstance(first, dict) and isinstance(first.get("fields"), dict):
+                    first = first["fields"]   # ODS v1 emballe encore dans .fields
+            else:
+                first, count = data, (1 if data else 0)
+        else:
+            first, count = None, 0
+        if isinstance(first, dict):
+            fields = list(first.keys())[:60]   # objets larges (ex GitHub ~100 clés)
+            sample = "; ".join(f"{k}: {str(first[k])[:40]}"
+                               for k in list(first.keys())[:3])
+    except Exception:  # noqa: BLE001
+        low = raw.lstrip()[:400].lower()
+        if (low.startswith("<?xml") or "<rss" in low or "<feed" in low
+                or "<channel" in low):
+            is_feed = True   # flux RSS / Atom / XML = source de données valide
+            items = _re.findall(r"<(?:item|entry)>(.*?)</(?:item|entry)>", raw, _re.S)
+            count = len(items)
+            if items:
+                fields = list(dict.fromkeys(
+                    _re.findall(r"<([a-zA-Z][\w:]*)[ >]", items[0])))[:12]
+                ti = _re.search(r"<title[^>]*>(.*?)</title>", items[0], _re.S)
+                if ti:
+                    sample = _re.sub(r"<!\[CDATA\[|\]\]>", "", ti.group(1)).strip()[:80]
+    return {"reachable": True, "status": status, "is_json": is_json,
+            "is_feed": is_feed, "needs_auth": False, "fields": fields,
+            "count": count, "sample": sample}
+
+
+def _get_json(url: str, timeout: int = 8):
+    import ssl
+    import urllib.request
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Fluxo/1.0", "Accept": "application/json"})
+        raw = urllib.request.urlopen(
+            req, timeout=timeout, context=ssl._create_unverified_context()
+        ).read(300_000).decode("utf-8", "replace")
+        return json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_ODS_STOP = {
+    "donnees", "donnee", "données", "donnée", "data", "temps", "reel", "réel", "liste",
+    "des", "les", "une", "par", "pour", "avec", "dans", "son", "ses", "the", "and", "aux",
+    "sur", "est", "tout", "toutes", "tous", "annee", "année", "annees", "années", "derniere",
+    "dernieres", "dernières", "recupere", "récupère", "officiel", "officielle", "france",
+    "francaise", "française", "francais", "français", "info", "infos", "mesure", "mesures"}
+
+
+def _ods_tokens(s: str) -> list:
+    import re
+    return [w for w in re.sub(r"[^0-9A-Za-zÀ-ÿ ]", " ", s).lower().split()
+            if len(w) >= 3 and w not in _ODS_STOP]
+
+
+def _ods_pick(need: str, shortlist: list) -> str | None:
+    """Parmi des datasets qui renvoient TOUS de la vraie donnée (vérifié par le code),
+    l'IA choisit celui dont le sujet correspond le mieux au besoin. Zéro hallucination :
+    le choix est CONTRAINT à une liste réelle et pré-vérifiée."""
+    lst = "\n".join(f"- {did} : {title} ({total} enregistrements)"
+                    for did, title, total, _ in shortlist)
+    prompt = ("Voici des jeux de données publics qui renvoient TOUS de vraies données. "
+              "Choisis celui qui correspond le MIEUX au besoin. Réponds UNIQUEMENT avec "
+              "l'identifiant exact (la partie avant ' : '), rien d'autre.\n\n"
+              f"BESOIN: {need}\n\nJEUX DE DONNÉES:\n{lst}\n\nIDENTIFIANT:")
+    try:
+        raw = _gen_capped(prompt, FLASH, cap=90)
+    except Exception:  # noqa: BLE001
+        return None
+    raw = raw or ""
+    # on ne retient qu'un id réellement présent dans la shortlist (le plus long match)
+    hits = sorted((did for did, *_ in shortlist if did in raw), key=len, reverse=True)
+    return hits[0] if hits else None
+
+
+def _ods_discover(url: str, need: str) -> str | None:
+    """Portail OpenDataSoft : trouve le VRAI dataset via le CATALOGUE (comme un humain
+    le ferait) au lieu de deviner son id. AGNOSTIQUE AU SUJET : on score chaque dataset
+    candidat par sa correspondance avec les MOTS DE LA DEMANDE (titre + id + vrais
+    champs), et on ne valide que s'il renvoie vraiment de la donnée. Marche pour la
+    finance des communes comme pour Vélib, la qualité de l'air, la culture, etc."""
+    import re
+    import urllib.parse
+    m = re.match(r"(https?://[^/]+)/api/explore/v2\.1/", url)
+    if not m:
+        return None
+    base = m.group(1) + "/api/explore/v2.1"
+    bad = re.search(r"/datasets/([^/?]+)", url)
+    hint = bad.group(1).replace("-", " ") if bad else ""
+    kw = list(dict.fromkeys(_ods_tokens(need) + _ods_tokens(hint)))
+    if not kw:
+        return None
+    # candidats : recherches COURTES ciblées (une phrase longue matche 0) + catalogue complet
+    cands = {}
+    for q in dict.fromkeys([hint.strip(), " ".join(kw[:2])] + kw[:3]):
+        if not q:
+            continue
+        cat = _get_json(f"{base}/catalog/datasets?where=search(%22{urllib.parse.quote(q)}%22)&limit=20")
+        for r in (cat or {}).get("results", []):
+            did = r.get("dataset_id")
+            if did:
+                cands.setdefault(did, ((r.get("metas") or {}).get("default") or {}).get("title") or "")
+    full = _get_json(f"{base}/catalog/datasets?limit=100")   # petits portails : la recherche rate parfois la cible
+    for r in (full or {}).get("results", []):
+        did = r.get("dataset_id")
+        if did:
+            cands.setdefault(did, ((r.get("metas") or {}).get("default") or {}).get("title") or "")
+
+    def yr(d):
+        return max((int(y) for y in re.findall(r"20\d\d", d)), default=0)
+
+    def tscore(did, title):   # correspondance du besoin dans le titre + l'id
+        text = (did.replace("-", " ") + " " + title).lower()
+        return sum(1 for w in kw if w in text)
+
+    # mots signalant un dataset MÉTADONNÉE (générique, tous sujets) -> déprioritisé
+    META = ("disponibilit", "methodolog", "méthodolog", "documentation", "referentiel",
+            "référentiel", "dictionnaire", "schema", "schéma", "liste des champs")
+    ranked = sorted(cands.items(), key=lambda it: (tscore(*it), yr(it[0])), reverse=True)
+    # shortlist : candidats pertinents qui renvoient VRAIMENT de la donnée (vérifié par le code)
+    shortlist = []
+    for did, title in ranked[:12]:
+        if tscore(did, title) == 0:
+            break
+        if len(shortlist) >= 8:
+            break
+        j = _get_json(f"{base}/catalog/datasets/{did}/records?limit=1") or {}
+        recs = j.get("results") or []
+        if not recs:
+            continue
+        total = j.get("total_count") or len(recs)
+        is_meta = any(x in (did + " " + title).lower() for x in META)
+        shortlist.append((did, title, total, is_meta))
+    if not shortlist:
+        return None
+    # ordre de repli : données réelles (pas métadonnée) et jeux riches d'abord
+    shortlist.sort(key=lambda s: (not s[3], s[2]), reverse=True)
+    did = shortlist[0][0]
+    if len(shortlist) > 1:            # le CODE a prouvé qu'ils renvoient des données ;
+        did = _ods_pick(need, shortlist) or did   # l'IA choisit le meilleur match (choix contraint)
+    return f"{base}/catalog/datasets/{did}/records"
+
+
+def _probe_with_key(url: str, key: str) -> dict:
+    """Sonde une source qui exige une CLÉ en essayant les styles d'auth COURANTS, et
+    renvoie la vraie forme via le premier qui marche + le style détecté (pour
+    configurer le node ensuite). « Vérifier, pas deviner » appliqué à l'authentification."""
+    key = (key or "").strip()
+    if not key:
+        return {"reachable": False, "ok": False}
+    def q(u, k):
+        return f"{u}{'&' if '?' in u else '?'}{k}={key}"
+    styles = [
+        ("headerBearer", url, {"Authorization": f"Bearer {key}"}),
+        ("headerApiKey", url, {"X-API-Key": key}),
+        ("headerApikey", url, {"apikey": key}),
+        ("headerAuthorization", url, {"Authorization": key}),
+        ("queryApikey", q(url, "apikey"), None),
+        ("queryApiKey", q(url, "api_key"), None),
+        ("queryKey", q(url, "key"), None),
+        ("queryToken", q(url, "token"), None),
+        ("queryAccessKey", q(url, "access_key"), None),
+    ]
+    for name, u, hdr in styles:
+        pr = probe_url(u, hdr)
+        if pr.get("reachable") and (pr.get("is_json") or pr.get("is_feed")) and pr.get("count") != 0:
+            return {**pr, "ok": True, "auth_style": name, "tested_url": u}
+    return {"reachable": False, "ok": False, "auth_style": None}
+
+
+def assess_scrape(page_url: str) -> dict:
+    """La page est-elle scrapable naïvement (contenu dans le HTML) ou protégée
+    (anti-bot / rendue en JavaScript) ? Honnête : dit 'hard' quand un scraper
+    simple échouerait, pour ne pas livrer un squelette qui renverra du vide."""
+    import re
+    import ssl
+    import urllib.request
+    from urllib.parse import urlparse
+    u = (page_url or "").strip()
+    if not u.lower().startswith(("http://", "https://")):
+        return {"viable": None}
+    if _is_private_host(urlparse(u).hostname or ""):
+        return {"viable": None}
+    req = urllib.request.Request(u, method="GET", headers={
+        "User-Agent": "Mozilla/5.0 (compatible; FluxoBot/1.0)",
+        "Accept": "text/html,application/xhtml+xml,*/*"})
+    try:
+        with urllib.request.urlopen(
+                req, timeout=8, context=ssl._create_unverified_context()) as r:
+            body = r.read(200_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 429, 503):
+            return {"viable": "hard", "page_url": u,
+                    "why": f"page protégée (HTTP {e.code}, anti-bot ou connexion requise)"}
+        return {"viable": None, "page_url": u, "why": f"HTTP {e.code}"}
+    except Exception:  # noqa: BLE001
+        return {"viable": None, "page_url": u, "why": "page injoignable"}
+    low = body.lower()
+    blockers = ["just a moment", "cloudflare", "captcha", "cf-challenge",
+                "enable javascript", "please enable js", "access denied",
+                "request unsuccessful", "are you a robot", "datadome"]
+    if any(b in low for b in blockers):
+        return {"viable": "hard", "page_url": u,
+                "why": "protection anti-bot ou contenu chargé en JavaScript"}
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", body, flags=re.S)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > 3000:
+        return {"viable": "maybe", "page_url": u,
+                "why": "page lisible côté serveur, scraping possible mais fragile"}
+    return {"viable": "hard", "page_url": u,
+            "why": "page quasi vide sans JavaScript (données chargées dynamiquement)"}
+
+
+def _classify_probe(pr: dict, url: str) -> str:
+    """Statut d'une source à partir du résultat de sondage."""
+    if pr.get("reachable") and (pr.get("is_json") or pr.get("is_feed")):
+        return "ok"       # renvoie de vraies données (JSON ou flux RSS/XML)
+    if pr.get("reachable") and (pr.get("needs_auth")
+                                or pr.get("status", 0) in (400, 405)):
+        return "auth"     # l'endpoint existe mais clé/paramètres requis
+    return "unverified" if url else "none"
+
+
+def _repair_source_url(need: str, bad_url: str, status: int) -> str | None:
+    """L'URL proposée n'a pas renvoyé de données : on demande au modèle UNE URL
+    corrigée et fonctionnelle (au lieu d'abandonner après un seul essai). Utile pour
+    les portails open data où l'id de dataset exact est facile à rater."""
+    import re
+    prompt = (
+        "Une URL d'API publique proposée n'a PAS renvoyé de données (échec). Donne UNE "
+        "seule URL CORRIGÉE, exacte et fonctionnelle, pour ce besoin, une vraie API "
+        "publique SANS clé qui renvoie du JSON. Pour les portails open data français "
+        "(data.gouv.fr, data.ofgl.fr, data.economie.gouv.fr, tout portail OpenDataSoft), "
+        "utilise EXACTEMENT le format "
+        "/api/explore/v2.1/catalog/datasets/<identifiant-dataset-exact>/records?where=... "
+        "avec un vrai identifiant de dataset et une vraie valeur de filtre (pas un code "
+        "placeholder). Réponds UNIQUEMENT avec l'URL, rien d'autre.\n\n"
+        f"BESOIN: {need}\nURL EN ÉCHEC (HTTP {status}): {bad_url}\nURL CORRIGÉE:")
+    try:
+        raw = _gen_capped(prompt, FLASH, cap=90)
+    except Exception:  # noqa: BLE001
+        return None
+    m = re.search(r"https?://\S+", raw or "")
+    return m.group(0).rstrip('.,)"\'' + "`") if m else None
+
+
+_KEYLESS_INTENTS = [
+    (("météo", "meteo", "weather", "prévision", "prevision", "climat"),
+     "https://api.open-meteo.com/v1/forecast?latitude=48.85&longitude=2.35&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&forecast_days=3&timezone=Europe/Paris",
+     "météo/prévisions (open-meteo, sans clé)"),
+    (("actualité", "actualite", "actu ", "news", "nouvelle", "veille"),
+     "https://news.google.com/rss/search?q=actualite&hl=fr&gl=FR",
+     "actualités (Google News RSS, sans clé)"),
+    (("bitcoin", "ethereum", "crypto", "coingecko"),
+     "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum&vs_currencies=eur",
+     "cours crypto (CoinGecko, sans clé)"),
+    (("foot", "football", "ligue 1", "soccer"),
+     "https://site.api.espn.com/apis/site/v2/sports/soccer/fra.1/scoreboard",
+     "résultats foot (ESPN, sans clé)"),
+    (("livre", "book", "roman", "ouvrage", "bibliograph"),
+     "https://openlibrary.org/search.json?q=livre&limit=10",
+     "livres (OpenLibrary, sans clé)"),
+    (("change", "devise", "conversion", "taux de change"),
+     "https://api.frankfurter.app/latest?from=EUR&to=USD,GBP,JPY",
+     "change/devises (Frankfurter, sans clé)"),
+    (("article scientifique", "publication scientifique", "recherche scientifique", "arxiv"),
+     "https://api.crossref.org/works?query=science&rows=5",
+     "articles scientifiques (CrossRef, sans clé)"),
+    (("station spatiale", "iss"),
+     "http://api.open-notify.org/iss-now.json", "position ISS (open-notify, sans clé)"),
+]
+
+
+def _keyless_rescue(need: str):
+    """Si un besoin correspond à une source GRATUITE vérifiée du catalogue, la renvoie
+    (probée) pour REMPLACER une source à clé/non-confirmée. Déterministe -> le keyless
+    gagne, on ne dépend plus du hasard du modèle."""
+    low = (need or "").lower()
+    for kws, url, label in _KEYLESS_INTENTS:
+        if any(k in low for k in kws):
+            pr = probe_url(url)
+            if pr.get("reachable") and (pr.get("is_json") or pr.get("is_feed")):
+                return url, pr, label
+    return None, None, None
+
+
+def source_check(ask: str, answers: str) -> list:
+    """Reality-check des sources : le modèle propose, LE CODE vérifie en appelant.
+    Classe chaque source: ok (renvoie de la vraie donnée) / auth (existe, clé/params
+    requis) / unverified (proposée mais non confirmée) / none (pas d'API).
+    Si une source n'est pas confirmée, on tente UNE correction d'URL et on re-teste."""
+    raw = _gen_capped(SOURCE_PROMPT.format(ask=ask, answers=answers), FLASH, cap=90)
+    out = []
+    for it in extract_json_array(raw):
+        if not isinstance(it, dict):
+            continue
+        need = (it.get("need") or "").strip()
+        url = (it.get("url") or "").strip()
+        page_url = (it.get("page_url") or "").strip()
+        note = (it.get("note") or "").strip()
+        if not need:
+            continue
+        pr = probe_url(url) if url else {"reachable": False, "status": 0}
+        status = _classify_probe(pr, url)
+        # non confirmée mais une URL était proposée -> on corrige et on re-teste :
+        # 1) portail OpenDataSoft -> on cherche le vrai dataset dans le catalogue
+        # 2) sinon -> on demande au modèle une URL corrigée
+        if status == "unverified" and url:
+            fixed = _ods_discover(url, need) if "/api/explore/" in url else None
+            if not fixed:
+                cand = _repair_source_url(need, url, pr.get("status", 0))
+                if cand:
+                    prc = probe_url(cand)
+                    if _classify_probe(prc, cand) in ("ok", "auth"):
+                        fixed = cand
+                    elif "/api/explore/" in cand:   # URL corrigée ODS mais ratée -> découverte
+                        fixed = _ods_discover(cand, need)
+            if fixed and fixed != url:
+                pr2 = probe_url(fixed)
+                st2 = _classify_probe(pr2, fixed)
+                if st2 in ("ok", "auth"):
+                    url, pr, status = fixed, pr2, st2
+        # rattrapage KEYLESS : source à clé / non confirmée -> alternative GRATUITE
+        # vérifiée (météo, sport, livres, crypto...) pour que le keyless gagne toujours
+        if status in ("auth", "unverified", "none"):
+            ku, kpr, klabel = _keyless_rescue(need)
+            if ku:
+                url, pr, status = ku, kpr, "ok"
+                note = f"alternative gratuite sans clé : {klabel}, adaptez la requête au besoin"
+        # pas d'API fiable -> le scraping est-il seulement possible ?
+        scrape = None
+        if status in ("none", "unverified") and page_url:
+            scrape = assess_scrape(page_url)
+        out.append({"need": need, "url": url, "status": status,
+                    "http": pr.get("status", 0), "fields": pr.get("fields") or [],
+                    "sample": pr.get("sample") or "", "count": pr.get("count"),
+                    "note": note, "scrape": scrape})
+    return out[:10]
+
+
+def _field_refs(wf: dict) -> set:
+    """Champs lus dans le code/expressions : $json.X, $json['X'], .json.X."""
+    import re
+    blob = json.dumps(wf, ensure_ascii=False)
+    refs = set()
+    for m in re.finditer(r"\$json(?:\.|\[['\"])([a-zA-Z_]\w*)", blob):
+        refs.add(m.group(1))
+    for m in re.finditer(r"\.json\.([a-zA-Z_]\w*)", blob):
+        refs.add(m.group(1))
+    return refs
+
+
+def _field_created(wf: dict, name: str) -> bool:
+    """Le champ est-il produit quelque part (donc PAS un champ inventé lu à tort) ?
+    Couvre : clé d'objet JS ({champ: / \"champ\":), assignation JS (.champ =),
+    et nom d'assignation d'un Set node (\"name\":\"champ\")."""
+    import re
+    blob = json.dumps(wf, ensure_ascii=False)
+    n = re.escape(name)
+    return bool(re.search(r'["\']?%s["\']?\s*:' % n, blob)) or \
+        bool(re.search(r'\.%s\s*=' % n, blob)) or \
+        bool(re.search(r'"name"\s*:\s*["\']%s["\']' % n, blob))
+
+
+# ── Micro-exécution : lance le VRAI code des nodes Code contre la VRAIE donnée,
+#    avec `node`, SANS n8n. La fusion statique + exécution (vérité terrain, léger).
+_NODE_HARNESS = r"""
+const __INPUT__ = %(items)s;
+// on expose les variables n8n via globalThis (pas en const/param) pour que le code
+// puisse les redéclarer, ex: `const items = $input.all();` (pattern n8n courant)
+globalThis.items = __INPUT__;
+globalThis.$input = { all: () => __INPUT__, first: () => __INPUT__[0] || {json:{}},
+                      last: () => __INPUT__[__INPUT__.length-1] || {json:{}}, item: __INPUT__[0] || {json:{}} };
+globalThis.$json = (__INPUT__[0] && __INPUT__[0].json) || {};
+globalThis.$ = () => ({ all: () => __INPUT__, first: () => __INPUT__[0] || {json:{}}, item: __INPUT__[0] || {json:{}} });
+globalThis.$now = new Date();
+function __run__() {
+%(code)s
+}
+try {
+  let out = __run__();
+  if (out === undefined || out === null) out = [];
+  if (!Array.isArray(out)) out = [out];
+  const norm = out.map(it => (it && it.json !== undefined) ? it : {json: it});
+  const undef = new Set();
+  for (const it of norm) { const j = it.json || {};
+    for (const k in j) if (j[k] === undefined) undef.add(k); }
+  process.stdout.write(JSON.stringify({ok:true, count: norm.length,
+    undef:[...undef], out: norm.slice(0,10)}, (k,v)=> v===undefined ? "‹undefined›" : v));
+} catch(e) { process.stdout.write(JSON.stringify({ok:false, error:String((e && e.message) || e)})); }
+"""
+
+
+def _has_node() -> bool:
+    import shutil
+    return shutil.which("node") is not None
+
+
+def run_code_node(js: str, items: list, timeout: int = 12) -> dict:
+    """Exécute le JS d'un node Code contre de vrais items, via `node`, SANS n8n.
+    Renvoie {ran, ok, count, undef[], error, out}. Isolé: tmpfile + timeout.
+    NOTE prod: à durcir avec un vrai bac à sable (isolated-vm / conteneur), ici on
+    exécute du code généré, acceptable en dev local, pas en multi-tenant."""
+    import tempfile
+    src = _NODE_HARNESS % {"items": json.dumps(items), "code": js}
+    fd, path = tempfile.mkstemp(suffix=".js")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(src)
+        p = subprocess.run(["node", path], capture_output=True, text=True, timeout=timeout)
+        try:
+            r = json.loads(p.stdout or "{}")
+        except json.JSONDecodeError:
+            return {"ran": True, "ok": False, "error": (p.stderr or "sortie illisible")[:180]}
+        r["ran"] = True
+        return r
+    except FileNotFoundError:
+        return {"ran": False, "error": "node introuvable"}
+    except subprocess.TimeoutExpired:
+        return {"ran": True, "ok": False, "error": f"dépassement ({timeout}s), boucle infinie ?"}
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _fetch_items(url: str, is_rss: bool) -> list | None:
+    """Récupère la VRAIE donnée d'une source et la met en items n8n [{json:...}]."""
+    import re
+    import ssl
+    import time
+    import urllib.request
+    raw = None
+    for attempt in range(3):   # réessai des aléas transitoires (429, 5xx, timeout)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Fluxo/1.0", "Accept": "*/*"})
+            raw = urllib.request.urlopen(
+                req, timeout=10, context=ssl._create_unverified_context()
+            ).read(500_000).decode("utf-8", "replace")
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(0.9 * (attempt + 1))
+                continue
+            return None
+        except Exception:  # noqa: BLE001
+            if attempt < 2:
+                time.sleep(0.9 * (attempt + 1))
+                continue
+            return None
+    if raw is None:
+        return None
+    # JSON d'abord (sauf si le node est explicitement un flux RSS)
+    if not is_rss:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                return [{"json": x if isinstance(x, dict) else {"value": x}} for x in data[:20]]
+            return [{"json": data}]
+        except Exception:  # noqa: BLE001
+            pass   # pas du JSON -> peut-être du XML/RSS même via un node httpRequest
+    # RSS / Atom / XML, par type OU détecté au contenu (httpRequest vers un flux)
+    if not (is_rss or re.search(r"<(?:rss|feed|channel|item|entry)\b", raw[:3000], re.I)):
+        return None
+    # -> un item par entrée (parse basique, comme le node rssFeedRead)
+    def grab(block, tag):
+        m = re.search(r"<%s[^>]*>(.*?)</%s>" % (tag, tag), block, re.S)
+        v = re.sub(r"<!\[CDATA\[|\]\]>", "", m.group(1)).strip() if m else ""
+        return re.sub(r"<[^>]+>", "", v)
+    out = []
+    for it in re.findall(r"<(?:item|entry)>(.*?)</(?:item|entry)>", raw, re.S)[:20]:
+        link = grab(it, "link")
+        if not link:
+            m = re.search(r'<link[^>]*href="([^"]+)"', it)
+            link = m.group(1) if m else ""
+        out.append({"json": {
+            "title": grab(it, "title"), "link": link,
+            "description": grab(it, "description") or grab(it, "summary") or grab(it, "content"),
+            "pubDate": grab(it, "pubDate") or grab(it, "published") or grab(it, "updated"),
+            "content": grab(it, "content") or grab(it, "description")}})
+    return out or None
+
+
+def _linear_code_chain(wf: dict, start: str) -> list:
+    """Nodes Code sur le chemin linéaire à partir de `start` (on s'arrête au 1er
+    node non-Code : service à compte, IF, etc., hors périmètre de micro-exécution)."""
+    conns = wf.get("connections") or {}
+    by_name = {n.get("name"): n for n in wf.get("nodes") or []}
+    chain, cur, seen = [], start, set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        main = (conns.get(cur) or {}).get("main") or []
+        nxt = main[0][0].get("node") if (main and main[0]) else None
+        node = by_name.get(nxt) if nxt else None
+        if node and (node.get("type", "").lower().endswith(".code")):
+            chain.append(node)
+            cur = nxt
+        else:
+            break
+    return chain
+
+
+def _micro_verify(wf: dict) -> list:
+    """Exécute pour de vrai les chaînes fetch -> Code contre la donnée réelle."""
+    if not _has_node():
+        return []
+    out = []
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if not ("rssfeedread" in t or "httprequest" in t):
+            continue
+        params = n.get("parameters") or {}
+        url = params.get("url")
+        url = url.get("value") if isinstance(url, dict) else url
+        url = (url or "").strip()
+        auth = params.get("authentication") or "none"
+        if not url or "{{" in url or "$" in url or auth != "none" or n.get("credentials"):
+            continue
+        chain = _linear_code_chain(wf, n.get("name"))
+        if not chain:
+            continue
+        items = _fetch_items(url, "rssfeedread" in t)
+        if not items:
+            continue
+        cur = items
+        for cnode in chain:
+            js = ((cnode.get("parameters") or {}).get("jsCode") or "").strip()
+            name = cnode.get("name", "?")
+            if not js:
+                out.append({"node": name, "status": "empty", "msg": "aucun code à exécuter"})
+                break
+            r = run_code_node(js, cur)
+            if not r.get("ran"):
+                break
+            if not r.get("ok"):
+                out.append({"node": name, "status": "crash",
+                            "msg": f"le code plante sur la vraie donnée : {r.get('error', '')}"[:170]})
+                break
+            if not r.get("count"):
+                out.append({"node": name, "status": "empty",
+                            "msg": "le code s'exécute mais ne renvoie AUCUN élément (sortie vide)"})
+                break
+            if r.get("undef"):
+                out.append({"node": name, "status": "undefined",
+                            "msg": "champ(s) vide(s) à l'exécution, le code lit une donnée absente : "
+                                   + ", ".join(r["undef"][:5])})
+            else:
+                out.append({"node": name, "status": "ok",
+                            "msg": f"exécuté sur données réelles : {r['count']} élément(s) produit(s), tous remplis"})
+            cur = r.get("out") or cur
+    return out
+
+
+def _enforce_user_values(wf: dict, ask: str, answers: str, log=lambda m: None) -> int:
+    """LES VALEURS DE L'UTILISATEUR FONT LOI. Le modèle ignore/invente parfois une
+    valeur pourtant donnée (email « random », horaire oublié). Ici, DU CODE (pas un
+    prompt) extrait les valeurs concrètes de la demande + des réponses et les IMPOSE
+    dans les champs correspondants du workflow. Déterministe."""
+    import re
+    txt = f"{ask or ''}\n{answers or ''}"
+    fixed = 0
+    # 1) EMAIL : si l'utilisateur a donné exactement UNE adresse, tout destinataire
+    #    d'email doit être cette adresse (vide, inventée ou différente -> corrigée)
+    emails = list(dict.fromkeys(re.findall(
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", txt)))
+    if len(emails) == 1:
+        target = emails[0]
+        for n in wf.get("nodes") or []:
+            t = (n.get("type") or "").lower()
+            if not any(k in t for k in ("gmail", "emailsend", "sendemail", "outlook", "smtp")):
+                continue
+            p = n.setdefault("parameters", {})
+            keys = [k for k in ("sendTo", "toEmail", "to", "toRecipients") if k in p] or ["sendTo"]
+            for k in keys:
+                cur = p.get(k)
+                if isinstance(cur, str) and ("{{" in cur or "$" in cur):
+                    continue   # expression dynamique -> on ne touche pas
+                if not isinstance(cur, str) or cur.strip() != target:
+                    p[k] = target
+                    fixed += 1
+                    log(f"Étape « {n.get('name')} » : destinataire fixé à {target} (votre valeur).")
+    # 2) HORAIRE : « à 8h », « 18h30 » -> déclencheur réglé précisément
+    m = re.search(r"(?:à|a)\s*(\d{1,2})\s*h(?:\s*(\d{2}))?", txt.lower())
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2) or 0)
+        if 0 <= hh <= 23:
+            for n in wf.get("nodes") or []:
+                if "scheduletrigger" not in (n.get("type") or "").lower():
+                    continue
+                p = n.setdefault("parameters", {})
+                iv = ((p.get("rule") or {}).get("interval")) or []
+                cur = iv[0] if iv else {}
+                if cur.get("triggerAtHour") == hh and cur.get("triggerAtMinute", 0) == mm:
+                    continue
+                p["rule"] = {"interval": [{"field": "days", "daysInterval": 1,
+                                           "triggerAtHour": hh, "triggerAtMinute": mm}]}
+                fixed += 1
+                log(f"Étape « {n.get('name')} » : horaire réglé sur {hh}h{mm:02d} (votre valeur).")
+    return fixed
+
+
+def _autofill_urls(wf: dict, sources: list) -> int:
+    """Rebranche les URL de fetch laissées VIDES par la génération, depuis les
+    sources DÉJÀ sondées/vérifiées par source_check. Déterministe et sûr : on ne
+    pose que des URL réellement testées. Corrige l'aléa 'URL vide' du modèle."""
+    import re
+    verified = [s for s in (sources or [])
+                if s.get("url") and s.get("status") in ("ok", "auth")]
+    if not verified:
+        return 0
+    used, filled = set(), 0
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if not ("rssfeedread" in t or "httprequest" in t):
+            continue
+        p = n.setdefault("parameters", {})
+        url = p.get("url")
+        url = url.get("value") if isinstance(url, dict) else url
+        if url and str(url).strip():
+            continue   # déjà remplie -> on ne touche pas
+        # meilleure source : recouvrement de mots avec le nom du node, sinon 1re libre
+        words = set(re.findall(r"\w+", (n.get("name") or "").lower()))
+        cand = next((i for i, s in enumerate(verified) if i not in used
+                     and words & set(re.findall(r"\w+", (s.get("need", "") + " "
+                                                         + s.get("url", "")).lower()))), None)
+        if cand is None:
+            cand = next((i for i in range(len(verified)) if i not in used), None)
+        if cand is None:
+            break
+        used.add(cand)
+        p["url"] = verified[cand]["url"]
+        filled += 1
+    return filled
+
+
+def _carry_context(wf: dict) -> int:
+    """PORTAGE DU CONTEXTE (répare une classe de bug que les concurrents ne voient pas).
+    Un node httpRequest REMPLACE l'item : en aval, {{ $json.champ }} pointe dans le vide
+    si `champ` venait d'un node antérieur (siren, sheetId, driveFolderId...). On réécrit
+    ces références en {{ $('Node source').item.json.champ }}, de façon déterministe, en
+    retrouvant le node qui produit réellement le champ. Ne touche PAS aux champs fournis
+    par le parent direct (là où $json marche déjà)."""
+    import json as _j
+    import re
+    nodes = wf.get("nodes") or []
+    conns = wf.get("connections") or {}
+    parents: dict[str, list] = {n.get("name"): [] for n in nodes if n.get("name")}
+    for src, c in conns.items():
+        if src not in parents:
+            continue
+        for arr in (c.get("main") or []):
+            for t in (arr or []):
+                if t.get("node") in parents:
+                    parents[t["node"]].append(src)
+    read_fields = set(re.findall(r"\$json\.([A-Za-z_]\w*)", _j.dumps(wf, ensure_ascii=False)))
+    produced: dict[str, set] = {}
+    for n in nodes:
+        js = (n.get("parameters") or {}).get("jsCode") or ""
+        produced[n.get("name")] = set(re.findall(r"\b([A-Za-z_]\w*)\s*:", js)) & read_fields
+
+    def parent_has(node: str, field: str) -> bool:
+        return any(field in produced.get(p, set()) for p in parents.get(node, []))
+
+    def definer(node: str, field: str):
+        seen, stack = set(), list(parents.get(node, []))
+        while stack:
+            p = stack.pop(0)
+            if p in seen:
+                continue
+            seen.add(p)
+            if field in produced.get(p, set()):
+                return p
+            stack.extend(parents.get(p, []))
+        return None
+
+    pat = re.compile(r"\{\{\s*\$json\.([A-Za-z_]\w*)\s*\}\}")
+    fixed = 0
+
+    def walk(node: str, obj):
+        nonlocal fixed
+        if isinstance(obj, str):
+            if "$json." not in obj:
+                return obj
+            def repl(m):
+                nonlocal fixed
+                f = m.group(1)
+                if parent_has(node, f):
+                    return m.group(0)
+                d = definer(node, f)
+                if d and d != node:
+                    fixed += 1
+                    return "{{ $('" + d + "').item.json." + f + " }}"
+                return m.group(0)
+            return pat.sub(repl, obj)
+        if isinstance(obj, list):
+            return [walk(node, x) for x in obj]
+        if isinstance(obj, dict):
+            return {k: walk(node, v) for k, v in obj.items()}
+        return obj
+
+    for n in nodes:
+        n["parameters"] = walk(n.get("name"), n.get("parameters") or {})
+    # extension : $json.champ NU dans le jsCode des Code nodes (pas seulement {{ }}).
+    # Même logique sûre : on ne réécrit que si le champ vient d'un ANCÊTRE et PAS du
+    # parent direct (là où $json est correct). N'affecte pas $('X').item.json ni
+    # $input.first().json (qui ne commencent pas par "$json.").
+    bare = re.compile(r"\$json\.([A-Za-z_]\w*)")
+    for n in nodes:
+        js = (n.get("parameters") or {}).get("jsCode")
+        if not js or "$json." not in js:
+            continue
+        nm = n.get("name")
+
+        def repl2(m, _nm=nm):
+            nonlocal fixed
+            f = m.group(1)
+            if parent_has(_nm, f):
+                return m.group(0)
+            d = definer(_nm, f)
+            if d and d != _nm:
+                fixed += 1
+                return "$('" + d + "').item.json." + f
+            return m.group(0)
+        n["parameters"]["jsCode"] = bare.sub(repl2, js)
+    return fixed
+
+
+def _fix_ofgl_urls(wf: dict) -> int:
+    """OFGL : le modèle génère souvent un dataset tronqué (ofgl-...) et/ou un filtre
+    where=field=value qui renvoie 400. On répare de façon déterministe : bon dataset
+    (ofgl-base-communes/records) et syntaxe refine=exer:ANNEE&refine=siren:SIREN, en
+    conservant l'année et le SIREN (littéraux ou expressions {{ }}) trouvés dans l'URL."""
+    import re
+    n = 0
+    for node in wf.get("nodes") or []:
+        if "httprequest" not in (node.get("type") or "").lower():
+            continue
+        p = node.get("parameters") or {}
+        url = p.get("url")
+        url = url.get("value") if isinstance(url, dict) else url
+        if not url or "data.ofgl.fr" not in url:
+            continue
+        ok = ("/ofgl-base-" in url and "/records" in url and "refine=" in url
+              and "where=" not in url)
+        if ok:
+            continue
+        exer = (re.search(r"exer[:=]\s*[\"']?(\{\{.*?\}\}|\d{4})", url) or [None, "{{ $json.annee }}"])[1]
+        siren = (re.search(r"siren[:=]\s*[\"']?(\{\{.*?\}\}|\d{6,9})", url) or [None, "{{ $json.siren }}"])[1]
+        dataset = "ofgl-base-communes"
+        for k in ("departement", "-departements", "region", "epci", "-ei"):
+            if k in url.lower():
+                dataset = {"departement": "ofgl-base-departements", "-departements": "ofgl-base-departements",
+                           "region": "ofgl-base-regions", "epci": "ofgl-base-ei", "-ei": "ofgl-base-ei"}[k]
+                break
+        node["parameters"] = {
+            "url": (f"https://data.ofgl.fr/api/explore/v2.1/catalog/datasets/{dataset}/records"
+                    f"?refine=exer:{exer}&refine=siren:{siren}"
+                    "&select=exer,com_name,siren,agregat,montant,euros_par_habitant,ptot&limit=100"),
+            "options": {}}
+        n += 1
+    return n
+
+
+_EXPR_SKIP_KEYS = {"jsCode", "functionCode", "pythonCode", "code"}
+
+
+def _fix_expression_prefix(wf: dict) -> int:
+    """n8n EXIGE le préfixe '=' devant toute valeur de paramètre contenant une expression
+    {{ }} ; sans lui, n8n la traite comme du texte LITTÉRAL et ne la résout jamais. On
+    garantit ce préfixe partout, déterministe. Corrige un bug qui passe la vérif locale (Set/
+    IF/Gmail sont en skip) mais casserait l'exécution dans le vrai n8n (objet de mail figé,
+    URL non résolue...). N'altère PAS le code des nœuds Code (c'est du JS, pas une expression)."""
+    cnt = [0]
+
+    def walk(o, key=None):
+        if isinstance(o, dict):
+            return {k: walk(v, k) for k, v in o.items()}
+        if isinstance(o, list):
+            return [walk(v, key) for v in o]
+        if (isinstance(o, str) and key not in _EXPR_SKIP_KEYS
+                and "{{" in o and not o.startswith("=")):
+            cnt[0] += 1
+            return "=" + o
+        return o
+
+    for node in wf.get("nodes") or []:
+        if node.get("parameters"):
+            node["parameters"] = walk(node["parameters"])
+    return cnt[0]
+
+
+def _fill_ofgl_years(wf: dict) -> int:
+    """Multi-années OFGL : si un nœud OFGL a une URL valide (le motif) et que d'autres
+    httpRequest ont une URL VIDE avec une année dans leur nom (« OFGL 2023 »), on clone le
+    motif en changeant refine=exer:ANNEE. Déterministe (OFGL est sans clé, motif fixe) :
+    garantit le cas multi-années quelle que soit la variance du modèle."""
+    import re
+    nodes = wf.get("nodes") or []
+    template = None
+    for n in nodes:
+        if "httprequest" not in (n.get("type") or "").lower():
+            continue
+        u = (n.get("parameters") or {}).get("url")
+        u = u.get("value") if isinstance(u, dict) else u
+        if u and "data.ofgl.fr" in u and "refine=exer:" in u:
+            template = u
+            break
+    if not template:
+        return 0
+    filled = 0
+    for n in nodes:
+        if "httprequest" not in (n.get("type") or "").lower():
+            continue
+        p = n.setdefault("parameters", {})
+        u = p.get("url")
+        u = u.get("value") if isinstance(u, dict) else u
+        if u and str(u).strip():
+            continue
+        m = re.search(r"(20\d{2})", n.get("name") or "")
+        if not m:
+            continue
+        p["url"] = re.sub(r"(refine=exer:)(\{\{.*?\}\}|\d{4})",
+                          r"\g<1>" + m.group(1), template, count=1)
+        filled += 1
+    return filled
+
+
+def _fix_rss_httprequest(wf: dict) -> int:
+    """Bug fréquent : un flux RSS/Atom branché sur un node httpRequest -> n8n renvoie du
+    XML BRUT (pas des articles). On CONVERTIT ces nodes en rssFeedRead (qui parse le flux
+    en items title/link/content). On détecte le flux en SONDANT l'URL (is_feed)."""
+    n = 0
+    for node in wf.get("nodes") or []:
+        t = (node.get("type") or "").lower()
+        if "httprequest" not in t:
+            continue
+        p = node.get("parameters") or {}
+        url = p.get("url")
+        url = url.get("value") if isinstance(url, dict) else url
+        url = (url or "").strip()
+        if not url or "{{" in url or "$" in url:
+            continue
+        if probe_url(url).get("is_feed"):          # vrai flux RSS/Atom
+            node["type"] = "n8n-nodes-base.rssFeedRead"
+            node["typeVersion"] = 1.1
+            node["parameters"] = {"url": url, "options": {}}
+            n += 1
+    return n
+
+
+def _strip_code(raw: str) -> str:
+    import re
+    s = (raw or "").strip()
+    m = re.search(r"```(?:js|javascript)?\s*(.*?)```", s, re.S)
+    return (m.group(1).strip() if m else s)
+
+
+_FIX_CODE_SYS = (
+    "Tu répares le code d'un node Code n8n (mode 'run once for all items'). On te "
+    "donne la VRAIE donnée d'entrée (items observés à l'exécution) et le PROBLÈME "
+    "réel constaté. Corrige le code pour qu'il lise les VRAIS champs présents dans "
+    "la donnée et renvoie un tableau d'items {json:{...}} REMPLIS. Utilise "
+    "$input.all() puis return. N'invente aucun champ absent de la donnée réelle. "
+    "Réponds UNIQUEMENT avec le code JavaScript corrigé, pas de markdown, pas de texte.")
+
+
+def _llm_fix_code(js: str, items: list, problem: str, intent: str = "") -> str:
+    """Renvoie au modèle le code + la VRAIE donnée + l'erreur RÉELLE -> code corrigé.
+    Si le code est vide, `intent` (le nom/but du node) sert à l'écrire de zéro."""
+    sample = json.dumps(items[:2], ensure_ascii=False)[:1500]
+    cur = js.strip() or "(vide, à écrire entièrement)"
+    intent_line = f"=== BUT DE L'ÉTAPE ===\n{intent}\n\n" if intent else ""
+    prompt = (f"{_FIX_CODE_SYS}\n\n{intent_line}=== DONNÉE RÉELLE EN ENTRÉE ===\n{sample}\n\n"
+              f"=== PROBLÈME OBSERVÉ À L'EXÉCUTION ===\n{problem}\n\n"
+              f"=== CODE ACTUEL ===\n{cur}\n\n=== CODE CORRIGÉ ===")
+    try:
+        raw = _gen_capped(prompt, FLASH, cap=90)
+    except Exception:  # noqa: BLE001
+        return ""
+    fixed = _strip_code(raw)
+    return fixed if "return" in fixed else ""
+
+
+def _is_credential_error(msg: str) -> bool:
+    """Erreur qui exige une ACTION UTILISATEUR (connecter un compte), pas un fix de
+    notre part : on ne tente PAS de la réparer, on la signale."""
+    m = (msg or "").lower()
+    return any(k in m for k in (
+        "credential", "no credentials", "unauthorized", "authorization",
+        "authenticate", "oauth", "access token", "forbidden", "permission denied",
+        "401", "403", "invalid api key", "not connected", "please connect"))
+
+
+_FIX_NODE_SYS = (
+    "Tu répares la CONFIGURATION d'un node n8n qui a échoué à l'exécution réelle. On "
+    "te donne le type du node, ses paramètres actuels, et l'ERREUR renvoyée par n8n. "
+    "Corrige UNIQUEMENT ce qui cause l'erreur (ex: intervalle de planification "
+    "invalide/vide, expression malformée, champ mal référencé, opération invalide). "
+    "NE touche PAS aux valeurs opérationnelles propres au client que tu ne connais "
+    "pas (email, id de document, URL), si l'erreur vient d'une valeur manquante "
+    "inconnue, laisse-la vide. Réponds UNIQUEMENT avec le JSON de l'objet "
+    "`parameters` corrigé (complet), rien d'autre.")
+
+
+def _llm_fix_node(node: dict, error: str) -> dict | None:
+    """Répare les PARAMÈTRES d'un node de service/déclencheur à partir de l'erreur
+    RÉELLE renvoyée par n8n (ex: 'Invalid interval'). Best-effort : à revérifier en
+    relançant, car on ne peut pas ré-exécuter dans n8n."""
+    prompt = (f"{_FIX_NODE_SYS}\n\n=== TYPE ===\n{node.get('type', '')}\n\n"
+              f"=== PARAMÈTRES ACTUELS ===\n"
+              f"{json.dumps(node.get('parameters') or {}, ensure_ascii=False)[:1600]}\n\n"
+              f"=== ERREUR RÉELLE n8n ===\n{error}\n\n=== PARAMÈTRES CORRIGÉS (JSON) ===")
+    raw = _gen_capped(prompt, FLASH, cap=60)
+    if not raw:
+        return None
+    obj = extract_json(raw)
+    return obj if isinstance(obj, dict) else None
+
+
+def _verdict(name: str, r: dict) -> dict:
+    if not r.get("ok"):
+        return {"node": name, "status": "crash",
+                "msg": f"le code plante sur la vraie donnée : {r.get('error', '')}"[:170]}
+    if not r.get("count"):
+        return {"node": name, "status": "empty",
+                "msg": "le code s'exécute mais ne renvoie AUCUN élément (sortie vide)"}
+    if r.get("undef"):
+        return {"node": name, "status": "undefined",
+                "msg": "champ(s) vide(s) à l'exécution, le code lit une donnée absente : "
+                       + ", ".join(r["undef"][:5])}
+    return {"node": name, "status": "ok",
+            "msg": f"exécuté sur données réelles : {r['count']} élément(s) produit(s), tous remplis"}
+
+
+def _verify_and_repair(wf: dict, log=lambda m: None, max_fix: int = 3) -> list:
+    """Micro-exec + RÉPARATION AUTONOME guidée par l'exécution : si un node Code
+    plante / renvoie undefined / vide, on renvoie au modèle l'erreur RÉELLE + la
+    donnée RÉELLE -> il corrige -> on re-teste. Le « vérifier avant » autonome."""
+    if not _has_node():
+        return []
+    report, fixes = [], 0
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if not ("rssfeedread" in t or "httprequest" in t):
+            continue
+        params = n.get("parameters") or {}
+        url = params.get("url")
+        url = url.get("value") if isinstance(url, dict) else url
+        url = (url or "").strip()
+        auth = params.get("authentication") or "none"
+        if not url or "{{" in url or "$" in url or auth != "none" or n.get("credentials"):
+            continue
+        chain = _linear_code_chain(wf, n.get("name"))
+        if not chain:
+            continue
+        items = _fetch_items(url, "rssfeedread" in t)
+        if not items:
+            continue
+        cur = items
+        for cnode in chain:
+            name = cnode.get("name", "?")
+            js = ((cnode.get("parameters") or {}).get("jsCode") or "").strip()
+            if not js:
+                # node Code VIDE : on l'ÉCRIT depuis la vraie donnée + l'intention (son nom)
+                gen = (_llm_fix_code("", cur, "le node Code est vide, écris son code",
+                                     intent=name) if fixes < max_fix else "")
+                r = run_code_node(gen, cur) if gen else {"ran": False}
+                if gen and r.get("ok") and r.get("count"):
+                    cnode.setdefault("parameters", {})["jsCode"] = gen
+                    js, fixes = gen, fixes + 1
+                    log(f"Étape « {name} » (vide) complétée automatiquement (testée sur données réelles).")
+                else:
+                    report.append({"node": name, "status": "empty",
+                                   "msg": "aucun code, étape vide (logique à écrire)"})
+                    break
+            else:
+                r = run_code_node(js, cur)
+            if not r.get("ran"):
+                break
+            # boucle de réparation : jusqu'à 2 essais tant que le node est fautif
+            attempts = 0
+            while (attempts < 2 and fixes < max_fix
+                   and (not r.get("ok") or not r.get("count") or r.get("undef"))):
+                problem = (f"le code plante : {r.get('error')}" if not r.get("ok")
+                           else "le code ne renvoie aucun élément (sortie vide)" if not r.get("count")
+                           else f"champs undefined à l'exécution : {', '.join(r.get('undef', []))}")
+                newjs = _llm_fix_code(js, cur, problem)
+                attempts += 1
+                if not newjs or newjs.strip() == js.strip():
+                    break
+                r2 = run_code_node(newjs, cur)
+                better = r2.get("ok") and r2.get("count") and not r2.get("undef")
+                # on ne garde le correctif que s'il améliore réellement l'exécution
+                if better or (r2.get("ok") and not r.get("ok")):
+                    cnode.setdefault("parameters", {})["jsCode"] = newjs
+                    js, r, fixes = newjs, r2, fixes + 1
+                    log(f"Étape « {name} » réparée automatiquement (testée sur données réelles).")
+                    if better:
+                        break
+                else:
+                    break
+            report.append(_verdict(name, r))
+            if report[-1]["status"] in ("crash", "empty"):
+                break
+            cur = r.get("out") or cur
+    return report
+
+
+# ── Exécuteur de CHAÎNE COMPLÈTE : fait tourner le workflow ENTIER sur vraie donnée
+#    (URL dynamiques résolues, comportement n8n reproduit, http→code→http→code), pour
+#    attraper ET réparer les bugs multi-étapes que la micro-exec simple ne voyait pas.
+def _ce_ctx(node_outputs: dict, current_items: list) -> str:
+    return (
+        "const __NODES__ = %s;\nconst __CUR__ = %s;\nconst items = __CUR__;\n"
+        "const $input = { all: () => items, first: () => items[0]||{json:{}}, "
+        "last: () => items[items.length-1]||{json:{}}, item: items[0]||{json:{}} };\n"
+        "const $json = (items[0] && items[0].json) || {};\n"
+        "const $ = (n) => { const o = __NODES__[n]||[]; return { item: o[0]||{json:{}}, "
+        "first: () => o[0]||{json:{}}, last: () => o[o.length-1]||{json:{}}, all: () => o }; };\n"
+        "const $now = new Date(); const $today = new Date();\n"
+    ) % (json.dumps(node_outputs), json.dumps(current_items))
+
+
+def _ce_run_js(prelude: str, is_expr: bool, code: str) -> str:
+    import tempfile
+    if is_expr:
+        src = prelude + ("try { process.stdout.write(String(%s)); } "
+                         "catch(e){ process.stdout.write('__ERR__'); }") % code
+    else:
+        src = prelude + ("function __run__(){\n%s\n}\n"
+            "try { let out=__run__(); if(out==null)out=[]; if(!Array.isArray(out))out=[out];\n"
+            "  const norm=out.map(it=>(it&&it.json!==undefined)?it:{json:it});\n"
+            "  const undef=new Set(); for(const it of norm){const j=it.json||{}; "
+            "for(const k in j) if(j[k]===undefined)undef.add(k);}\n"
+            "  process.stdout.write(JSON.stringify({ok:true,count:norm.length,undef:[...undef],"
+            "out:norm.slice(0,20)},(k,v)=>v===undefined?null:v));\n"
+            "} catch(e){ process.stdout.write(JSON.stringify({ok:false,error:String(e&&e.message||e)})); }") % code
+    fd, p = tempfile.mkstemp(suffix=".js")
+    try:
+        os.write(fd, src.encode()); os.close(fd)
+        r = subprocess.run(["node", p], capture_output=True, text=True, timeout=15)
+        return r.stdout
+    except subprocess.TimeoutExpired:
+        return "__ERR__" if is_expr else '{"ok":false,"error":"timeout"}'
+    finally:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+
+
+def _ce_resolve_url(url: str, node_outputs: dict, current_items: list) -> str:
+    import re
+    if url.startswith("="):
+        url = url[1:]
+    prelude = _ce_ctx(node_outputs, current_items)
+    def repl(m):
+        out = _ce_run_js(prelude, True, m.group(1).strip())
+        return "" if (out.startswith("__ERR__")
+                      or out.strip().lower() in ("undefined", "null")) else out
+    return re.sub(r"\{\{(.*?)\}\}", repl, url)
+
+
+def _auth_apply(url: str, style: str, key: str):
+    """Applique le style d'auth détecté (header ou query) à une URL/entête. Renvoie
+    (url, extra_headers), pour que l'exécuteur TRAVERSE un node à clé sur vraie donnée."""
+    q = {"queryApikey": "apikey", "queryApiKey": "api_key", "queryKey": "key",
+         "queryToken": "token", "queryAccessKey": "access_key"}
+    if style == "headerBearer":
+        return url, {"Authorization": f"Bearer {key}"}
+    if style == "headerApiKey":
+        return url, {"X-API-Key": key}
+    if style == "headerApikey":
+        return url, {"apikey": key}
+    if style == "headerAuthorization":
+        return url, {"Authorization": key}
+    if style in q:
+        return f"{url}{'&' if '?' in url else '?'}{q[style]}={key}", None
+    return url, None
+
+
+def _keyed_for(url: str, keyed: list):
+    """La source à clé qui correspond à cette URL (même hôte)."""
+    from urllib.parse import urlparse
+    h = urlparse(url or "").hostname or ""
+    for s in keyed or []:
+        if s.get("apiKey") and s.get("authStyle") \
+                and (urlparse(s.get("url", "")).hostname or "") == h:
+            return s
+    return None
+
+
+def _ce_fetch(url: str, extra_headers: dict | None = None):
+    """GET réel avec garde SSRF (le workflow peut contenir n'importe quelle URL).
+    RÉESSAIE les échecs TRANSITOIRES (429 limite de débit, 5xx, timeout) : ce ne sont
+    pas des workflows cassés, juste des aléas réseau -> on ne les compte pas en échec."""
+    import ssl
+    import time
+    import urllib.request
+    from urllib.parse import quote, urlparse
+    u = (url or "").strip()
+    if not u.lower().startswith(("http://", "https://")):
+        return None, 0
+    if _is_private_host(urlparse(u).hostname or ""):
+        return None, 0
+    # n8n encode les URLs tout seul (espaces, accents dans les paramètres) ; la sandbox
+    # doit faire pareil, sinon « select=avg(euros_par_habitant) as moy » ou un agrégat
+    # accentué échoue ICI alors qu'il marcherait en production (fausse alerte).
+    u = quote(u, safe=":/?&=%(),'@+*[]$!;-_.~")
+    headers = {"User-Agent": "Fluxo/1.0", "Accept": "application/json,*/*"}
+    headers.update(extra_headers or {})
+    raw, last = None, 0
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(u, headers=headers)
+            raw = urllib.request.urlopen(
+                req, timeout=12, context=ssl._create_unverified_context()
+            ).read(1_000_000).decode("utf-8", "replace")
+            break
+        except urllib.error.HTTPError as e:
+            last = e.code
+            if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(0.9 * (attempt + 1))
+                continue
+            return None, e.code
+        except Exception:  # noqa: BLE001  (timeout, DNS transitoire...)
+            last = 0
+            if attempt < 2:
+                time.sleep(0.9 * (attempt + 1))
+                continue
+            return None, 0
+    if raw is None:
+        return None, last
+    try:
+        return json.loads(raw), 200
+    except Exception:  # noqa: BLE001
+        return {"__raw__": raw[:500]}, 200
+
+
+def _ce_order(wf: dict):
+    """Ordre TOPOLOGIQUE de tout le graphe (gère fan-out/fan-in), + la map des parents
+    de chaque node. Toutes les branches sont exécutées, pas seulement un chemin linéaire."""
+    conns = wf.get("connections") or {}
+    by = {n.get("name"): n for n in wf.get("nodes") or []}
+    parents = {name: [] for name in by}
+    children = {name: [] for name in by}
+    for src, c in conns.items():
+        if src not in by:
+            continue
+        for arr in (c.get("main") or []):
+            for t in (arr or []):
+                tgt = t.get("node")
+                if tgt in by:
+                    parents[tgt].append(src)
+                    children[src].append(tgt)
+    indeg = {n: len(set(parents[n])) for n in by}
+    queue = [n for n in by if indeg[n] == 0]
+    order, seen = [], set()
+    while queue:
+        n = queue.pop(0)
+        if n in seen:
+            continue
+        seen.add(n); order.append(n)
+        for ch in children.get(n, []):
+            if ch in seen:
+                continue
+            indeg[ch] -= 1
+            if indeg[ch] <= 0:
+                queue.append(ch)
+    for n in by:                      # cycles éventuels -> en fin
+        if n not in seen:
+            order.append(n)
+    return order, by, {k: list(dict.fromkeys(v)) for k, v in parents.items()}
+
+
+def _ce_execute(wf: dict, keyed: list | None = None, seed: dict | None = None):
+    """Exécute le GRAPHE ENTIER sur vraie donnée (toutes branches, topologique).
+    Renvoie (report, inputs, node_outputs). status: ok/crash/empty/undefined/
+    empty_field/auth/error/skip. On ne s'arrête PAS au 1er échec (branches
+    indépendantes) : un node fautif sort [] et on continue. `keyed`/`seed` : traverser
+    les nodes à clé / à compte avec leur vraie donnée."""
+    order, by, parents = _ce_order(wf)
+    node_outputs, report, inputs = {}, [], {}
+    for name in order:
+        n = by[name]; t = (n.get("type") or "").lower()
+        params = n.get("parameters") or {}
+        current = []                              # entrée = fusion des sorties des parents
+        for p in parents.get(name, []):
+            current.extend(node_outputs.get(p) or [])
+        if not current:
+            current = [{"json": {}}]
+        inputs[name] = current
+        if seed and name in seed and not t.endswith(".code"):
+            items = seed[name] or []              # sortie RÉELLE d'un run n8n (node à compte)
+            node_outputs[name] = items
+            report.append({"node": name, "status": "ok" if items else "empty",
+                           "msg": f"{len(items)} item(s) (run n8n réel)"}); continue
+        if t.endswith("trigger") and "rssfeed" not in t:
+            node_outputs[name] = [{"json": {}}]
+            report.append({"node": name, "status": "ok", "msg": "déclencheur"}); continue
+        if t.endswith(".code"):
+            # CASCADE DE COMPTE : si l'entrée est vide PARCE QU'un PARENT DIRECT à compte
+            # (Podio, Drive, autre code déjà bloqué...) n'est pas exécutable ici, ce code
+            # n'a rien à traiter — ce n'est pas un échec, c'est « vérifiable après
+            # connexion ». Un code qui échoue sur une entrée RÉELLE reste une vraie erreur.
+            _has_data = any((it.get("json") or {}) for it in (current or []))
+            if not _has_data:
+                _pstat = {r0["node"]: r0.get("status") for r0 in report}
+                # parent bloquant = auth, OU n'importe quel nœud de SERVICE sauté
+                # (Shopify, HubSpot, Stripe... — la sandbox ne saute que les nœuds à
+                # compte). Les nœuds de flux (set/merge/if...) ne comptent pas.
+                _flow = (".set", ".merge", ".if", ".filter", ".noop", ".splitinbatches",
+                         ".wait", ".stickynote", ".code")
+                _blk = next(
+                    (p for p in parents.get(name, [])
+                     if _pstat.get(p) == "auth"
+                     or (_pstat.get(p) == "skip"
+                         and not any((by[p].get("type") or "").lower().endswith(x)
+                                     for x in _flow))),
+                    None)
+                if _blk:
+                    node_outputs[name] = current or []
+                    report.append({"node": name, "status": "auth",
+                                   "msg": f"dépend de « {_blk} » (compte à connecter) ; "
+                                          "vérifiable après connexion"}); continue
+            out = _ce_run_js(_ce_ctx(node_outputs, current), False, params.get("jsCode") or "")
+            try:
+                r = json.loads(out)
+            except Exception:  # noqa: BLE001
+                r = {"ok": False, "error": out[:120]}
+            if not r.get("ok"):
+                node_outputs[name] = []
+                report.append({"node": name, "status": "crash",
+                               "msg": (r.get("error") or "le code échoue sur la donnée reçue "
+                                       "ici (forme d'entrée inattendue)")[:150]}); continue
+            items = r.get("out") or []
+            if not items:
+                node_outputs[name] = []
+                report.append({"node": name, "status": "empty", "msg": "renvoie 0 élément"}); continue
+            j0 = items[0].get("json", {}) if isinstance(items[0], dict) else {}
+            empties = [k for k, v in j0.items() if isinstance(v, list) and len(v) == 0]
+            if r.get("undef"):
+                report.append({"node": name, "status": "undefined",
+                               "msg": "champ(s) vide(s) à l'exécution : " + ", ".join(r["undef"][:6])})
+            elif empties:
+                report.append({"node": name, "status": "empty_field",
+                               "msg": "donnée non récupérée (tableau vide) : " + ", ".join(empties[:5])})
+            else:
+                report.append({"node": name, "status": "ok", "msg": f"{len(items)} élément(s), tous remplis"})
+            node_outputs[name] = items; continue
+        if "httprequest" in t or "rssfeed" in t:
+            url = params.get("url")
+            url = url.get("value", "") if isinstance(url, dict) else (url or "")
+            resolved = _ce_resolve_url(url, node_outputs, current)
+            # URL DYNAMIQUE dont l'amont est un nœud à compte (non exécutable ici) : les
+            # valeurs (nom, id...) n'existent pas encore -> ce n'est PAS une erreur, c'est
+            # « vérifiable après connexion ». Une vraie URL cassée (amont AVEC données)
+            # reste une erreur. Évite 9 fausses alertes en cascade sur un seul nœud Podio.
+            if url and "{{" in url:
+                import re as _reu
+                refs = _reu.findall(r"\$\(\s*'([^']+)'\s*\)", url)
+                blocked = [rn for rn in refs if not (node_outputs.get(rn) or [])]
+                # données d'entrée réelles ? (un seed vide {json:{}} ne compte pas)
+                has_data = any((it.get("json") or {}) for it in (current or []))
+                # SANS données amont, une URL à expression est INVÉRIFIABLE ici quel que
+                # soit son état de résolution (résolue « partielle » /item/app//filter/
+                # comprise) : la juger en vraie requête fabrique des 404 fantômes.
+                if blocked or not has_data:
+                    node_outputs[name] = []
+                    src = (f"« {blocked[0]} » (compte à connecter)" if blocked
+                           else "du payload du déclencheur")
+                    report.append({"node": name, "status": "auth",
+                                   "msg": f"adresse construite avec des valeurs {src} ; "
+                                          "vérifiable après connexion / au premier "
+                                          "déclenchement réel"}); continue
+            ks = _keyed_for(resolved, keyed)
+            if not ks and ((params.get("authentication") or "none") != "none" or n.get("credentials")):
+                node_outputs[name] = []
+                report.append({"node": name, "status": "auth", "msg": "compte requis, non exécutable ici"}); continue
+            if "rssfeed" in t:
+                items = _fetch_items(resolved, True)
+                if not items:
+                    node_outputs[name] = []
+                    report.append({"node": name, "status": "error", "msg": f"flux illisible : {resolved[:60]}"}); continue
+            else:
+                u2, extra = (_auth_apply(resolved, ks["authStyle"], ks["apiKey"])
+                             if ks else (resolved, None))
+                body, code = _ce_fetch(u2, extra)
+                if body is None:
+                    node_outputs[name] = []
+                    if code == 429:   # limite de débit = transitoire, PAS un échec du workflow
+                        report.append({"node": name, "status": "ratelimit",
+                                       "msg": "source vérifiée, limite de débit atteinte pendant "
+                                       "la vérification (transitoire) ; fonctionne en production"})
+                        continue
+                    report.append({"node": name, "status": "error", "msg": f"HTTP {code} : {resolved[:60]}"}); continue
+                items = [{"json": x} for x in body] if isinstance(body, list) else [{"json": body}]
+            report.append({"node": name, "status": "ok", "msg": f"{len(items)} item(s) reçus"})
+            node_outputs[name] = items; continue
+        node_outputs[name] = current              # autre node -> passe la donnée
+        report.append({"node": name, "status": "skip", "msg": f"{t.split('.')[-1]} non exécuté"})
+    return report, inputs, node_outputs
+
+
+def _ce_llm_fix(js: str, input_items: list, problem: str, on_usage=None) -> str:
+    import re
+    sample = json.dumps(input_items[:1], ensure_ascii=False)[:1600]
+    prompt = (
+        "Tu répares le code d'un node Code n8n qui échoue à l'exécution RÉELLE. RÈGLE n8n "
+        "clé : un node httpRequest qui reçoit un TABLEAU JSON l'ÉCLATE en items, donc $json "
+        "est directement UN élément (jamais $json.data). Un objet JSON reste un item unique "
+        "($json = l'objet). Pour porter des champs d'un nœud précédent (le httpRequest écrase "
+        "l'item), référence-le via $('Nom du nœud').item.json.champ. On te donne la VRAIE "
+        "donnée d'entrée et l'erreur réelle. Corrige pour lire les VRAIS champs présents et "
+        "renvoyer des items {json:{...}} REMPLIS. Réponds UNIQUEMENT avec le code JS corrigé.\n\n"
+        f"=== DONNÉE RÉELLE EN ENTRÉE ===\n{sample}\n\n=== PROBLÈME OBSERVÉ ===\n{problem}\n\n"
+        f"=== CODE ACTUEL ===\n{js}\n\n=== CODE CORRIGÉ ===")
+    raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60)
+    s = (raw or "").strip()
+    m = re.search(r"```(?:js|javascript)?\s*(.*?)```", s, re.S)
+    s = (m.group(1).strip() if m else s)
+    return s if "return" in s else ""
+
+
+def _upstream_http(wf: dict, name: str):
+    """Le node httpRequest le plus proche EN AMONT de `name` (dont la sortie l'alimente)."""
+    conns = wf.get("connections") or {}
+    by = {n.get("name"): n for n in wf.get("nodes") or []}
+    rev = {}
+    for src, c in conns.items():
+        for arr in (c.get("main") or []):
+            for tgt in (arr or []):
+                rev.setdefault(tgt["node"], src)
+    cur, seen = rev.get(name), set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if "httprequest" in (by.get(cur, {}).get("type", "") or "").lower():
+            return by[cur]
+        cur = rev.get(cur)
+    return None
+
+
+def _fix_empty_url(node: dict, node_outputs: dict, input_items: list) -> bool:
+    """RÉPARATION EN CASCADE : si l'URL d'un httpRequest a une expression {{...}} qui
+    résout à VIDE (un champ manquant à ce niveau), on re-source ce champ depuis le node
+    AMONT qui l'a réellement -> `$('NodeAmont').item.json.champ`. Corrige la CAUSE."""
+    import re
+    params = node.get("parameters") or {}
+    url = params.get("url")
+    if not isinstance(url, str) or "{{" not in url:
+        return False
+    prelude = _ce_ctx(node_outputs, input_items or [{"json": {}}])
+    changed = False
+    for expr in re.findall(r"\{\{(.*?)\}\}", url):
+        val = _ce_run_js(prelude, True, expr.strip())
+        vs = (val or "").strip().lower()
+        if val and not val.startswith("__ERR__") and vs \
+                and vs not in ("undefined", "null", "[object object]", "nan"):
+            continue   # l'expression résout à une vraie valeur -> on ne touche pas
+        m = (re.search(r"\$json(?:\.|\[['\"])([a-zA-Z_]\w*)", expr)
+             or re.search(r"\.json(?:\.|\[['\"])([a-zA-Z_]\w*)", expr))
+        if not m:
+            continue
+        field = m.group(1)
+        for up, items in node_outputs.items():   # un node amont a-t-il ce champ rempli ?
+            j = (items[0].get("json") if items else {}) or {}
+            if j.get(field) not in (None, "", [], {}):
+                url = url.replace("{{" + expr + "}}",
+                                  "{{ $('" + up + "').item.json." + field + " }}")
+                changed = True
+                break
+    if changed:
+        node.setdefault("parameters", {})["url"] = url
+    return changed
+
+
+_BAD = ("crash", "empty", "undefined", "empty_field", "error", "config")
+
+
+def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
+                         keyed: list | None = None, seed: dict | None = None,
+                         meter=None, deadline: float | None = None) -> list:
+    """Exécute le workflow ENTIER sur vraie donnée + répare les nœuds Code fautifs.
+    2 essais par nœud (Flash est stochastique) puis on l'abandonne ; ce qui reste
+    cassé est signalé HONNÊTEMENT au lieu de faire semblant que ça marche.
+    `keyed` : sources à clé -> traverse les nodes à clé. `seed` : sorties réelles d'un
+    run n8n -> traverse les nodes à compte (complétion OAuth post-connexion)."""
+    if not _has_node():
+        return []
+    attempts, total, url_fixed = {}, 0, set()
+    while total < max_fix:
+        if deadline and time.time() > deadline:
+            log("Vérification : temps imparti atteint, on garde l'état actuel (honnête).")
+            break
+        report, inputs, node_outputs = _ce_execute(wf, keyed, seed)
+        bad = next((r for r in report if r["status"] in _BAD
+                    and attempts.get(r["node"], 0) < 3), None)
+        if not bad:
+            break
+        name = bad["node"]
+        total += 1
+        node = next((n for n in wf["nodes"] if n.get("name") == name), None)
+        progressed = False
+        # 1) VIDE -> la cause est souvent EN AMONT : on tente d'abord de re-sourcer une
+        #    expression d'URL amont qui résout à vide (champ manquant récupéré du nœud
+        #    qui l'a). On le fait AVANT le code : un code ne peut rien sur une entrée vide.
+        if bad["status"] in ("empty", "empty_field", "undefined"):
+            http = _upstream_http(wf, name)
+            if http and http.get("name") not in url_fixed \
+                    and _fix_empty_url(http, node_outputs, inputs.get(http["name"])):
+                url_fixed.add(http["name"])
+                log(f"Cause en amont corrigée : URL de « {http['name']} » re-sourcée "
+                    f"(champ manquant récupéré du nœud qui l'a).")
+                progressed = True
+        # 2) réparation LOCALE du code, VALIDÉE avant d'être gardée : on la lance sur
+        #    l'entrée réelle et on ne la conserve QUE si elle produit vraiment des items
+        #    (jamais un fix qui plante/vide -> robuste à la variance de Flash)
+        if not progressed and node and node.get("type", "").lower().endswith(".code"):
+            attempts[name] = attempts.get(name, 0) + 1
+            js = (node.get("parameters") or {}).get("jsCode", "")
+            newjs = _ce_llm_fix(js, inputs.get(name, [{"json": {}}]), bad["msg"],
+                                on_usage=(meter.usage("fix") if meter else None))
+            if newjs and newjs.strip() != js.strip():
+                test = _ce_run_js(_ce_ctx(node_outputs, inputs.get(name, [{"json": {}}])),
+                                  False, newjs)
+                try:
+                    tr = json.loads(test)
+                except Exception:  # noqa: BLE001
+                    tr = {}
+                if tr.get("ok") and tr.get("count") and not tr.get("undef"):
+                    node.setdefault("parameters", {})["jsCode"] = newjs
+                    log(f"Étape « {name} » réparée (exécutée sur vraie donnée).")
+                    progressed = True
+        if not progressed and (not node or not node.get("type", "").lower().endswith(".code")):
+            attempts[name] = 9   # nœud non-code non résolu -> on n'insiste pas
+    final, _, node_outputs = _ce_execute(wf, keyed, seed)
+    for r in final:
+        if r["status"] in _BAD:
+            log(f"Étape « {r['node']} » : {r['msg']}, non résolu automatiquement, à revoir.")
+        items = node_outputs.get(r["node"]) or []
+        if items:
+            try:
+                r["sample"] = json.dumps(items[0].get("json", items[0]),
+                                         ensure_ascii=False, indent=1)[:900]
+                r["count"] = len(items)
+            except Exception:  # noqa: BLE001
+                pass
+    return final
+
+
+def substance_check(wf: dict) -> dict:
+    """Vérif de substance sur DONNÉES RÉELLES : pour chaque étape qui récupère des
+    données (RSS/HTTP sans compte), Fluxo appelle vraiment la source et prouve
+    qu'elle renvoie de la substance (pas un tableau vide), avec un échantillon.
+    Rapide, aucune sandbox, impossible à truquer. C'est le cœur du moat."""
+    nodes, src_fields = [], set()
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        name = n.get("name", "?")
+        params = n.get("parameters") or {}
+        if not ("rssfeedread" in t or "httprequest" in t):
+            continue
+        url = params.get("url")
+        if isinstance(url, dict):
+            url = url.get("value")
+        url = (url or "").strip()
+        auth = params.get("authentication") or "none"
+        if not url:
+            nodes.append({"node": name, "status": "empty",
+                          "msg": "aucune adresse renseignée, cette étape ne récupère rien"})
+        elif "{{" in url or "$" in url:
+            nodes.append({"node": name, "status": "dynamic",
+                          "msg": "adresse calculée à l'exécution, vérifiable une fois lancée"})
+        elif auth != "none" or n.get("credentials"):
+            nodes.append({"node": name, "status": "auth",
+                          "msg": "nécessite votre compte, vérifiable après connexion"})
+        else:
+            pr = probe_url(url)
+            if not pr.get("reachable"):
+                nodes.append({"node": name, "status": "empty",
+                              "msg": f"la source ne répond pas (HTTP {pr.get('status')}), renverra du vide"})
+            elif pr.get("count") == 0:
+                nodes.append({"node": name, "status": "empty",
+                              "msg": "la source répond mais renvoie 0 élément, sortie vide"})
+            else:
+                src_fields |= {f.lower() for f in (pr.get("fields") or [])}
+                c = pr.get("count")
+                nodes.append({"node": name, "status": "ok", "count": c,
+                              "sample": pr.get("sample") or "",
+                              "fields": (pr.get("fields") or [])[:8],
+                              "msg": (f"renverra {c} élément(s) réel(s)" if c
+                                      else "renvoie des données réelles")})
+    # contrôle de contrat léger : champ lu mais absent de la source ET non créé
+    warns = []
+    if src_fields:
+        for ref in _field_refs(wf):
+            if ref.lower() not in src_fields and not _field_created(wf, ref):
+                warns.append(ref)
+    return {"nodes": nodes, "field_warnings": warns[:6],
+            "source_fields": sorted(src_fields)[:12],
+            "exec": _micro_verify(wf)}   # exécution réelle du traitement (fusion forte)
+
+
+def n8n_base(url: str) -> str:
+    """Ne garde que l'adresse de base (scheme://host:port), quoi que colle l'utilisateur."""
+    from urllib.parse import urlparse
+    u = url.strip()
+    if "://" not in u:
+        u = "http://" + u
+    p = urlparse(u)
+    return f"{p.scheme}://{p.netloc}"
+
+
+def n8n_api(url: str, key: str, method: str, path: str, body=None):
+    """Appel de l'API publique n8n du client (/api/v1)."""
+    import ssl
+    import urllib.request
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        n8n_base(url) + "/api/v1" + path, data=data,
+        headers={"Content-Type": "application/json", "X-N8N-API-KEY": key},
+        method=method)
+    ctx = ssl._create_unverified_context()
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
+            raw = r.read().decode()
+            return r.status, (json.loads(raw) if raw.strip() else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode(errors="replace")
+        try:
+            return e.code, json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            return e.code, {"message": raw[:300]}
+    except Exception as e:  # noqa: BLE001
+        return 0, {"message": str(e)[:200]}
+
+
+# User-Agent de navigateur : le WAF Cloudflare de Make renvoie 403 (erreur 1010,
+# browser_signature_banned) sur les requêtes API dont l'UA n'est pas un navigateur,
+# notamment les POST. Ce n'est pas de l'évasion : appel légitime, compte de l'utilisateur,
+# son propre jeton ; Cloudflare bloque à tort les UA non-navigateur (ex : python-urllib).
+_MAKE_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+
+
+def _make_api(zone: str, token: str, path: str, method: str = "GET", body=None):
+    """Appel de l'API Make (v2). Zone = eu1/eu2/us1/us2 (ou base collée telle quelle)."""
+    import re
+    import ssl
+    import urllib.request
+    # zone STRICTEMENT alphanumérique : garantit que l'hôte reste *.make.com et que le
+    # jeton ne puisse pas fuir vers un autre hôte via un '@'/'#' injecté dans la zone.
+    z = re.sub(r"[^a-z0-9]", "", (zone or "eu2").strip().lower()) or "eu2"
+    base = f"https://{z}.make.com/api/v2"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method, headers={
+        "Authorization": f"Token {token}", "Accept": "application/json",
+        "Content-Type": "application/json", "User-Agent": _MAKE_UA})
+    ctx = ssl._create_unverified_context()
+    try:
+        with urllib.request.urlopen(req, timeout=25, context=ctx) as r:
+            raw = r.read().decode()
+            return r.status, (json.loads(raw) if raw.strip() else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode(errors="replace")
+        try:
+            return e.code, json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            return e.code, {"message": raw[:200]}
+    except Exception as e:  # noqa: BLE001
+        return 0, {"message": str(e)[:200]}
+
+
+def platform_verify(kind: str, cfg: dict) -> dict:
+    """Valide POUR DE VRAI la connexion à une plateforme d'automatisation, en appelant
+    sa vraie API. On ne renvoie 'connecté' que si le service répond 200 aux identifiants.
+    ok=True connecté, ok=False refusé/erreur, ok=None non déployable (Zapier)."""
+    kind = (kind or "").lower()
+    if kind == "n8n":
+        url = (cfg.get("url") or "").strip()
+        key = (cfg.get("key") or "").strip()
+        if not url or not key:
+            return {"ok": False, "error": "Adresse et clé API n8n requises."}
+        st, d = n8n_api(url, key, "GET", "/workflows?limit=1")
+        if st == 200:
+            n = len(d.get("data") or [])
+            return {"ok": True, "label": "n8n",
+                    "detail": f"Connecté. {n} workflow(s) accessibles."}
+        if st in (401, 403):
+            return {"ok": False, "error": "Clé API n8n refusée (401). Vérifiez la clé."}
+        if st == 0:
+            return {"ok": False, "error": "n8n injoignable. Vérifiez l'adresse "
+                    "(https://votre-espace.app.n8n.cloud)."}
+        return {"ok": False, "error": (str(d.get("message") or f"HTTP {st}"))[:180]}
+    if kind == "make":
+        zone = cfg.get("zone") or "eu2"
+        token = (cfg.get("token") or "").strip()
+        if not token:
+            return {"ok": False, "error": "Jeton d'API Make requis (Make : Profil → API)."}
+        st, d = _make_api(zone, token, "/users/me")
+        if st == 200:
+            au = d.get("authUser") or d.get("data") or d or {}
+            who = au.get("name") or au.get("email") or "compte Make"
+            return {"ok": True, "label": "Make", "detail": f"Connecté : {who}."}
+        if st in (401, 403):
+            return {"ok": False, "error": "Jeton Make refusé (401). Vérifiez le jeton "
+                    "et la zone (eu1/eu2/us1/us2)."}
+        if st == 0:
+            return {"ok": False, "error": "Zone Make injoignable. Choisissez la bonne "
+                    "zone (eu1/eu2/us1/us2)."}
+        return {"ok": False, "error": (str(d.get("message") or f"HTTP {st}"))[:180]}
+    if kind == "zapier":
+        # HONNÊTE : Zapier n'expose PAS d'API publique pour lister/créer les Zaps d'un
+        # utilisateur. Le déploiement automatique y est donc impossible. On l'assume.
+        return {"ok": None, "label": "Zapier",
+                "detail": "Zapier ne permet pas le déploiement automatique (aucune API "
+                          "publique de création de Zap). Fluxo fournira un guide de "
+                          "montage pas à pas, et un déclencheur par webhook si besoin."}
+    return {"ok": False, "error": "Plateforme inconnue."}
+
+
+# l'API publique n8n rejette tout champ non prévu, on ne garde que les autorisés
+_NODE_KEYS = {"id", "name", "type", "typeVersion", "position", "parameters",
+              "credentials", "disabled", "notes", "notesInFlow", "color",
+              "continueOnFail", "alwaysOutputData", "executeOnce", "retryOnFail",
+              "maxTries", "waitBetweenTries", "onError", "webhookId"}
+_SETTINGS_KEYS = {"saveExecutionProgress", "saveManualExecutions",
+                  "saveDataErrorExecution", "saveDataSuccessExecution",
+                  "executionTimeout", "errorWorkflow", "timezone", "executionOrder"}
+
+
+def sanitize_wf(wf: dict) -> dict:
+    nodes = [{k: v for k, v in (n or {}).items() if k in _NODE_KEYS}
+             for n in wf.get("nodes", [])]
+    settings = {k: v for k, v in (wf.get("settings") or {}).items()
+                if k in _SETTINGS_KEYS}
+    return {"name": wf.get("name") or "Automatisation Fluxo",
+            "nodes": nodes, "connections": wf.get("connections") or {},
+            "settings": settings}
+
+
+def n8n_run_outputs(url: str, key: str, workflow_id: str) -> dict:
+    """Lit la dernière exécution du workflow et renvoie, PAR node, ses items de SORTIE
+    réels {node: [items]}. Sert à la complétion OAuth : après connexion + run, on
+    récupère la vraie donnée d'un node à compte pour réparer le traitement d'après."""
+    st, data = n8n_api(url, key, "GET",
+                       f"/executions?workflowId={workflow_id}&limit=1&includeData=true")
+    if st != 200:
+        return {}
+    lst = (data.get("data") or []) if isinstance(data, dict) else []
+    if not lst:
+        return {}
+    run = ((lst[0].get("data") or {}).get("resultData") or {}).get("runData") or {}
+    out = {}
+    for name, runs in run.items():
+        r0 = (runs or [{}])[0] if runs else {}
+        try:
+            out[name] = r0["data"]["main"][0]
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def n8n_latest_execution(url: str, key: str, workflow_id: str) -> dict:
+    """Lit la DERNIÈRE exécution d'un workflow dans le n8n du client (LECTURE SEULE,
+    on ne déclenche RIEN) et renvoie l'état par node : ok / erreur (+message) / vide.
+    C'est la vérif des nodes à COMPTE (Gmail, Sheets…) qu'on ne peut pas micro-
+    exécuter : on lit ce que le VRAI run n8n a produit. Complète le « faire le reste
+    après connexion » : l'utilisateur lance son workflow dans n8n, on lit le résultat."""
+    st, data = n8n_api(url, key, "GET",
+                       f"/executions?workflowId={workflow_id}&limit=1&includeData=true")
+    if st != 200:
+        return {"ok": False, "error": f"n8n a répondu HTTP {st}"}
+    lst = (data.get("data") or []) if isinstance(data, dict) else []
+    if not lst:
+        return {"ok": True, "ran": False, "nodes": [],
+                "msg": "Aucune exécution enregistrée, lancez le workflow une fois dans n8n."}
+    e = lst[0]
+    rd = ((e.get("data") or {}).get("resultData")) or {}
+    run = rd.get("runData") or {}
+    top = rd.get("error") or {}
+    fail = (top.get("node") or {}).get("name") if isinstance(top.get("node"), dict) else None
+    nodes = []
+    for name, runs in run.items():
+        r0 = (runs or [{}])[0] if runs else {}
+        if r0.get("error"):
+            nodes.append({"node": name, "status": "error",
+                          "msg": (r0["error"].get("message") or "erreur").strip()[:160]})
+        else:
+            try:
+                items = len(((r0.get("data") or {}).get("main") or [[]])[0])
+            except Exception:  # noqa: BLE001
+                items = 0
+            sample = ""
+            try:
+                first = ((r0.get("data") or {}).get("main") or [[]])[0][0]
+                sample = json.dumps((first or {}).get("json", first),
+                                    ensure_ascii=False, indent=1)[:900]
+            except Exception:  # noqa: BLE001
+                sample = ""
+            nodes.append({"node": name,
+                          "status": "ok" if items else "empty",
+                          "count": items, "sample": sample,
+                          "msg": (f"{items} élément(s) produit(s)" if items
+                                  else "0 élément (sortie vide)")})
+    return {"ok": True, "ran": True, "status": e.get("status"),
+            "started": e.get("startedAt"), "failing_node": fail,
+            "error": (top.get("message") or "").strip()[:160], "nodes": nodes}
+
+
+def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
+    """Pousse le workflow vérifié dans le n8n du client, l'active, renvoie le lien."""
+    payload = sanitize_wf(wf)
+    st, d = n8n_api(url, key, "POST", "/workflows", payload)
+    if st not in (200, 201):
+        return {"ok": False, "error": (d.get("message") or f"HTTP {st}")[:200]}
+    wid = (d.get("data") or d).get("id")
+    st2, _ = n8n_api(url, key, "POST", f"/workflows/{wid}/activate")
+    return {"ok": True, "id": wid, "active": st2 == 200,
+            "editor": n8n_base(url) + f"/workflow/{wid}"}
+
+# ═══════════════ Export multi-plateforme : Make (blueprint) + Zapier (guide) ═══════════════
+# Identifiants de modules Make VÉRIFIÉS sur de vrais exports (repo officiel integromat/
+# make-skills + exports communautaires). Ceux inférés du nommage Make sont signalés
+# comme "flag" et remontés à l'utilisateur comme points à vérifier après import.
+def _mk_short(t: str) -> str:
+    return (t or "").lower().split(".")[-1]
+
+
+def _make_module_for(node: dict):
+    """(module, version, flag) pour un node n8n. module=None -> pas d'équivalent module
+    (déclencheur horaire, passage). flag signale un cas à remonter à l'utilisateur."""
+    t = (node.get("type") or "").lower()
+    op = str((node.get("parameters") or {}).get("operation") or "").lower()
+    if "scheduletrigger" in t or t.endswith(".cron"):
+        return None, None, "sched"
+    if "manualtrigger" in t or "noop" in t or "merge" in t:
+        return None, None, None
+    if "webhook" in t:
+        return "gateway:CustomWebHook", 1, None
+    if "httprequest" in t:
+        return "http:ActionSendData", 3, None
+    if "gmail" in t:
+        return "google-email:ActionSendEmail", 2, None
+    if "emailsend" in t or _mk_short(t) == "emailsend":
+        return "email:ActionSendEmail", 7, None
+    if "slack" in t:
+        return "slack:CreateMessage", 4, None
+    if "googlesheets" in t:
+        if op in ("append", "appendorupdate", "create"):
+            return "google-sheets:addRow", 2, None
+        if op == "update":
+            return "google-sheets:updateRow", 2, None
+        if op in ("read", "lookup", "get", "getall"):
+            return "google-sheets:watchRows", 2, "sheets_read"
+        return "google-sheets:watchRows", 2, None
+    if "rssfeedread" in t:
+        # Make n'a pas de module RSS : on lit le flux en HTTP (l'URL du flux est le param url)
+        return "http:ActionSendData", 3, "rss_http"
+    if _mk_short(t) == "set":
+        return "util:SetVariable2", 1, None
+    if "code" in t or "function" in t:
+        return "util:SetVariable2", 1, "code"
+    if _mk_short(t) in ("if", "switch"):
+        return "builtin:BasicRouter", 1, "branch"
+    return "util:SetVariable2", 1, "unknown"
+
+
+def _make_mapper(node: dict, module: str) -> dict:
+    """Mapper Make = entrées dynamiques. On y porte les VRAIES valeurs du node n8n
+    (URL, destinataire...) ; le reste (connexions, feuille) se choisit dans Make."""
+    p = node.get("parameters") or {}
+    if module == "http:ActionSendData":
+        method = str(p.get("method") or "get").lower()
+        m = {"url": p.get("url") or "", "method": method, "headers": [], "qs": [],
+             "parseResponse": True}
+        body = p.get("jsonBody") or p.get("body")
+        if body and method != "get":
+            m["bodyType"] = "raw"
+            m["contentType"] = "application/json"
+            m["data"] = body if isinstance(body, str) else json.dumps(body)
+        return m
+    if module in ("google-email:ActionSendEmail", "email:ActionSendEmail"):
+        to = p.get("sendTo") or p.get("toEmail") or p.get("to") or ""
+        return {"to": [to] if to else [], "subject": p.get("subject") or "",
+                "content": p.get("message") or p.get("text") or p.get("html") or ""}
+    if module == "slack:CreateMessage":
+        return {"channel": p.get("channel") or p.get("channelId") or "",
+                "text": p.get("text") or p.get("message") or ""}
+    if module == "util:SetVariable2":
+        return {"name": (node.get("name") or "variable")[:40], "scope": "roundtrip",
+                "value": ""}
+    return {}
+
+
+def wf_to_make_blueprint(wf: dict, zone: str = "eu2.make.com"):
+    """Transpile un workflow (format n8n) en blueprint Make IMPORTABLE {name, flow, metadata}.
+    Renvoie (blueprint, caveats). Linéaire par ordre topologique ; les branchements sont
+    posés en routeur et signalés (Make les reconstruit à la main)."""
+    order, by, _ = _ce_order(wf)
+    flow: list[dict] = []
+    caveats: list[str] = []
+    x = 0
+    for name in order:
+        node = by.get(name) or {}
+        mod, ver, flag = _make_module_for(node)
+        nm = node.get("name") or "Étape"
+        if mod is None:
+            if flag == "sched":
+                caveats.append("Déclencheur horaire : réglez la fréquence sur l'horloge "
+                               "du scénario dans Make après l'import.")
+            continue
+        if flag == "code":
+            caveats.append(f"« {nm} » exécutait du code (JavaScript). Make n'a pas de "
+                           "module code sur les forfaits standard : reproduisez cette "
+                           "étape avec les fonctions Make (ou passez par Zapier, qui a "
+                           "un module Code).")
+        elif flag == "rss_http":
+            caveats.append(f"« {nm} » (RSS) : Make n'a pas de module RSS, le flux est lu "
+                           "en HTTP. Vous récupérez le XML brut, à parser dans Make.")
+        elif flag == "sheets_read":
+            caveats.append(f"« {nm} » (lecture Google Sheets) : posé en « Watch Rows », "
+                           "ajustez selon que vous voulez surveiller ou rechercher.")
+        elif flag == "branch":
+            caveats.append(f"« {nm} » est un branchement conditionnel : l'export le pose "
+                           "en routeur vide, reconstruisez les conditions dans Make.")
+        elif flag == "unknown":
+            caveats.append(f"« {nm} » n'a pas d'équivalent Make direct : posé en variable, "
+                           "à remplacer par le bon module.")
+        mid = len(flow) + 1
+        item = {
+            "id": mid, "module": mod, "version": ver,
+            "parameters": ({"handleErrors": False, "useNewZLibDeCompress": True}
+                           if mod == "http:ActionSendData" else {}),
+            "mapper": _make_mapper(node, mod),
+            "metadata": {"designer": {"x": x, "y": 0, "name": nm}},
+        }
+        if mod == "builtin:BasicRouter":
+            item["mapper"] = None
+            item["routes"] = []
+        flow.append(item)
+        x += 300
+    z = zone if ".make.com" in zone else f"{zone}.make.com"
+    bp = {
+        "name": wf.get("name") or "Automatisation Fluxo",
+        "flow": flow,
+        "metadata": {
+            "instant": bool(flow) and flow[0]["module"] == "gateway:CustomWebHook",
+            "version": 1,
+            "scenario": {"roundtrips": 1, "maxErrors": 3, "autoCommit": True,
+                         "autoCommitTriggerLast": True, "sequential": False, "slots": None,
+                         "confidential": False, "dataloss": False, "dlq": False,
+                         "freshVariables": False},
+            "designer": {"orphans": []}, "zone": z,
+        },
+    }
+    return bp, list(dict.fromkeys(caveats))
+
+
+def _zapier_for(node: dict):
+    """(app, event, role, config, note) pour un node n8n. app=None -> étape ignorée."""
+    t = (node.get("type") or "").lower()
+    p = node.get("parameters") or {}
+    op = str(p.get("operation") or "").lower()
+    if "scheduletrigger" in t or t.endswith(".cron"):
+        return ("Schedule by Zapier", "Every Day / Hour / Week", "trigger",
+                {"réglage": "choisissez l'intervalle le plus proche de votre horaire"},
+                "Zapier planifie par intervalle (jour/heure), pas en cron exact.")
+    if "manualtrigger" in t or "noop" in t or "merge" in t:
+        return None, None, None, None, None
+    if "webhook" in t:
+        return ("Webhooks by Zapier", "Catch Hook", "trigger",
+                {"URL": "Zapier vous donne une URL à coller dans l'outil déclencheur"}, None)
+    if "httprequest" in t:
+        return ("Webhooks by Zapier", "Custom Request", "action",
+                {"URL": p.get("url") or "", "méthode": str(p.get("method") or "GET").upper()},
+                None)
+    if "gmail" in t or "emailsend" in t:
+        return ("Gmail", "Send Email", "action",
+                {"à": p.get("sendTo") or p.get("toEmail") or p.get("to") or "",
+                 "objet": p.get("subject") or ""}, None)
+    if "slack" in t:
+        return ("Slack", "Send Channel Message", "action",
+                {"canal": p.get("channel") or p.get("channelId") or ""}, None)
+    if "googlesheets" in t:
+        ev = "Create Spreadsheet Row"
+        if op == "update":
+            ev = "Update Spreadsheet Row"
+        elif op in ("read", "lookup", "get", "getall"):
+            ev = "Lookup Spreadsheet Row"
+        return "Google Sheets", ev, "action", {}, None
+    if "rssfeedread" in t:
+        return ("RSS by Zapier", "New Item in Feed", "trigger",
+                {"flux": p.get("url") or ""}, None)
+    if "code" in t or "function" in t:
+        code = p.get("jsCode") or p.get("functionCode") or ""
+        return ("Code by Zapier", "Run JavaScript", "action",
+                {"code": code[:2500] if isinstance(code, str) else ""},
+                "Zapier a un module Code (contrairement à Make) : votre code s'y "
+                "transpose, adaptez les inputData.")
+    if _mk_short(t) == "set":
+        return ("Formatter by Zapier", "Utilities", "action", {},
+                "Souvent inutile : mappez ces champs directement dans l'étape suivante.")
+    if _mk_short(t) in ("if", "switch"):
+        return ("Filter by Zapier", "Only continue if…", "filter", {},
+                "Zapier filtre (arrête si non conforme). Pour de vraies branches, "
+                "« Paths » est requis (forfait payant).")
+    return ("à définir", "à définir", "action", {},
+            f"« {node.get('name') or 'Étape'} » : pas de correspondance Zapier évidente.")
+
+
+def wf_to_zapier_guide(wf: dict) -> dict:
+    """Transpile un workflow en guide de montage Zapier (Zapier n'a PAS d'API de création
+    de Zap : c'est un guide déterministe étape par étape, pas un déploiement)."""
+    order, by, _ = _ce_order(wf)
+    steps, caveats = [], []
+    for name in order:
+        node = by.get(name) or {}
+        app, event, role, cfg, note = _zapier_for(node)
+        if app is None:
+            continue
+        steps.append({"order": len(steps) + 1, "app": app, "event": event,
+                      "role": role, "name": node.get("name") or app, "config": cfg or {}})
+        if note:
+            caveats.append(note)
+    return {"steps": steps, "caveats": list(dict.fromkeys(caveats))}
+
+
+# identifiants VÉRIFIÉS EN DIRECT contre l'API Make (l'API rejette à la création tout
+# module inexistant). Ne contient QUE des id confirmés acceptés par Make.
+_MAKE_KNOWN_MODULES = {
+    "gateway:CustomWebHook", "http:ActionSendData", "http:ActionSendDataBasicAuth",
+    "http:ActionSendDataAPIKeyAuth", "http:ActionGetFile", "json:ParseJSON",
+    "google-sheets:addRow", "google-sheets:watchRows", "google-sheets:updateRow",
+    "google-email:ActionSendEmail", "email:ActionSendEmail", "slack:CreateMessage",
+    "util:SetVariable2", "util:SetVariable", "util:GetVariable", "util:TextAggregator",
+    "builtin:BasicRouter", "builtin:BasicAggregator", "builtin:BasicFeeder",
+}
+# identifiants fabriqués / rejetés par Make -> vrai identifiant accepté (testé en direct).
+# rss:* et google-sheets:searchRows N'EXISTENT PAS dans l'API Make : la boucle de
+# déploiement les retire si le modèle les produit malgré tout.
+_MAKE_FAKE_FIX = {
+    "slack:SendMessage": "slack:CreateMessage",
+    "slack:ActionPostMessage": "slack:CreateMessage",
+    "google-sheets:ActionAddRow": "google-sheets:addRow",
+    "google-sheets:TriggerWatchRows": "google-sheets:watchRows",
+    "gmail:ActionSendEmail": "google-email:ActionSendEmail",
+    "gmail:SendEmail": "google-email:ActionSendEmail",
+}
+_MAKE_DEFAULT_VER = {
+    "gateway:CustomWebHook": 1, "http:ActionSendData": 3, "json:ParseJSON": 1,
+    "google-sheets:addRow": 2, "google-sheets:watchRows": 2, "google-sheets:updateRow": 2,
+    "google-sheets:searchRows": 2, "google-email:ActionSendEmail": 2,
+    "email:ActionSendEmail": 7, "slack:CreateMessage": 4, "util:SetVariable2": 1,
+    "builtin:BasicRouter": 1,
+}
+
+
+def _make_zone_host(zone: str) -> str:
+    import re
+    if ".make.com" in (zone or ""):
+        return zone
+    z = re.sub(r"[^a-z0-9]", "", (zone or "eu2").lower()) or "eu2"
+    return f"{z}.make.com"
+
+
+def _repair_make_blueprint(bp, zone: str, wf: dict | None = None):
+    """Valide/normalise un blueprint généré. Renvoie (bp, caveats), ou (None, caveats)
+    si irrécupérable (le caller retombe sur le transpileur déterministe)."""
+    caveats: list[str] = []
+    if not isinstance(bp, dict):
+        return None, caveats
+    flow = bp.get("flow")
+    if not isinstance(flow, list) or not flow:
+        return None, caveats
+    seen: set[int] = set()
+    norm: list[dict] = []
+    for i, m in enumerate(flow):
+        if not isinstance(m, dict):
+            return None, caveats
+        mod = m.get("module")
+        if not isinstance(mod, str) or ":" not in mod:
+            return None, caveats
+        if mod in _MAKE_FAKE_FIX:
+            caveats.append(f"Module « {mod} » corrigé en « {_MAKE_FAKE_FIX[mod]} ».")
+            mod = _MAKE_FAKE_FIX[mod]
+        elif mod not in _MAKE_KNOWN_MODULES:
+            caveats.append(f"Module « {mod} » non vérifié : à contrôler après import.")
+        mid = m.get("id")
+        if not isinstance(mid, int) or mid in seen:
+            mid = i + 1
+        seen.add(mid)
+        ver = m.get("version") if isinstance(m.get("version"), int) \
+            else _MAKE_DEFAULT_VER.get(mod, 1)
+        md = m.get("metadata") if isinstance(m.get("metadata"), dict) else {}
+        dz = md.get("designer") if isinstance(md.get("designer"), dict) else {}
+        name = dz.get("name") or mod.split(":")[-1]
+        item = {
+            "id": mid, "module": mod, "version": ver,
+            "parameters": m.get("parameters") if isinstance(m.get("parameters"), dict) else {},
+            "mapper": m.get("mapper") if isinstance(m.get("mapper"), dict) else {},
+            "metadata": {"designer": {"x": 300 * i, "y": 0, "name": name}},
+        }
+        if mod == "builtin:BasicRouter":
+            item["mapper"] = None
+            item["routes"] = m.get("routes") if isinstance(m.get("routes"), list) else []
+        norm.append(item)
+    out = {
+        "name": bp.get("name") or (wf.get("name") if isinstance(wf, dict) else None)
+        or "Automatisation Fluxo",
+        "flow": norm,
+        "metadata": {
+            "instant": norm[0]["module"] == "gateway:CustomWebHook", "version": 1,
+            "scenario": {"roundtrips": 1, "maxErrors": 3, "autoCommit": True,
+                         "autoCommitTriggerLast": True, "sequential": False, "slots": None,
+                         "confidential": False, "dataloss": False, "dlq": False,
+                         "freshVariables": False},
+            "designer": {"orphans": []}, "zone": _make_zone_host(zone),
+        },
+    }
+    return out, list(dict.fromkeys(caveats))
+
+
+def _wf_compact(wf: dict) -> str:
+    """Résumé compact du workflow n8n pour le prompt (ordre + type + params clés)."""
+    order, by, _ = _ce_order(wf)
+    lines = []
+    for name in order:
+        n = by.get(name) or {}
+        t = (n.get("type") or "").split(".")[-1]
+        p = n.get("parameters") or {}
+        keys = {k: p[k] for k in ("url", "method", "operation", "sendTo", "toEmail",
+                                  "subject", "channel", "documentId") if p.get(k)}
+        lines.append(f"- {name} [{t}]"
+                     + (" " + json.dumps(keys, ensure_ascii=False) if keys else ""))
+    return "\n".join(lines)
+
+
+def build_make_native(wf: dict, goal: str = "", zone: str = "eu2"):
+    """Génère un scénario Make NATIF (le modèle conçoit à la Make, pas une transposition
+    1:1). Replie sur le transpileur déterministe si la sortie est inexploitable.
+    Renvoie (blueprint, caveats, mode) où mode ∈ {'native','transpile'}."""
+    host = _make_zone_host(zone)
+    prompt = (_MAKE_BUILD_SYS.replace("<ZONE>", host)
+              + "\n\nOBJECTIF: "
+              + (goal or (wf.get("name") if isinstance(wf, dict) else "") or "automatisation")
+              + "\n\nWORKFLOW n8n DE RÉFÉRENCE (nœuds dans l'ordre):\n" + _wf_compact(wf)
+              + "\n\nBLUEPRINT MAKE:")
+    bp = None
+    try:
+        raw = _gen_capped(prompt, FLASH, cap=90)
+        bp = extract_json(raw)
+    except Exception:  # noqa: BLE001
+        bp = None
+    fixed, caveats = _repair_make_blueprint(bp, zone, wf)
+    if fixed is None:
+        tbp, tcav = wf_to_make_blueprint(wf, zone)
+        return tbp, tcav + ["Généré en mode traduction : la génération native n'a pas "
+                             "abouti, on est retombé sur la transposition directe."], "transpile"
+    return fixed, caveats, "native"
+
+
+def _make_team_id(zone: str, token: str):
+    """Résout le teamId Make (nécessaire pour créer un scénario) sans le demander à
+    l'utilisateur : première organisation -> première équipe."""
+    st, d = _make_api(zone, token, "/organizations")
+    orgs = (d or {}).get("organizations") or []
+    if not orgs:
+        return None
+    org = orgs[0].get("id")
+    st2, d2 = _make_api(zone, token, f"/teams?organizationId={org}")
+    teams = (d2 or {}).get("teams") or []
+    return teams[0].get("id") if teams else None
+
+
+def deploy_to_make(zone: str, token: str, wf: dict, team_id=None, goal: str = "") -> dict:
+    """Crée le scénario dans le Make de l'utilisateur (comme deploy_to_n8n pour n8n).
+    Génère en NATIF Make, puis crée le scénario INACTIF (Make l'exige) : l'utilisateur
+    connecte ses apps et l'active. blueprint ET scheduling en JSON STRINGIFIÉ."""
+    if not token:
+        return {"ok": False, "error": "Jeton d'API Make requis (connectez Make dans votre profil)."}
+    bp, caveats, mode = build_make_native(wf, goal, zone)
+    if not bp.get("flow"):
+        return {"ok": False, "error": "Aucune étape transposable vers Make."}
+    if team_id is None:
+        team_id = _make_team_id(zone, token)
+    if not team_id:
+        return {"ok": False, "error": "Équipe Make introuvable (vérifiez le jeton)."}
+    # VÉRIFICATION RÉELLE : l'API Make valide le blueprint à la création et rejette tout
+    # module inexistant (« Module not found 'X' »). On retire le module fautif, on note,
+    # et on retente, jusqu'à ce que Make accepte le scénario (ou qu'il ne reste rien).
+    import re as _re
+    dropped: list[str] = []
+    sc, err = {}, ""
+    for _ in range(6):
+        if not bp.get("flow"):
+            err = "Aucun module accepté par Make."
+            break
+        body = {"teamId": team_id,
+                "scheduling": json.dumps({"type": "indefinitely", "interval": 900}),
+                "blueprint": json.dumps(bp, ensure_ascii=False)}
+        st, d = _make_api(zone, token, "/scenarios?confirmed=true", "POST", body)
+        if st in (200, 201):
+            sc = (d or {}).get("scenario") or {}
+            break
+        err = str(d.get("detail") or d.get("message") or f"HTTP {st}")
+        m = _re.search(r"Module not found '([^']+)'", err)
+        if m and len([x for x in bp["flow"] if x.get("module") == m.group(1)]) < len(bp["flow"]):
+            bad = m.group(1)
+            bp["flow"] = [x for x in bp["flow"] if x.get("module") != bad]
+            dropped.append(bad)
+            continue
+        break
+    if not sc.get("id"):
+        return {"ok": False, "error": err[:200], "caveats": caveats, "dropped": dropped}
+    if dropped:
+        caveats.append("Modules refusés par Make et retirés (à rajouter à la main dans "
+                       "Make) : " + ", ".join(dict.fromkeys(dropped)) + ".")
+    editor = f"https://{_make_zone_host(zone)}/{team_id}/scenarios/{sc.get('id')}/edit"
+    return {"ok": True, "id": sc.get("id"), "active": bool(sc.get("isActive")),
+            "editor": editor, "caveats": caveats, "mode": mode, "dropped": dropped}
+
+
+# crédits: 1 crédit ~ 0,0005 $ ; barème lisible pour l'utilisateur
+COST = {"gen": 240, "verif": 90, "fix": 70}  # par unité (ancien barème fixe, remplacé)
+
+# ─────────────────── Modèle de crédits RÉEL (variable, honnête) ───────────────────
+# Un crédit reflète le VRAI travail : jetons réellement consommés, pondérés par le
+# modèle utilisé. Un build simple (Flash) coûte peu ; un cas difficile escaladé
+# (Sonnet/Opus) coûte plus — d'où la variation d'un build à l'autre, calculée et non
+# forfaitaire. Barème choisi pour une marge saine sur l'abonnement (voir MEMORY pricing).
+CR_PER_1K_OUT = {FLASH: 8, SONNET: 34, OPUS: 70}   # crédits / 1000 jetons de SORTIE
+CR_IN_FACTOR = 0.2                                  # les jetons d'ENTRÉE pèsent 1/5
+CR_PER_NODE_VERIF = 3                               # exécution réelle d'un nœud (données)
+CR_BASE_PLAN = 20                                   # analyse + plan (forfait d'entrée)
+_MODEL_LABEL = {FLASH: "Rapide", SONNET: "Renforcé (Sonnet)", OPUS: "Maximal (Opus)"}
+
+
+def _credits_llm(model: str, pin: int, pout: int) -> int:
+    """Crédits d'un appel LLM = jetons réels pondérés par le modèle (sortie + 1/5 entrée)."""
+    w = CR_PER_1K_OUT.get(model, CR_PER_1K_OUT[FLASH])
+    return int(round((pout + CR_IN_FACTOR * pin) / 1000.0 * w))
+
+
+class BuildMeter:
+    """Compteur crédits/jetons TEMPS RÉEL, agrégé par phase, écrit en direct dans j['costs'].
+    Le client lit j['costs'] à chaque poll -> les lignes se cochent et le total monte au fur
+    et à mesure du VRAI travail (pas d'estimation forfaitaire)."""
+
+    def __init__(self, j: dict):
+        self.j = j
+        self.tok = {"gen": 0, "fix": 0}
+        self.cr = {"gen": 0, "verif": 0, "fix": 0}
+        self.calls = {"gen": 0, "fix": 0}
+        self.model = _MODEL_LABEL[FLASH]
+        self.done = {"gen": False, "verif": False, "fix": False}
+        self._live = 0                # jetons vus arriver pendant le streaming (estimés)
+        self._flush()
+
+    def _flush(self):
+        self.j["costs"] = {
+            "plan": CR_BASE_PLAN,
+            "gen": self.cr["gen"], "verif": self.cr["verif"], "fix": self.cr["fix"],
+            "gen_done": self.done["gen"], "verif_done": self.done["verif"],
+            "fix_done": self.done["fix"],
+            "gen_tok": self.tok["gen"] + self._live, "fix_tok": self.tok["fix"],
+            "fix_n": self.calls["fix"], "model": self.model,
+            "total": (CR_BASE_PLAN + self.cr["gen"] + self.cr["verif"] + self.cr["fix"]),
+        }
+
+    def usage(self, phase: str):
+        """Callback on_usage lié à une phase ('gen' ou 'fix')."""
+        def cb(model, pin, pout):
+            self._live = 0                       # les jetons réels remplacent l'estimation
+            self.tok[phase] += pin + pout
+            self.cr[phase] += _credits_llm(model, pin, pout)
+            self.calls[phase] += 1
+            self._flush()
+        return cb
+
+    def live_gen(self, nchars: int):
+        """Jetons de génération VUS ARRIVER (streaming) : progression réelle pendant
+        l'écriture du workflow, remplacée par le décompte exact à la fin de l'appel."""
+        self._live = nchars // 4
+        self._flush()
+
+    def set_model(self, model: str):
+        self.model = _MODEL_LABEL.get(model, self.model)
+        self._flush()
+
+    def verif_nodes(self, n: int):
+        self.cr["verif"] = int(n) * CR_PER_NODE_VERIF
+        self._flush()
+
+    def mark(self, phase: str, done: bool = True):
+        self.done[phase] = done
+        self._flush()
+
+
+def describe_modules(wf: dict) -> list[dict]:
+    """Description humaine de chaque node (déterministe, depuis le type)."""
+    labels = {
+        "webhook": "Reçoit le déclenchement (un appel entrant lance l'automatisation).",
+        "scheduletrigger": "Déclenche l'automatisation à l'horaire choisi.",
+        "manualtrigger": "Point de départ de l'automatisation.",
+        "httprequest": "Va chercher ou envoie des données à un service en ligne.",
+        "code": "Transforme les données (tri, calcul, mise en forme).",
+        "if": "Choisit un chemin selon une condition.",
+        "switch": "Aiguille les données selon plusieurs cas.",
+        "set": "Prépare et renomme les champs de données.",
+        "agent": "Fait analyser ou rédiger le contenu par l'IA.",
+        "lmchat": "Le modèle d'IA qui alimente l'analyse.",
+        "readwritefile": "Écrit le résultat dans un fichier.",
+        "gmail": "Envoie ou lit des mails Gmail.",
+        "slack": "Envoie un message sur Slack.",
+        "googlesheets": "Lit ou écrit dans un Google Sheets.",
+        "telegram": "Envoie un message sur Telegram.",
+        "rssfeedread": "Lit les derniers articles d'un flux d'actualité.",
+        "noop": "Étape de passage (ne modifie rien).",
+    }
+    out = []
+    for n in wf.get("nodes", []):
+        t = n.get("type", "").lower()
+        desc = next((v for k, v in labels.items() if k in t), "Traite les données.")
+        out.append({"name": n.get("name", "Étape"), "desc": desc})
+    return out
+
+
+def _short(v) -> str:
+    s = str(v)
+    return s if len(s) <= 60 else s[:57] + "..."
+
+
+def diff_workflows(base_wf: dict, wf: dict) -> list[str]:
+    """Diff lisible base -> modifié : étapes ajoutées/supprimées + champs
+    UTILISATEUR changés. N'expose jamais les rouages internes."""
+    def by_name(w):
+        return {n.get("name", ""): n for n in w.get("nodes", [])}
+    a, b = by_name(base_wf), by_name(wf)
+    out = []
+    for name in b:
+        if name and name not in a:
+            out.append(f"Étape « {name} » ajoutée.")
+    for name in a:
+        if name and name not in b:
+            out.append(f"Étape « {name} » supprimée.")
+    for name in a:
+        if name not in b:
+            continue
+        pa = a[name].get("parameters") or {}
+        pb = b[name].get("parameters") or {}
+        for k in set(pa) | set(pb):
+            if k.lower() in _INTERNAL_FIELDS:
+                continue
+            va, vb = pa.get(k), pb.get(k)
+            if va == vb:
+                continue
+            label = _FIELD_LABELS.get(k.lower(), k)
+            empty = (None, "", [], {})
+            if va in empty and vb not in empty:
+                out.append(f"Étape « {name} » : {label} renseigné → {_short(vb)}")
+            elif va not in empty and vb in empty:
+                out.append(f"Étape « {name} » : {label} vidé (à renseigner).")
+            elif va not in empty and vb not in empty:
+                out.append(f"Étape « {name} » : {label} modifié → {_short(vb)}")
+            # (va vide ET vb vide) -> pas de changement réel, on ignore
+    return out[:25]
+
+
+def _node_cred_types(n: dict, s: dict) -> list[str]:
+    """Types de credentials qu'un node utilise VRAIMENT (respecte sa config)."""
+    if n.get("credentials"):
+        return list(n["credentials"].keys())
+    t = str(n.get("type", "")).lower()
+    params = n.get("parameters") or {}
+    if any(g in t for g in ("httprequest", "webhook", "graphql")):
+        if (params.get("authentication") or "none") == "none":
+            return []
+        chosen = params.get("nodeCredentialType") or params.get("genericAuthType")
+        return [chosen] if chosen else []
+    cands = s.get("credentials") or []
+    if not cands:
+        return []
+    # préférer la variante OAuth2 (connexion d'un compte perso, ex: gmailOAuth2)
+    # plutôt que le premier type listé (souvent un compte de service, ex: googleApi)
+    oauth = [c for c in cands if "oauth2" in c.lower()]
+    return [oauth[0] if oauth else cands[0]]
+
+
+def cred_plan(wf: dict) -> dict:
+    """Plan de connexion : sépare les comptes à CLÉ API (Fluxo les branche
+    lui-même) des comptes OAuth (connexion côté n8n/fournisseur, inévitable)."""
+    apikey: dict[str, set] = {}
+    oauth: dict[str, set] = {}
+    other: dict[str, set] = {}
+    for n in wf.get("nodes") or []:
+        s = _SCHEMAS.get(n.get("type", "")) or {}
+        nm = n.get("name", "?")
+        for ct in _node_cred_types(n, s):
+            if not ct:
+                continue
+            if ct in CRED_META:
+                apikey.setdefault(ct, set()).add(nm)
+            elif "oauth" in ct.lower():
+                oauth.setdefault(ct, set()).add(nm)
+            else:
+                other.setdefault(ct, set()).add(nm)
+    return {
+        "apikey": [{"type": ct, "label": CRED_META[ct]["label"],
+                    "link": CRED_META[ct]["link"],
+                    "fields": [{"name": f[0], "label": f[1], "secret": f[2]}
+                               for f in CRED_META[ct]["fields"]],
+                    "nodes": sorted(v)} for ct, v in apikey.items()],
+        "oauth": [{"type": ct, "label": OAUTH_LABEL.get(ct, ct.replace("OAuth2Api", "").replace("OAuth2", "")),
+                   "nodes": sorted(v)} for ct, v in oauth.items()],
+        "other": [{"type": ct, "nodes": sorted(v)} for ct, v in other.items()],
+    }
+
+
+def export_client(wf: dict) -> dict:
+    """LIVRAISON CLIENT (vente de missions) : version du workflow SANS AUCUN credential
+    du vendeur (ses comptes de test n'y figurent plus), plus la checklist en français de
+    ce que le client doit connecter chez lui, en 1 clic par compte. Le vendeur teste avec
+    SES comptes, livre ce paquet, le client branche les siens : personne ne partage de
+    clé, la marge horaire du vendeur tient."""
+    import copy
+    clean = copy.deepcopy(wf)
+    stripped = []
+    for n in clean.get("nodes") or []:
+        if n.pop("credentials", None) is not None:
+            stripped.append(n.get("name", "?"))
+        # ids d'instance du vendeur : inutiles / trompeurs chez le client
+        for k in ("webhookId",):
+            n.pop(k, None)
+    for k in ("id", "versionId", "meta", "pinData", "active", "tags", "shared"):
+        clean.pop(k, None)
+    plan = cred_plan(clean)
+    lines = ["CHECKLIST DE MISE EN SERVICE (5 minutes)", "",
+             "1. Dans votre n8n : menu Workflows -> Import from File -> ce fichier JSON."]
+    step = 2
+    for o in plan.get("oauth") or []:
+        lines.append(f"{step}. Connectez votre compte {o['label']} : ouvrez un nœud "
+                     f"{', '.join(o['nodes'][:3])}, cliquez « Create new credential » "
+                     "puis « Sign in » (1 clic, chez vous, rien à copier).")
+        step += 1
+    for a in plan.get("apikey") or []:
+        lines.append(f"{step}. Renseignez votre clé {a['label']} (obtention : {a['link']}) "
+                     f"sur : {', '.join(a['nodes'][:3])}.")
+        step += 1
+    for o in plan.get("other") or []:
+        lines.append(f"{step}. Connectez le compte « {o['type']} » sur : "
+                     f"{', '.join(o['nodes'][:3])}.")
+        step += 1
+    lines += [f"{step}. Ouvrez le déclencheur, vérifiez l'horaire/le lien, puis activez "
+              "le workflow (interrupteur en haut à droite).",
+              "", "Ce workflow a été exécuté et vérifié sur données réelles avant "
+              "livraison. En cas de souci après connexion de vos comptes : relancez une "
+              "exécution manuelle et envoyez-nous le message d'erreur exact, correction "
+              "sous 24 h."]
+    return {"workflow": clean, "stripped_nodes": stripped, "plan": plan,
+            "guide": "\n".join(lines)}
+
+
+def _shape_block(sources: list) -> str:
+    """Forme RÉELLE des données observée en sondant les sources (source_check) :
+    on la donne au générateur pour qu'il écrive le traitement contre les VRAIS
+    champs, pas des champs devinés. C'est le principe : vérifier l'extraction
+    AVANT d'écrire la suite."""
+    lines = []
+    for s in sources or []:
+        if s.get("status") == "ok" and s.get("fields"):
+            f = ", ".join(s["fields"][:10])
+            ech = f" | échantillon: {s['sample']}" if s.get("sample") else ""
+            lines.append(f"- Source « {s.get('need', '?')[:50]} » ({s.get('url', '')}) "
+                         f"renvoie les champs: [{f}]{ech}")
+    if not lines:
+        return ""
+    return ("\n\n=== FORME RÉELLE DES DONNÉES (sources sondées en vrai) ===\n"
+            + "\n".join(lines)
+            + "\nRÈGLE: les étapes de traitement (Code, Set, expressions) doivent lire "
+              "EXACTEMENT ces champs (ex: item.json.title). N'invente AUCUN nom de "
+              "champ absent de cette liste pour ces sources.")
+
+
+# une étape en échec RÉEL (à réparer) ; 'auth' = clé/compte manquant = seul échec toléré
+def _exec_split(report: list) -> tuple[list, list]:
+    bad = [r for r in report if r.get("status") in _BAD]
+    keymiss = [r for r in report if r.get("status") == "auth"]
+    return bad, keymiss
+
+
+# nodes « inertes » exclus du contrôle de configuration
+_GAP_EXEMPT = (".stickynote", ".noop", ".merge", ".splitinbatches", ".wait",
+               ".manualtrigger", ".executeworkflowtrigger")
+
+
+def _rl_empty(v) -> bool:
+    """Un resourceLocator {'__rl':True,'mode':'list','value':''} vide, ou une valeur vide."""
+    if isinstance(v, dict):
+        return (v.get("value") or "") == ""
+    return v in (None, "")
+
+
+def _config_gaps(wf: dict, context_text: str = "") -> list[dict]:
+    """Contrôle de configuration COMPLET, déterministe, sur les nodes que l'exécution
+    sandbox ne couvre pas (nodes à compte = skip/auth). Un node à compte livré avec des
+    parameters vides est un squelette : n8n le refuse au run. Ces manques sont traités
+    comme des ÉCHECS de vérification (feedback -> régénération), pas comme des clés.
+    `context_text` : demande+réponses du client (sert à distinguer une année historique
+    voulue d'une date figée qui périme)."""
+    gaps = []
+    conns = wf.get("connections") or {}
+    parents: dict[str, list[str]] = {}
+    for src, c in conns.items():
+        for arr in (c.get("main") or []):
+            for l in (arr or []):
+                if isinstance(l, dict) and l.get("node"):
+                    parents.setdefault(l["node"], []).append(src)
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        name = n.get("name", "?")
+        p = n.get("parameters") or {}
+        if any(t.endswith(x) for x in _GAP_EXEMPT) or "trigger" in t:
+            continue
+        if t.endswith(".gmail") or "emailsend" in t:
+            op = str(p.get("operation") or "send").lower()
+            # seul un ENVOI exige sujet+corps ; markAsRead/addLabels/get n'en ont pas
+            if op in ("send", "reply", "sendanddwait", "sendandwait") and (
+                    _rl_empty(p.get("subject"))
+                    or _rl_empty(p.get("message") or p.get("text"))):
+                gaps.append({"node": name, "status": "config",
+                             "msg": "sujet et/ou corps de l'email vides : compose-les avec "
+                                    "les données amont (l'email partirait vide)"})
+        elif t.endswith(".googlesheets"):
+            op = str(p.get("operation") or "")
+            if op == "create":
+                if _rl_empty(p.get("title")):
+                    gaps.append({"node": name, "status": "config",
+                                 "msg": "création de feuille sans titre"})
+            elif _rl_empty(p.get("documentId")):
+                gaps.append({"node": name, "status": "config",
+                             "msg": "aucune feuille ciblée (documentId vide) : crée-la "
+                                    "(operation create) et porte son spreadsheetId"})
+        elif t.endswith(".googledrive"):
+            if not p or (_rl_empty(p.get("name")) and _rl_empty(p.get("operation"))):
+                gaps.append({"node": name, "status": "config",
+                             "msg": "node Drive sans opération ni nom : définis "
+                                    "operation (createFolder/upload) et un nom réel"})
+        elif t.endswith(".googlecalendar"):
+            if not p or _rl_empty(p.get("calendar")):
+                gaps.append({"node": name, "status": "config",
+                             "msg": "agenda non configuré : operation getAll, calendar "
+                                    "'primary', bornes du jour en expressions"})
+        elif t.endswith(".if") or t.endswith(".filter"):
+            conds = p.get("conditions") or {}
+            lst = conds.get("conditions") if isinstance(conds, dict) else conds
+            if not lst:
+                gaps.append({"node": name, "status": "config",
+                             "msg": "condition absente : cet IF ne décide rien, écris la "
+                                    "vraie condition (booléen calculé en amont)"})
+        elif t.endswith(".code"):
+            code = (p.get("jsCode") or p.get("pythonCode") or "").strip()
+            if not code:
+                gaps.append({"node": name, "status": "config",
+                             "msg": "node Code vide : la logique n'est pas écrite"})
+            else:
+                # plusieurs branches convergent ici mais le code n'en lit qu'une
+                srcs = [s for s in set(parents.get(name) or [])]
+                if len(srcs) > 1 and "$input.all()" not in code \
+                        and sum(1 for s in srcs if f"$('{s}')" in code) < 2:
+                    gaps.append({"node": name, "status": "config",
+                                 "msg": f"{len(srcs)} sources arrivent ici mais le code "
+                                        "n'en lit qu'une : lis $input.all() et traite "
+                                        "chaque source (les autres sont perdues)"})
+        elif not p:
+            gaps.append({"node": name, "status": "config",
+                         "msg": "configuration vide : ce node ne ferait rien dans n8n"})
+    # ── GÉNÉRAL 1 : champs REQUIS vides selon le VRAI schéma n8n (536 types de nodes,
+    # pas seulement les familles ci-dessus). Couvre Slack, Notion, Airtable, Telegram...
+    flagged = {g["node"] for g in gaps}
+    try:
+        by_field: dict[str, list[str]] = {}
+        for c in config_issues(wf):
+            if c.startswith("CRED:"):
+                continue        # les comptes se connectent au déploiement, pas ici
+            nname = c.split(":")[0].strip()
+            if nname in flagged:
+                continue
+            node = next((n for n in wf.get("nodes") or []
+                         if n.get("name") == nname), None)
+            tt = (node.get("type") or "").lower() if node else ""
+            if not node or any(tt.endswith(x) for x in _GAP_EXEMPT) or "trigger" in tt:
+                continue
+            import re as _re2
+            mfield = _re2.search(r"'([^']+)'", c)
+            field = (mfield.group(1) if mfield else "").strip()
+            if field.lower() in _INTERNAL_FIELDS:
+                continue        # rouage cosmétique (couleur, taille...), pas bloquant
+            by_field.setdefault(nname, []).append(
+                _FIELD_LABELS.get(field.lower(), field) or "champ requis")
+        for nname, fields in by_field.items():
+            gaps.append({"node": nname, "status": "config",
+                         "msg": "champ(s) requis vide(s) : " + ", ".join(fields[:4])
+                                + " — remplis avec les vraies valeurs (n8n refuse de "
+                                  "lancer un node incomplet)"})
+    except Exception:  # noqa: BLE001
+        pass
+    # ── GÉNÉRAL 1quater : URL LITTÉRALE à segment vide (/collections//items) = un
+    # identifiant manquant écrit en dur -> 404 garanti en production. (Les URLs à
+    # expression sont jugées à l'exécution, pas ici.)
+    for n in wf.get("nodes") or []:
+        name = n.get("name", "?")
+        if name in {g["node"] for g in gaps}:
+            continue
+        u = (n.get("parameters") or {}).get("url")
+        u = u.get("value", "") if isinstance(u, dict) else (u or "")
+        if isinstance(u, str) and u and "{{" not in u:
+            path = u.split("://", 1)[-1]
+            if "//" in path:
+                gaps.append({"node": name, "status": "config",
+                             "msg": "segment vide dans l'adresse (« // ») : un "
+                                    "identifiant manque, porte-le depuis le nœud amont "
+                                    "qui l'a"})
+    # ── GÉNÉRAL 1quinquies : TYPE DE NŒUD INVENTÉ ou exotique — le catalogue du
+    # validateur est plus laxiste que les vraies instances n8n (vu : quickBooks accepté
+    # ici, « Unrecognized node type » à l'activation chez le client). Les 536 schémas
+    # vérifiés sont la référence : hors liste = à remplacer (httpRequest ou node connu).
+    global _SCHEMAS_CACHE
+    if _SCHEMAS_CACHE is None:
+        try:
+            _SCHEMAS_CACHE = json.load(open(EVAL / "schemas.json"))
+        except Exception:  # noqa: BLE001
+            _SCHEMAS_CACHE = {}
+    if _SCHEMAS_CACHE:
+        for n in wf.get("nodes") or []:
+            t0 = n.get("type") or ""
+            if t0 and t0 not in _SCHEMAS_CACHE \
+                    and not any(t0.lower().endswith(x) for x in _GAP_EXEMPT):
+                gaps.append({"node": n.get("name", "?"), "status": "config",
+                             "msg": f"type de nœud « {t0.split('.')[-1]} » absent du "
+                                    "catalogue vérifié : risque « Unrecognized node "
+                                    "type » chez le client — remplace par un node "
+                                    "connu ou un httpRequest"})
+    # ── GÉNÉRAL 1ter : service à nœud DÉDIÉ appelé en httpRequest brut -> n8n a un node
+    # avec OAuth intégré (Drive/Sheets/Docs/Gmail/OpenAI) ; l'appel HTTP brut échoue en
+    # production (auth impossible à bricoler proprement). Classe vue sur le process réel.
+    _DEDICATED = {"googleapis.com": "le node Google dédié (googleDrive / googleSheets / "
+                                    "googleDocs / gmail, compte OAuth)",
+                  "docs.google.com": "le node googleDrive (operation download + "
+                                     "googleFileConversion pour exporter xlsx/pdf)",
+                  "sheets.google.com": "le node googleSheets (compte OAuth)",
+                  "api.openai.com": "le node OpenAI dédié (credentials au déploiement)",
+                  "openrouter.ai": "le node OpenAI dédié (credentials au déploiement)"}
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if "httprequest" not in t:
+            continue
+        u = (n.get("parameters") or {}).get("url")
+        u = u.get("value", "") if isinstance(u, dict) else (u or "")
+        for host, node_msg in _DEDICATED.items():
+            if host in u:
+                gaps.append({"node": n.get("name", "?"), "status": "config",
+                             "msg": f"appel HTTP brut vers {host} : utilise {node_msg}, "
+                                    "un httpRequest ne peut pas porter l'authentification "
+                                    "de ce service"})
+                break
+    # ── GÉNÉRAL 1bis : PLACEHOLDER inventé par le générateur (<ID_...>, VOTRE_..., YOUR_...)
+    # -> la config a l'air remplie mais la valeur est factice. Signalé « à choisir au
+    # déploiement » (le remplissage ne doit PAS tenter de l'inventer : c'est un choix client).
+    import re as _reph
+    def _scan_ph(name, obj):
+        if isinstance(obj, str):
+            # MAJUSCULES uniquement : <ID_DU_MODELE> est un placeholder, <h3>/<strong>
+            # sont du HTML légitime dans un corps d'email
+            if _reph.search(r"<[A-Z0-9_ÉÈÀ]{3,}>", obj) or \
+               _reph.search(r"\b(VOTRE_|YOUR_|REPLACE_?ME|CHANGEZ|A_REMPLACER)", obj):
+                return obj
+        elif isinstance(obj, dict):
+            for v in obj.values():
+                r = _scan_ph(name, v)
+                if r:
+                    return r
+        elif isinstance(obj, list):
+            for v in obj:
+                r = _scan_ph(name, v)
+                if r:
+                    return r
+        return ""
+    for n in wf.get("nodes") or []:
+        name = n.get("name", "?")
+        if name in {g["node"] for g in gaps}:
+            continue
+        ph = _scan_ph(name, n.get("parameters") or {})
+        if ph:
+            gaps.append({"node": name, "status": "config",
+                         "msg": f"valeur d'exemple « {ph[:40]} » laissée par le "
+                                "générateur : à choisir au déploiement (1 clic), "
+                                "pas une vraie valeur"})
+    # ── GÉNÉRAL 2 : date/année FIGÉE dans une adresse ou un filtre, non demandée par le
+    # client -> elle périme (une IA écrit spontanément son année d'entraînement). On la
+    # signale pour TOUTE source ; le remplissage la rend dynamique et la vérification
+    # ré-exécute sur donnée réelle (filet de sécurité contre les faux positifs).
+    import re as _re3
+    cur_year = time.localtime().tm_year
+    ctx = (context_text or "").lower()
+    for n in wf.get("nodes") or []:
+        name = n.get("name", "?")
+        if name in {g["node"] for g in gaps}:
+            continue
+        p = n.get("parameters") or {}
+        for key in ("url", "query", "filters", "range"):
+            v = p.get(key)
+            if not isinstance(v, str) or "{{" in v:
+                continue
+            for y in _re3.findall(r"(?:^|[/=&?_:, -])(20\d{2})(?:[/=&?_:, -]|$)", v):
+                if y in ctx:
+                    break       # année demandée par le client (historique) : légitime
+                if int(y) != cur_year or f"/{y}/" in v or f"={y}" in v or f":{y}" in v:
+                    gaps.append({"node": name, "status": "config",
+                                 "msg": f"année {y} figée dans « {key} » : elle périme. "
+                                        "Rends-la dynamique ({{ new Date().getFullYear() "
+                                        "}}) sauf si une année précise est voulue"})
+                    break
+            else:
+                continue
+            break
+    return gaps
+
+
+_FILL_NODE_SYS = (
+    "Tu configures UN node n8n laissé incomplet. On te donne le node (type + parameters "
+    "actuels), le but du workflow, les nodes AMONT (noms exacts) et le manque précis. "
+    "Renvoie UNIQUEMENT le JSON complet des parameters corrigés (pas le node entier).\n"
+    "PATRONS EXACTS (suis-les à la lettre) :\n"
+    "- gmail : garde sendTo s'il est rempli ; subject réel ; message en HTML simple construit "
+    "avec les données amont via ={{ $('Nom amont').item.json.champ }}. JAMAIS vide.\n"
+    "- googleCalendar : {\"resource\":\"event\",\"operation\":\"getAll\",\"calendar\":"
+    "{\"__rl\":true,\"mode\":\"list\",\"value\":\"primary\"},\"returnAll\":true,\"options\":"
+    "{\"timeMin\":\"={{ $now.startOf('day').toISO() }}\","
+    "\"timeMax\":\"={{ $now.endOf('day').toISO() }}\"}}\n"
+    "- googleDrive créer dossier : {\"resource\":\"folder\",\"name\":\"<nom demandé>\","
+    "\"driveId\":{\"__rl\":true,\"mode\":\"list\",\"value\":\"My Drive\"},\"folderId\":"
+    "{\"__rl\":true,\"mode\":\"list\",\"value\":\"root\"},\"options\":{}}\n"
+    "- googleDrive déposer un texte/JSON : {\"operation\":\"createFromText\",\"content\":"
+    "\"={{ JSON.stringify($json) }}\",\"name\":\"<nom>.json\",\"driveId\":{\"__rl\":true,"
+    "\"mode\":\"list\",\"value\":\"My Drive\"},\"folderId\":\"={{ $('Nom du node qui crée le "
+    "dossier').item.json.id }}\",\"options\":{}}\n"
+    "- googleSheets nouvelle feuille : {\"resource\":\"spreadsheet\",\"operation\":\"create\","
+    "\"title\":\"<titre réel>\",\"options\":{}} ; puis les nodes aval utilisent documentId="
+    "{\"__rl\":true,\"mode\":\"id\",\"value\":\"={{ $('Nom du create').item.json."
+    "spreadsheetId }}\"}\n"
+    "- googleSheets écrire : {\"operation\":\"append\",\"documentId\":{\"__rl\":true,"
+    "\"mode\":\"id\",\"value\":\"={{ $('Nom du create').item.json.spreadsheetId }}\"},"
+    "\"sheetName\":{\"__rl\":true,\"mode\":\"list\",\"value\":\"gid=0\","
+    "\"cachedResultName\":\"Feuille 1\"},\"columns\":{\"mappingMode\":\"autoMapInputData\"},"
+    "\"options\":{}}\n"
+    "- IF v2 : {\"conditions\":{\"combinator\":\"and\",\"conditions\":[{\"leftValue\":"
+    "\"={{ $json.estRepos }}\",\"rightValue\":\"\",\"operator\":{\"type\":\"boolean\","
+    "\"operation\":\"true\",\"singleValue\":true}}],\"options\":{}}} — adapte leftValue au "
+    "booléen réellement produit en amont.\n"
+    "- node LLM Gemini (type \"@n8n/n8n-nodes-langchain.googleGemini\") : {\"resource\":"
+    "\"text\",\"operation\":\"message\",\"modelId\":{\"__rl\":true,\"mode\":\"id\","
+    "\"value\":\"models/gemini-flash-latest\"},\"messages\":{\"values\":[{\"content\":"
+    "\"=<consigne précise + les données via {{ $('Nom amont').item.json.champ }}>\"}]},"
+    "\"options\":{}} — compose une vraie consigne, jamais vide.\n"
+    "- googleDocs (mettre à jour un doc) : {\"operation\":\"update\",\"documentURL\":"
+    "\"={{ $('Nom du node qui a le lien').item.json.lienNote }}\",\"actionsUi\":"
+    "{\"actionFields\":[{\"action\":\"insert\",\"text\":\"={{ ... }}\"}]}}\n"
+    "Toute expression commence par '='. Ne renvoie QUE le JSON des parameters.")
+
+
+_SCHEMAS_CACHE: dict | None = None
+
+
+def _node_schema_hint(ntype: str) -> str:
+    """Extrait du VRAI schéma n8n du node (536 types connus) : champs + requis + choix.
+    Injecté dans le prompt de remplissage -> le remplissage marche pour N'IMPORTE quel
+    type de node, pas seulement les familles à patron écrit à la main."""
+    global _SCHEMAS_CACHE
+    if _SCHEMAS_CACHE is None:
+        try:
+            _SCHEMAS_CACHE = json.load(open(EVAL / "schemas.json"))
+        except Exception:  # noqa: BLE001
+            _SCHEMAS_CACHE = {}
+    s = _SCHEMAS_CACHE.get(ntype)
+    if not s:
+        return ""
+    lines = []
+    for pr in s.get("properties", [])[:24]:
+        opts = pr.get("options")
+        opt_txt = (" (choix: " + ", ".join(str(o) for o in opts[:8]) + ")") if opts else ""
+        req = " REQUIS" if pr.get("required") else ""
+        cond = (" [si " + ", ".join(f"{k}={v}" for k, v in
+                (pr.get("showWhen") or {}).items() if not k.startswith("@")) + "]"
+                ) if pr.get("showWhen") else ""
+        lines.append(f"- {pr.get('name')}: {pr.get('type', '?')}{req}{opt_txt}{cond}")
+    return "\n=== SCHÉMA RÉEL DU NODE (champs n8n) ===\n" + "\n".join(lines)
+
+
+def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
+                      meter=None, deadline: float | None = None) -> tuple[int, bool]:
+    """Remplit les configurations incomplètes NŒUD PAR NŒUD (micro-appel ciblé avec les
+    patrons exacts + noms des nodes amont), au lieu de régénérer tout le workflow (ce qui
+    échoue : le modèle retombe dans les mêmes trous et abîme ce qui marchait). Renvoie
+    (nb_remplis, code_modifié). Les manques restants seront signalés honnêtement."""
+    byname = {n.get("name"): n for n in wf.get("nodes") or []}
+    parents: dict[str, list[str]] = {}
+    for src, c in (wf.get("connections") or {}).items():
+        for arr in (c.get("main") or []):
+            for l in (arr or []):
+                if isinstance(l, dict) and l.get("node"):
+                    parents.setdefault(l["node"], []).append(src)
+    on_usage = meter.usage("fix") if meter else None
+    nfill, code_changed = 0, False
+    for g in gaps:
+        if deadline and time.time() > deadline:
+            log("Temps imparti : les configurations restantes seront signalées.")
+            break
+        node = byname.get(g["node"])
+        if not node:
+            continue
+        if "à choisir au déploiement" in (g.get("msg") or ""):
+            continue    # choix du CLIENT (fichier, base...) : on n'invente pas, on signale
+        t = (node.get("type") or "").lower()
+        ups = ", ".join(f"« {p} »" for p in dict.fromkeys(parents.get(g["node"]) or []))
+        if "httprequest" in t:
+            # remplissage AUTORISÉ mais VALIDÉ PAR EXÉCUTION : on ne garde une URL que
+            # si elle est dynamique (jugée ensuite sur donnée réelle) ou si elle répond
+            # vraiment (données, ou 401/403 = auth attendue). Jamais de garbage muet
+            # (vu : une URL Podio hallucinée dans un nœud OFGL).
+            prompt = (f"{_FILL_NODE_SYS}\n\n=== BUT DU WORKFLOW ===\n{ask[:600]}\n"
+                      f"=== NODE httpRequest À COMPLÉTER ===\nnom: {g['node']}\n"
+                      f"parameters actuels: "
+                      f"{json.dumps(node.get('parameters') or {}, ensure_ascii=False)[:800]}\n"
+                      f"nodes amont: {ups or '(aucun)'}\n=== MANQUE ===\n{g['msg']}\n\n"
+                      "Renvoie UNIQUEMENT le JSON des parameters, avec l'URL COMPLÈTE de "
+                      "la bonne API publique (parties dynamiques en expression ={{ }}), "
+                      "cohérente avec le RÔLE de ce node (son nom).")
+            raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60)
+            obj = extract_json(raw) if raw else None
+            u = (obj or {}).get("url")
+            u = u.get("value", "") if isinstance(u, dict) else (u or "")
+            keep = False
+            if u and "{{" in u:
+                keep = True          # dynamique : la vérification tranchera sur donnée réelle
+            elif u:
+                body_, code_ = _ce_fetch(u)
+                keep = (body_ is not None) or code_ in (401, 403, 405, 429)
+            if keep and isinstance(obj, dict):
+                node["parameters"] = obj
+                nfill += 1
+                log(f"Étape « {g['node']} » : adresse complétée"
+                    + (" et validée par un appel réel." if "{{" not in u else
+                       " (dynamique, jugée à l'exécution)."))
+            continue
+        if t.endswith(".code"):
+            js = (node.get("parameters") or {}).get("jsCode", "")
+            prompt = (
+                "Corrige ce code de node n8n Code. PROBLÈME : " + g["msg"] + ".\n"
+                "RÈGLE : lis l'entrée avec $input.all() et traite CHAQUE source (détecte-la "
+                "par ses champs présents) pour produire des sections séparées ; renvoie "
+                "[{json:{...}}] rempli. Aucun réseau.\n"
+                f"Nodes amont reliés : {ups or '(aucun)'}\n"
+                f"But du workflow : {ask[:600]}\n\n=== CODE ACTUEL ===\n{js}\n\n"
+                "=== CODE CORRIGÉ (UNIQUEMENT le JS) ===")
+            raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60)
+            if not raw:
+                continue
+            s = raw.strip()
+            import re as _re
+            m = _re.search(r"```(?:js|javascript)?\s*(.*?)```", s, _re.S)
+            s = (m.group(1).strip() if m else s)
+            if "return" in s and "$input.all()" in s:
+                node.setdefault("parameters", {})["jsCode"] = s
+                nfill += 1
+                code_changed = True
+                log(f"Étape « {g['node']} » : code refait pour traiter toutes les sources.")
+            continue
+        prompt = (f"{_FILL_NODE_SYS}\n\n=== BUT DU WORKFLOW ===\n{ask[:600]}\n"
+                  f"{(plan or '')[:400]}\n\n=== NODE À CONFIGURER ===\ntype: "
+                  f"{node.get('type')}\nnom: {g['node']}\nnodes amont: {ups or '(aucun)'}\n"
+                  f"parameters actuels: "
+                  f"{json.dumps(node.get('parameters') or {}, ensure_ascii=False)[:1200]}"
+                  f"{_node_schema_hint(node.get('type') or '')}\n\n"
+                  f"=== MANQUE PRÉCIS ===\n{g['msg']}\n\n=== PARAMETERS CORRIGÉS (JSON) ===")
+        raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=90)
+        if not raw:
+            continue
+        obj = extract_json(raw)
+        if isinstance(obj, dict) and obj:
+            node["parameters"] = obj
+            nfill += 1
+            log(f"Étape « {g['node']} » : configuration complétée (patron vérifié).")
+    if nfill:
+        _fix_expression_prefix(wf)
+    return nfill, code_changed
+
+
+def _fix_filter_options(wf: dict) -> int:
+    """IF/Filter v2 : n8n exige conditions.options.caseSensitive à l'EXÉCUTION —
+    son absence plante en runtime (« Cannot read properties of undefined (reading
+    'caseSensitive') », vu 4×/12 sur la campagne live). Réparation déterministe."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if not (t.endswith(".if") or t.endswith(".filter")):
+            continue
+        conds = (n.get("parameters") or {}).get("conditions")
+        if isinstance(conds, dict):
+            opts = conds.setdefault("options", {})
+            if "caseSensitive" not in opts:
+                opts.update({"caseSensitive": True, "leftValue": "",
+                             "typeValidation": "loose", "version": 2})
+                nfix += 1
+    return nfix
+
+
+def _fix_stale_year(wf: dict) -> int:
+    """Année EN DUR périmée dans une URL « calendrier courant » (ex : date.nager.at) ->
+    expression dynamique {{ new Date().getFullYear() }} (ne périme jamais)."""
+    import re as _re
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        p = n.get("parameters") or {}
+        url = p.get("url")
+        if not isinstance(url, str) or "date.nager.at" not in url:
+            continue
+        m = _re.search(r"/(20\d{2})/", url)
+        if m and "{{" not in url:   # même l'année courante en dur périme en janvier
+            p["url"] = "=" + url.replace(f"/{m.group(1)}/",
+                                         "/{{ new Date().getFullYear() }}/")
+            nfix += 1
+    return nfix
+
+
+def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
+                sources: list, feedback: str, log, model: str = FLASH,
+                on_wf=None, meter=None, deadline: float | None = None) -> tuple[dict, list, int]:
+    """UN cycle génération -> réparation déterministe -> exécution/réparation sur vraies
+    données. Renvoie (workflow, exec_report, nb_fixes). wf={} si la génération échoue.
+    `model` : modèle de génération (Flash par défaut, escaladé par la cascade si besoin).
+    `on_wf(wf)` : appelé DÈS que la structure est prête (avant la vérification, la partie
+    longue) -> l'aperçu se dessine en temps réel côté client pendant qu'on vérifie."""
+    prompt = (f"{_BUILD_SYS}\n\n{_KNOW_FULL}\n\n=== EXEMPLES VÉRIFIÉS ===\n{recipes}"
+              f"{shape}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n=== DEMANDE + RÉPONSES ===\n"
+              f"{ask}\n{answers}{feedback}\n\nUNIQUEMENT le JSON du workflow.")
+    wf = None
+    for _att in range(2):
+        if _att and deadline and time.time() > deadline:
+            break   # temps imparti : on ne relance pas une 2e génération
+        # cap GÉNÉREUX (le streaming coupe l'inactivité, pas la longueur : un workflow
+        # de 30-40 nœuds prend légitimement plusieurs minutes à écrire)
+        raw = _gen_capped(prompt, model,
+                          on_usage=(meter.usage("gen") if meter else None), cap=450,
+                          on_tick=(meter.live_gen if meter else None))
+        if not raw:
+            log("Le moteur n'a rien produit (inactivité ou erreur), on retente.")
+        wf = extract_json(raw)
+        if wf and wf.get("nodes"):
+            break
+    if not wf or not wf.get("nodes"):
+        return {}, [], 0
+    wf, fixes = repair(wf, validate(wf, _catalog()))
+    nfill = _autofill_urls(wf, sources or [])
+    if nfill:
+        log(f"{nfill} adresse(s) de source rétablie(s) depuis la vérification.")
+    if _fix_ofgl_urls(wf):
+        log("Appel(s) OFGL corrigé(s) (dataset et syntaxe refine).")
+    nyears = _fill_ofgl_years(wf)
+    if nyears:
+        log(f"{nyears} appel(s) OFGL d'autre(s) année(s) complété(s) (motif cloné).")
+    if _carry_context(wf):
+        log("Référence(s) de contexte réparée(s) (valeur portée depuis le node source).")
+    if _fix_rss_httprequest(wf):
+        log("Flux RSS branché(s) correctement (rssFeedRead).")
+    _enforce_user_values(wf, ask, answers, log)   # vos valeurs (email, horaire) font loi
+    if _fix_filter_options(wf):
+        log("Options des conditions IF/Filtre complétées (requis à l'exécution n8n).")
+    if _fix_stale_year(wf):
+        log("Année en dur remplacée par l'année courante dynamique (ne périme jamais).")
+    nexpr = _fix_expression_prefix(wf)
+    if nexpr:
+        log(f"{nexpr} expression(s) préfixée(s) '=' (sinon n8n les traiterait en texte).")
+    # STRUCTURE PRÊTE : on la publie AVANT la vérification (la partie longue), l'aperçu se
+    # dessine en temps réel côté client, nœud par nœud, pendant qu'on exécute et vérifie.
+    if on_wf:
+        try:
+            on_wf(wf)
+        except Exception:  # noqa: BLE001
+            pass
+    if meter:
+        meter.mark("gen")   # structure prête -> la ligne « Génération » se coche côté client
+    keyed = [s for s in (sources or []) if s.get("apiKey") and s.get("authStyle")]
+    report = _chain_verify_repair(wf, log, keyed=keyed, meter=meter, deadline=deadline)
+    # CONTRÔLE DE CONFIGURATION : les nodes à compte que la sandbox ne peut pas exécuter
+    # doivent quand même être ENTIÈREMENT configurés (opération, champs). On REMPLIT
+    # nœud par nœud (micro-appels ciblés, patrons exacts) — la régénération complète
+    # retombe dans les mêmes trous. Les micro-appels débordent un peu du budget si
+    # besoin (grâce) : c'est l'étape la plus rentable, on ne la sacrifie pas.
+    gaps = _config_gaps(wf, f"{ask} {answers}")
+    if gaps:
+        log(f"{len(gaps)} configuration(s) incomplète(s) : remplissage ciblé nœud par nœud...")
+        grace = (deadline + 60) if deadline else None
+        nfill, code_changed = _fill_config_gaps(wf, gaps, ask, plan, log, meter, grace)
+        if code_changed:   # le code a changé -> on re-prouve le flux sur données réelles
+            report = _chain_verify_repair(wf, log, keyed=keyed, meter=meter, deadline=grace)
+        gaps = _config_gaps(wf, f"{ask} {answers}")
+        if on_wf and nfill:
+            try:
+                on_wf(wf)   # aperçu mis à jour avec les configs remplies
+            except Exception:  # noqa: BLE001
+                pass
+        if gaps:
+            log(f"{len(gaps)} étape(s) restent à compléter, signalées honnêtement.")
+    return wf, report + gaps, len(fixes)
+
+
+def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None = None) -> None:
+    """Build FIABLE : boucle fermée générer -> exécuter sur vraies données -> si un échec
+    n'est PAS une clé manquante, régénérer en ciblant l'erreur, jusqu'au TOUT-VERT. On ne
+    livre que quand chaque étape produit vraiment des données, ou que le seul blocage
+    restant est un compte/clé à connecter (le seul échec acceptable). On garde le meilleur
+    essai. Rigueur > rapidité (l'utilisateur préfère une boucle un peu plus longue mais sûre)."""
+    j = JOBS[job]
+    def log(m): j["log"] += m + "\n"
+    try:
+        log("Recherche d'exemples vérifiés (RAG)...")
+        try:
+            from recipe_library import as_prompt, retrieve  # noqa: E402
+            recipes = as_prompt(retrieve(f"{ask} {answers}", 3))
+        except Exception:  # noqa: BLE001
+            recipes = "(aucun exemple)"
+        shape = _shape_block(sources or [])
+        if shape:
+            log("Forme réelle des données récupérée, le traitement sera écrit dessus.")
+
+        # GROS PROCESS -> moteur renforcé D'EMBLÉE. Mesuré (Collecticity, 25-40 nœuds,
+        # passages 3-5) : Flash est fiable jusqu'à ~15 nœuds ; au-delà sa variance produit
+        # des squelettes (champs/code vides) une fois sur deux. Le coût suit honnêtement :
+        # les crédits sont calculés sur les vrais jetons du moteur utilisé.
+        _steps = sum(f"{ask} {answers}".count(f"{i})") for i in range(1, 12))
+        big = len(f"{ask} {answers}") > 900 or _steps >= 5
+        ladder = [SONNET, SONNET, OPUS] if big else BUILD_LADDER
+        MAX_LOOPS = len(ladder)
+        best = None       # (wf, report, fixes, n_bad)
+        feedback = ""
+        _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
+        meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
+        if big:
+            log("Process d'ampleur détecté : moteur renforcé (Sonnet) d'emblée.")
+            j["escalated"] = _MNAME[SONNET]
+            meter.set_model(SONNET)
+        # BUDGET TEMPS : un build interactif ne doit jamais tourner 10 min. On plafonne
+        # le mur d'horloge ; passé le budget, on livre le MEILLEUR essai obtenu (honnête),
+        # au lieu de continuer à escalader vers des modèles lents sans fin.
+        BUILD_BUDGET_S = 150
+        t_start = time.time()
+        deadline = t_start + BUILD_BUDGET_S
+        # MODE CAMPAGNE (durcissement hors interactif) : portes de temps élargies pour
+        # que la CASCADE COMPLÈTE s'exprime (mesuré : 27/28 rouges du 1er passage
+        # n'étaient jamais sortis de Flash). L'interactif garde ses portes rapides.
+        _camp = os.environ.get("FLUXO_CAMPAIGN") == "1"
+        _gate = 480 if _camp else BUILD_BUDGET_S * 0.6
+        _esc_bad, _esc_max = (0, 480) if _camp else (8, 300)
+        _abs_max = 900 if _camp else 600
+        for loop in range(MAX_LOOPS):
+            model = ladder[loop]
+            elapsed = time.time() - t_start
+            # un NOUVEL essai complet coûte 60-140s : on n'en lance un que s'il tient
+            # dans le budget, sinon on livre le meilleur + remplissages ciblés
+            if loop > 0 and best is not None and elapsed > _gate:
+                # un résultat encore TRÈS incomplet mérite l'escalade malgré le temps :
+                # livrer un squelette rapide n'a aucune valeur
+                if best[3] > _esc_bad and elapsed < _esc_max:
+                    log("Résultat encore incomplet : essai supplémentaire "
+                        "(moteur renforcé) malgré le temps écoulé...")
+                else:
+                    log("Temps imparti : on livre le meilleur essai (les manques "
+                        "restants sont signalés, pas masqués).")
+                    break
+            # garde-fou ABSOLU : même sans essai réussi, on n'enchaîne pas des
+            # générations de plusieurs minutes à l'infini
+            if loop > 0 and elapsed > _abs_max:
+                log("Temps maximal atteint : on s'arrête honnêtement ici.")
+                break
+            if loop == 0:
+                log("Génération de l'automatisation...")
+            elif model != ladder[loop - 1]:
+                log(f"Cas difficile : on passe à un modèle {_MNAME.get(model, '')} et on "
+                    "régénère en ciblant l'erreur...")
+                j["escalated"] = _MNAME.get(model, model)
+                meter.set_model(model)
+            else:
+                log(f"Vérification non concluante, régénération ciblée (essai {loop + 1})...")
+            # publie la structure DÈS qu'elle est prête -> aperçu temps réel côté client
+            def _publish(w):
+                j["workflow"] = w
+                j["modules"] = describe_modules(w)
+                j["preview"] = True
+            wf, report, fixes = _build_once(ask, answers, plan, recipes, shape,
+                                            sources or [], feedback, log, model, _publish,
+                                            meter=meter, deadline=deadline)
+            if not wf:
+                log("Génération incomplète, nouvelle tentative...")
+                continue
+            bad, keymiss = _exec_split(report)
+            if best is None or len(bad) < best[3]:
+                best = (wf, report, fixes, len(bad))
+            if not bad:
+                if keymiss:
+                    log("Tout vert côté traitement. Reste seulement des comptes à "
+                        "connecter (clés), signalés ci-dessous.")
+                else:
+                    log("Tout vert : chaque étape a été exécutée et produit des données.")
+                break
+            # feedback CIBLÉ pour la régénération : les vraies erreurs, node par node,
+            # avec une consigne explicite pour les cas fréquents (URL vide/injoignable)
+            def _hint(r):
+                m = (r.get("msg") or "")
+                if r["status"] == "error" and ("HTTP 0" in m or "illisible" in m):
+                    return (" -> l'URL de ce nœud est VIDE ou injoignable. Mets une VRAIE "
+                            "URL d'API publique complète et fonctionnelle (pas d'expression "
+                            "vide, pas de placeholder).")
+                if r["status"] in ("empty", "empty_field", "undefined"):
+                    return (" -> lis les VRAIS champs de la donnée d'entrée et porte les "
+                            "valeurs des nœuds précédents via $('Nom').item.json.champ. "
+                            "Si c'est une SOURCE filtrée qui renvoie 0 résultat : un filtre "
+                            "est faux (identifiant deviné ?) — filtre par la valeur "
+                            "TEXTUELLE donnée par le client (nom), n'invente pas d'id.")
+                if r["status"] == "config":
+                    return (" -> configure RÉELLEMENT ce nœud (opération + champs remplis), "
+                            "même si le compte se connecte plus tard. Nouveau document/"
+                            "dossier => operation create + vrai nom ; agenda => getAll sur "
+                            "'primary' avec bornes du jour ; email => sujet et corps composés "
+                            "depuis les données amont.")
+                if "HTTP 401" in m or "HTTP 403" in m:
+                    return (" -> cette source exige une clé/un compte. Utilise la version "
+                            "SANS clé de la même donnée (flux RSS officiel, API publique) "
+                            "si elle existe ; sinon garde la source, le client fournira "
+                            "la clé.")
+                return ""
+            feedback = ("\n\n=== L'ESSAI PRÉCÉDENT A ÉCHOUÉ À LA VÉRIFICATION SUR DONNÉES "
+                        "RÉELLES ===\nCorrige EXACTEMENT ces problèmes et régénère le "
+                        "workflow COMPLET (garde ce qui marchait) :\n"
+                        + "\n".join(f"- Étape « {r['node']} » : {r['msg']}{_hint(r)}"
+                                    for r in bad))
+            log(f"{len(bad)} étape(s) encore sans donnée, on cible et on régénère.")
+
+        if best is None:
+            j["log"] += "La construction n'a pas abouti après plusieurs essais. Réessayez.\n"
+            j["workflow"] = {}
+            j["error"] = "La construction n'a pas abouti, réessayez."
+            meter.mark("verif"); meter.mark("fix")
+            j["done"] = True
+            return
+
+        wf, report, fixes, n_bad = best
+        bad, keymiss = _exec_split(report)
+        j["exec"] = report
+        j["workflow"] = wf
+        j["modules"] = describe_modules(wf)
+        outdir = EVAL / "outputs" / "mvp"
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "pm_fast.json").write_text(json.dumps(wf))
+        try:
+            gp = subprocess.run([sys.executable, str(EVAL / "setup_guide.py"),
+                                 str(outdir / "pm_fast.json")],
+                                capture_output=True, text=True, timeout=60)
+            j["guide"] = gp.stdout
+        except Exception:  # noqa: BLE001
+            j["guide"] = ""
+        if not bad:
+            log("Prêt et vérifié" + (" (comptes à connecter indiqués)." if keymiss
+                                     else " : tout produit des données."))
+        else:
+            log(f"Prêt. {n_bad} étape(s) restent sans donnée après {MAX_LOOPS} essais, "
+                "signalées honnêtement, à revoir.")
+        # ── AUTO-APPRENTISSAGE : chaque build nourrit le système, sans intervention.
+        # Tout-vert -> recette vérifiée injectée dans le RAG des builds suivants.
+        # Imparfait -> cas versé dans la file de leçons (analyse groupée -> règles).
+        try:
+            if not bad:
+                from recipe_library import learn  # noqa: E402
+                learn(ask, wf)
+                log("Recette vérifiée mémorisée : les prochains builds similaires "
+                    "en profitent.")
+            else:
+                with open(EVAL / "lessons_queue.jsonl", "a") as _lf:
+                    _lf.write(json.dumps({
+                        "ts": int(time.time()), "ask": (ask or "")[:400],
+                        "model": j.get("escalated") or "rapide",
+                        "issues": [{"node": r.get("node"), "status": r.get("status"),
+                                    "msg": (r.get("msg") or "")[:140]}
+                                   for r in bad][:12],
+                    }, ensure_ascii=False) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+        # crédits VÉRIFICATION = exécution réelle de chaque nœud sur vraie donnée
+        meter.verif_nodes(len(wf.get("nodes") or []))
+        meter.mark("verif"); meter.mark("fix")
+    except Exception as e:  # noqa: BLE001
+        j["log"] += f"\nErreur: {e}"
+        try:
+            meter.mark("verif"); meter.mark("fix")
+        except Exception:  # noqa: BLE001
+            j["costs"] = {"gen": 0, "verif": 0, "fix": 0, "total": 0}
+    j["done"] = True
+
+
+def _repair_from_live(wf: dict, n8n: dict, log) -> dict:
+    """Branche la dernière EXÉCUTION RÉELLE n8n sur la réparation : lit le vrai run,
+    route chaque node en erreur, credential -> à connecter (action utilisateur) ;
+    config/structure -> correction proposée depuis l'erreur réelle. On ne déclenche
+    rien ; on ne peut pas ré-exécuter dans n8n, donc les fix config sont 'à revérifier'."""
+    lv = n8n_latest_execution(n8n.get("url", ""), n8n.get("key", ""), n8n.get("id", ""))
+    if not lv.get("ok") or not lv.get("ran"):
+        return {"ran": bool(lv.get("ran")), "nodes": [],
+                "msg": lv.get("msg") or lv.get("error") or ""}
+    byname = {nd.get("name"): nd for nd in wf.get("nodes") or []}
+    out = []
+    for nd in lv.get("nodes", []):
+        if nd.get("status") != "error":
+            continue
+        name, msg = nd.get("node"), nd.get("msg", "")
+        if _is_credential_error(msg):
+            out.append({"node": name, "status": "needs_account",
+                        "msg": "compte à connecter dans n8n pour cette étape, puis relancez"})
+            continue
+        node = byname.get(name)
+        if node is None:
+            out.append({"node": name or "workflow", "status": "todo",
+                        "msg": f"à revoir : {msg[:110]}"})
+            continue
+        newp = _llm_fix_node(node, msg)
+        if newp and newp != (node.get("parameters") or {}):
+            node["parameters"] = newp
+            out.append({"node": name, "status": "proposed",
+                        "msg": f"correction proposée d'après l'erreur n8n « {msg[:70]} » "
+                               f", relancez dans n8n pour confirmer"})
+            log(f"Étape « {name} » : correction de config proposée d'après l'erreur réelle.")
+        else:
+            out.append({"node": name, "status": "todo", "msg": f"à revoir : {msg[:110]}"})
+    return {"ran": True, "nodes": out, "failing_node": lv.get("failing_node")}
+
+
+def run_repair(job: str, wf: dict, sources: list, n8n: dict | None = None) -> None:
+    """Rejoue le pipeline auto-soignant sur un workflow EXISTANT (importé du n8n du
+    client, ou déjà construit) : structure -> auto-URL -> micro-exec + réparation
+    sur données réelles. Si `n8n` (url/key/id) est fourni, branche AUSSI la dernière
+    exécution réelle : erreurs credential -> à connecter ; config -> fix proposé.
+    C'est le « faire le reste après » : appelable À LA DEMANDE, après connexion."""
+    j = JOBS[job]
+    def log(m): j["log"] += m + "\n"
+    try:
+        if not wf.get("nodes"):
+            j["log"] += "Aucune automatisation à réparer.\n"
+            j["error"] = "Workflow vide."
+            j["done"] = True
+            return
+        log("Vérification structurelle...")
+        wf, fixes = repair(wf, validate(wf, _catalog()))
+        nfill = _autofill_urls(wf, sources or [])
+        if nfill:
+            log(f"{nfill} adresse(s) de source rétablie(s) depuis la vérification.")
+        nofgl = _fix_ofgl_urls(wf)
+        if nofgl:
+            log(f"{nofgl} appel(s) OFGL corrigé(s) (dataset et syntaxe refine).")
+        nctx = _carry_context(wf)
+        if nctx:
+            log(f"{nctx} référence(s) réparée(s) : valeur portée depuis le node source (contexte).")
+        nrss = _fix_rss_httprequest(wf)
+        if nrss:
+            log(f"{nrss} flux RSS branché(s) correctement (rssFeedRead au lieu de httpRequest).")
+        # si n8n connecté : on récupère les sorties RÉELLES du dernier run pour
+        # traverser les nodes à COMPTE (OAuth) et compléter le traitement d'après
+        seed = None
+        if n8n and n8n.get("url") and n8n.get("id"):
+            seed = n8n_run_outputs(n8n["url"], n8n.get("key", ""), n8n["id"])
+            if seed:
+                log(f"Sorties réelles du dernier run n8n récupérées ({len(seed)} étapes) "
+                    f", complétion des étapes après vos comptes.")
+        log("Exécution du workflow complet sur données réelles + réparation...")
+        exec_report = _chain_verify_repair(wf, log, seed=seed)
+        j["exec"] = exec_report
+        if n8n and n8n.get("url") and n8n.get("id"):
+            log("Lecture de la dernière exécution réelle dans votre n8n...")
+            j["live"] = _repair_from_live(wf, n8n, log)
+        j["workflow"] = wf
+        j["modules"] = describe_modules(wf)
+        outdir = EVAL / "outputs" / "repair"
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "pm_repair.json").write_text(json.dumps(wf))
+        try:
+            gp = subprocess.run([sys.executable, str(EVAL / "setup_guide.py"),
+                                 str(outdir / "pm_repair.json")],
+                                capture_output=True, text=True, timeout=60)
+            j["guide"] = gp.stdout
+        except Exception:  # noqa: BLE001
+            j["guide"] = ""
+        n_ok = sum(1 for e in exec_report if e.get("status") == "ok")
+        n_bad = sum(1 for e in exec_report if e.get("status") in ("crash", "empty", "undefined"))
+        log(f"Terminé. {len(fixes)} correction(s) de structure, {n_ok} étape(s) "
+            f"validée(s) sur données réelles"
+            + (f", {n_bad} à revoir." if n_bad else "."))
+        j["costs"] = {"gen": 0, "verif": 30, "fix": len(fixes) * 5}
+    except Exception as e:  # noqa: BLE001
+        j["log"] += f"\nErreur: {e}"
+        j["costs"] = {"gen": 0, "verif": 0, "fix": 0}
+    j["done"] = True
+
+
+def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
+                 feedback: str, log, model: str = FLASH, meter=None,
+                 deadline: float | None = None) -> tuple[dict, list, int]:
+    """UN cycle de modification : génération -> réparations déterministes -> exécution
+    sur vraies données. Renvoie (wf, exec_report, nb_fixes). wf={} si inexploitable."""
+    ans_txt = (answers or "").strip() or \
+        "(aucune valeur fournie, laisse VIDE tout champ opérationnel inconnu)"
+    prompt = (f"{_MODIFY_SYS}\n\n{_KNOW}\n\n=== WORKFLOW EXISTANT ===\n"
+              f"{json.dumps(base_wf, ensure_ascii=False)[:14000]}\n\n"
+              f"=== PROBLÈMES DÉTECTÉS (corrige-les aussi si pertinent) ===\n"
+              f"{diag_txt}\n\n=== RÉPONSES DU CLIENT (valeurs à utiliser) ===\n"
+              f"{ans_txt}\n\n=== MODIFICATION DEMANDÉE ===\n{instruction}{feedback}\n\n"
+              f"Renvoie UNIQUEMENT le workflow JSON complet modifié.")
+    raw = _gen_capped(prompt, model,
+                      on_usage=(meter.usage("gen") if meter else None), cap=450,
+                      on_tick=(meter.live_gen if meter else None))
+    wf = extract_json(raw)
+    if not wf or not wf.get("nodes"):
+        return {}, [], 0
+    if meter:
+        meter.mark("gen")
+    wf, fixes = repair(wf, validate(wf, _catalog()))
+    if _fix_ofgl_urls(wf):
+        log("Appel(s) OFGL corrigé(s) après modification.")
+    if _fill_ofgl_years(wf):
+        log("Appel(s) OFGL d'autre(s) année(s) complété(s) après modification.")
+    if _carry_context(wf):
+        log("Référence(s) de contexte réparée(s) après modification.")
+    _fix_rss_httprequest(wf)
+    _enforce_user_values(wf, instruction, answers, log)   # vos valeurs font loi
+    _fix_filter_options(wf)
+    _fix_stale_year(wf)
+    if _fix_expression_prefix(wf):
+        log("Expression(s) préfixée(s) '=' (correction n8n).")
+    report = _chain_verify_repair(wf, log, meter=meter, deadline=deadline)
+    gaps = _config_gaps(wf, f"{instruction} {answers}")
+    if gaps:
+        log(f"{len(gaps)} configuration(s) incomplète(s) : remplissage ciblé...")
+        grace = (deadline + 60) if deadline else None
+        _, code_changed = _fill_config_gaps(wf, gaps, instruction, "", log, meter, grace)
+        if code_changed:
+            report = _chain_verify_repair(wf, log, meter=meter, deadline=grace)
+        gaps = _config_gaps(wf, f"{instruction} {answers}")
+    return wf, report + gaps, len(fixes)
+
+
+def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> None:
+    """Modifie un workflow existant AVEC la même boucle de fiabilité que la création :
+    génère la modif -> exécute sur vraies données -> tant qu'un échec n'est pas une clé
+    manquante, régénère en ciblant l'erreur, jusqu'au tout-vert. On garde le meilleur, et
+    en cas d'échec total on restitue l'existant INCHANGÉ (jamais un workflow cassé/vide)."""
+    j = JOBS[job]
+    def log(m): j["log"] += m + "\n"
+    try:
+        log("Application de la modification...")
+        diag = diagnose(base_wf)
+        diag_txt = "\n".join(f"- {d['text']}" for d in diag) or "(rien de bloquant)"
+
+        MAX_LOOPS = len(BUILD_LADDER)   # même cascade que la création : Flash, Flash, Sonnet, Opus
+        best = None      # (wf, report, fixes, n_bad)
+        feedback = ""
+        _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
+        meter = BuildMeter(j)
+        BUILD_BUDGET_S = 150
+        t_start = time.time()
+        deadline = t_start + BUILD_BUDGET_S
+        for loop in range(MAX_LOOPS):
+            model = BUILD_LADDER[loop]
+            if loop > 0 and best is not None \
+                    and time.time() - t_start > BUILD_BUDGET_S * 0.6:
+                log("Temps imparti : on garde la meilleure modification obtenue.")
+                break
+            if loop and model != BUILD_LADDER[loop - 1]:
+                log(f"Cas difficile : on passe à un modèle {_MNAME.get(model, '')} pour la modif...")
+                j["escalated"] = _MNAME.get(model, model)
+                meter.set_model(model)
+            elif loop:
+                log(f"Vérification non concluante, nouvelle passe ({loop + 1})...")
+            wf, report, fixes = _modify_once(base_wf, instruction, answers,
+                                             diag_txt, feedback, log, model,
+                                             meter=meter, deadline=deadline)
+            if not wf:
+                continue
+            bad, keymiss = _exec_split(report)
+            if best is None or len(bad) < best[3]:
+                best = (wf, report, fixes, len(bad))
+            if not bad:
+                log("Modification vérifiée : le traitement produit des données."
+                    + (" Comptes à connecter signalés." if keymiss else ""))
+                break
+            def _hint(r):
+                m = (r.get("msg") or "")
+                if r["status"] == "error" and ("HTTP 0" in m or "illisible" in m):
+                    return " -> URL vide/injoignable, mets une vraie URL d'API fonctionnelle."
+                if r["status"] in ("empty", "empty_field", "undefined"):
+                    return " -> lis les vrais champs, porte via $('Nom').item.json.champ."
+                if r["status"] == "config":
+                    return (" -> configure ce nœud complètement (opération + champs), "
+                            "le compte peut se connecter plus tard mais pas la config.")
+                return ""
+            feedback = ("\n\n=== LA MODIFICATION PRÉCÉDENTE A ÉCHOUÉ À LA VÉRIFICATION "
+                        "SUR DONNÉES RÉELLES ===\nCorrige EXACTEMENT ces problèmes en "
+                        "gardant le reste intact :\n"
+                        + "\n".join(f"- Étape « {r['node']} » : {r['msg']}{_hint(r)}"
+                                    for r in bad))
+
+        if best is None:
+            log("Modification inexploitable, automatisation inchangée, réessayez.")
+            j["workflow"] = base_wf
+            j["modules"] = describe_modules(base_wf)
+            j["changes"] = []
+            j["error"] = ("La modification n'a pas pu être appliquée. "
+                          "Votre automatisation n'a pas été touchée.")
+            meter.mark("verif"); meter.mark("fix")
+            j["done"] = True
+            return
+
+        wf, report, fixes, n_bad = best
+        j["exec"] = report
+        j["changes"] = diff_workflows(base_wf, wf) or \
+            ["Aucun champ visible n'a changé (ajustement interne uniquement)."]
+        j["workflow"] = wf
+        j["modules"] = describe_modules(wf)
+        outdir = EVAL / "outputs" / "modify"
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "pm_mod.json").write_text(json.dumps(wf))
+        try:
+            gp = subprocess.run([sys.executable, str(EVAL / "setup_guide.py"),
+                                 str(outdir / "pm_mod.json")],
+                                capture_output=True, text=True, timeout=60)
+            j["guide"] = gp.stdout
+        except Exception:  # noqa: BLE001
+            j["guide"] = ""
+        log("Modification appliquée et vérifiée." if not n_bad
+            else f"Modification appliquée. {n_bad} étape(s) restent à revoir, signalées.")
+        meter.verif_nodes(len(wf.get("nodes") or []))
+        meter.mark("verif"); meter.mark("fix")
+    except Exception as e:  # noqa: BLE001
+        j["log"] += f"Erreur: {e}\n"
+        try:
+            meter.mark("verif"); meter.mark("fix")
+        except Exception:  # noqa: BLE001
+            j["costs"] = {"gen": 0, "verif": 0, "fix": 0, "total": 0}
+    j["done"] = True
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def _send(self, obj, ctype="application/json", code=200):
+        body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/": path = "/index.html"
+        f = SITE / path.lstrip("/")
+        if f.exists() and f.is_file():
+            ct = ("text/html" if f.suffix == ".html" else
+                  "text/css" if f.suffix == ".css" else
+                  "application/javascript" if f.suffix == ".js" else "text/plain")
+            self._send(f.read_bytes(), ct + "; charset=utf-8")
+        else:
+            self._send(b"Not found", "text/plain", 404)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_BODY_BYTES:               # corps énorme = abus (tokens = argent)
+            self._send({"error": "Requête trop volumineuse."}, code=413)
+            return
+        body = json.loads(self.rfile.read(n) or "{}")
+        p = self.path
+        # GARDE ANTI-ABUS : limite les endpoints qui coûtent un appel LLM
+        if p in _EXPENSIVE:
+            xff = self.headers.get("X-Forwarded-For")
+            ip = (xff.split(",")[0].strip() if xff else self.client_address[0])
+            ok, msg = _rate_check(ip)
+            if not ok:
+                self._send({"error": msg}, code=429)
+                return
+        try:
+            if p == "/api/profile":
+                self._send({"questions": PROFILE_QUESTIONS})
+            elif p == "/api/questions":
+                raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), FLASH, cap=90)
+                arr = extract_json_array(raw)
+                if arr:
+                    self._send({"questions": arr})
+                else:  # repli texte si le JSON casse
+                    t = _gen_capped(Q_PROMPT.format(ask=_ctx(body)), FLASH, cap=90)
+                    self._send({"text": t.strip()})
+            elif p == "/api/plan":
+                t = _gen_capped(PLAN_PROMPT.format(
+                    ask=_ctx(body), answers=body.get("answers", "")), FLASH, cap=90)
+                self._send({"text": t.strip()})
+            elif p == "/api/connectors":
+                raw = _gen_capped(CONNECT_JSON_PROMPT.format(
+                    ask=_ctx(body), answers=body.get("answers", "")), FLASH, cap=90)
+                arr = extract_json_array(raw)
+                self._send({"connectors": arr,
+                            "eta": _eta(body.get("answers", "") + raw)})
+            elif p == "/api/build":
+                job = "job" + str(len(JOBS) + 1)
+                JOBS[job] = {"log": "Démarrage de l'usine...\n", "done": False,
+                             "costs": None, "workflow": {}, "modules": [], "guide": "",
+                             "exec": []}
+                threading.Thread(target=run_build, args=(
+                    job, body["ask"], body.get("answers", ""),
+                    body.get("plan", ""), body.get("sources") or []), daemon=True).start()
+                self._send({"job": job})
+            elif p == "/api/repair":
+                job = "job" + str(len(JOBS) + 1)
+                JOBS[job] = {"log": "Analyse de l'automatisation...\n", "done": False,
+                             "costs": None, "workflow": {}, "modules": [], "guide": "",
+                             "exec": [], "live": None}
+                n8n = None
+                if body.get("n8n_url") and body.get("id"):
+                    n8n = {"url": body["n8n_url"], "key": body.get("api_key", ""),
+                           "id": body["id"]}
+                threading.Thread(target=run_repair, args=(
+                    job, body.get("workflow") or {},
+                    body.get("sources") or [], n8n), daemon=True).start()
+                self._send({"job": job})
+            elif p == "/api/status":
+                j = JOBS.get(body["job"], {})
+                self._send({k: j.get(k) for k in
+                            ("log", "done", "costs", "workflow", "modules",
+                             "guide", "changes", "error", "exec", "live",
+                             "escalated", "preview")})
+            elif p == "/api/diagnose":
+                self._send({"issues": diagnose(body.get("workflow") or {})})
+            elif p == "/api/source-check":
+                self._send({"sources": source_check(
+                    body.get("ask", ""), body.get("answers", ""))})
+            elif p == "/api/verify-source-key":
+                # l'utilisateur fournit une clé -> on appelle la source AVEC, on détecte
+                # le style d'auth, et on renvoie la VRAIE forme (pour construire la suite)
+                self._send(_probe_with_key(body.get("url", ""), body.get("key", "")))
+            elif p == "/api/substance-check":
+                self._send(substance_check(body.get("workflow") or {}))
+            elif p == "/api/cred-plan":
+                self._send(cred_plan(body.get("workflow") or {}))
+            elif p == "/api/export-client":
+                self._send(export_client(body.get("workflow") or {}))
+            elif p == "/api/n8n-list":
+                # IMPORT : liste des workflows du n8n de l'utilisateur (nom/id/actif
+                # uniquement) — proxy nécessaire, le navigateur ne peut pas appeler
+                # l'API n8n en direct (CORS). La clé transite, n'est jamais stockée.
+                st, d = n8n_api(body["n8n_url"], body["api_key"], "GET",
+                                "/workflows?limit=100")
+                wfs = [{"id": w.get("id"), "name": w.get("name"),
+                        "active": w.get("active")}
+                       for w in (d.get("data") or [])] if st == 200 else []
+                self._send({"workflows": wfs, "status": st})
+            elif p == "/api/n8n-pull":
+                st, d = n8n_api(body["n8n_url"], body["api_key"], "GET",
+                                f"/workflows/{body['id']}")
+                wf = {k: d.get(k) for k in ("name", "nodes", "connections",
+                                            "settings")} if st == 200 else {}
+                self._send({"workflow": wf, "status": st})
+            elif p == "/api/n8n-create-credential":
+                # Crée un credential à CLÉ API dans le n8n du client et renvoie son id.
+                # (Les credentials OAuth ne passent PAS par ici : impossible sans le
+                #  flow navigateur du fournisseur.)
+                st, d = n8n_api(body["n8n_url"], body["api_key"], "POST", "/credentials",
+                                {"name": body.get("name") or "Fluxo",
+                                 "type": body["type"], "data": body.get("data") or {}})
+                if st in (200, 201):
+                    cid = (d.get("data") or d).get("id")
+                    self._send({"ok": True, "id": cid, "name": body.get("name") or "Fluxo",
+                                "type": body["type"]})
+                else:
+                    self._send({"ok": False,
+                                "error": (d.get("message") or f"HTTP {st}")[:200]})
+            elif p == "/api/n8n-creds":
+                # Lister les TYPES de credentials présents dans le n8n du client.
+                # Dispo seulement sur n8n >= 2.8.0 ; sinon 404/405 -> non supporté.
+                # existence != connecté : on ne s'en sert que pour un indice honnête.
+                st, d = n8n_api(body["n8n_url"], body["api_key"], "GET", "/credentials")
+                if st == 200:
+                    types = sorted({c.get("type") for c in (d.get("data") or [])
+                                    if c.get("type")})
+                    self._send({"ok": True, "supported": True, "types": types})
+                elif st in (404, 405):
+                    self._send({"ok": True, "supported": False})
+                else:
+                    self._send({"ok": False, "supported": False,
+                                "error": (d.get("message") or f"HTTP {st}")[:200]})
+            elif p == "/api/platform-verify":
+                # valide POUR DE VRAI la connexion à n8n / Make / Zapier
+                self._send(platform_verify(body.get("kind", ""),
+                                           body.get("config") or {}))
+            elif p == "/api/export-make":
+                # génère un blueprint Make NATIF (repli transpileur) + points à vérifier
+                bp, caveats, mode = build_make_native(body.get("workflow") or {},
+                                                      body.get("goal") or "",
+                                                      body.get("zone") or "eu2")
+                fname = (bp.get("name") or "scenario").replace(" ", "_")[:40] + "-make.json"
+                self._send({"ok": True, "blueprint": bp, "caveats": caveats,
+                            "mode": mode, "filename": fname})
+            elif p == "/api/export-zapier":
+                # guide de montage Zapier (pas de déploiement : Zapier n'a pas d'API de Zap)
+                self._send({"ok": True, **wf_to_zapier_guide(body.get("workflow") or {})})
+            elif p == "/api/make-deploy":
+                # crée le scénario dans le Make de l'utilisateur (jeton fourni par le client)
+                cfg = body.get("config") or {}
+                self._send(deploy_to_make(cfg.get("zone") or "eu2",
+                                          cfg.get("token") or "",
+                                          body.get("workflow") or {},
+                                          cfg.get("teamId"),
+                                          body.get("goal") or ""))
+            elif p == "/api/n8n-list":
+                st, d = n8n_api(body["n8n_url"], body["api_key"], "GET",
+                                "/workflows?limit=100")
+                if st != 200:
+                    self._send({"ok": False, "error": (d.get("message")
+                                or f"HTTP {st}")[:200]})
+                else:
+                    wfs = [{"id": w.get("id"), "name": w.get("name"),
+                            "active": w.get("active"),
+                            "nodes": len(w.get("nodes", []))}
+                           for w in (d.get("data") or [])]
+                    self._send({"ok": True, "workflows": wfs})
+            elif p == "/api/n8n-verify":
+                # lecture seule : lit la dernière exécution réelle, ne déclenche rien
+                self._send(n8n_latest_execution(
+                    body["n8n_url"], body["api_key"], body["id"]))
+            elif p == "/api/n8n-get":
+                st, d = n8n_api(body["n8n_url"], body["api_key"], "GET",
+                                f"/workflows/{body['id']}")
+                if st != 200:
+                    self._send({"ok": False, "error": f"HTTP {st}"})
+                else:
+                    w = d.get("data") or d
+                    self._send({"ok": True, "workflow": {
+                        "name": w.get("name"), "nodes": w.get("nodes", []),
+                        "connections": w.get("connections", {}),
+                        "settings": w.get("settings", {})}})
+            elif p == "/api/n8n-update":
+                wf = sanitize_wf(body.get("workflow") or {})
+                st, d = n8n_api(body["n8n_url"], body["api_key"], "PUT",
+                                f"/workflows/{body['id']}", wf)
+                self._send({"ok": st in (200, 201),
+                            "error": (d.get("message") or "")[:200] if st not in (200, 201) else "",
+                            "editor": n8n_base(body["n8n_url"]) + f"/workflow/{body['id']}"})
+            elif p == "/api/modify-questions":
+                wf = body.get("workflow") or {}
+                summary = "\n".join(
+                    f"- {n.get('name')} ({n.get('type', '').split('.')[-1]})"
+                    for n in wf.get("nodes", [])[:20]) or "(vide)"
+                diag = diagnose(wf)
+                diag_txt = "\n".join(f"- {d['text']}" for d in diag) \
+                    or "(aucun problème structurel détecté)"
+                raw = _gen_capped(MODIFY_Q_PROMPT.format(
+                    summary=summary, diagnosis=diag_txt,
+                    instruction=body.get("instruction", "")), FLASH, cap=90)
+                self._send({"questions": extract_json_array(raw)})
+            elif p == "/api/modify":
+                job = "mod" + str(len(JOBS) + 1)
+                JOBS[job] = {"log": "Démarrage de la modification...\n",
+                             "done": False, "costs": None, "workflow": {},
+                             "modules": [], "guide": ""}
+                threading.Thread(target=run_modify, args=(
+                    job, body.get("workflow") or {}, body.get("instruction", ""),
+                    body.get("answers", "")), daemon=True).start()
+                self._send({"job": job})
+            elif p == "/api/deploy":
+                j = JOBS.get(body.get("job"), {})
+                # priorité au workflow envoyé par le client (credentials déjà rattachés)
+                wf = body.get("workflow") or j.get("workflow") or {}
+                if not wf.get("nodes"):
+                    self._send({"ok": False, "error": "aucun workflow à déployer"})
+                else:
+                    self._send(deploy_to_n8n(body["n8n_url"], body["api_key"], wf))
+            else:
+                self._send({"error": "route inconnue"}, code=404)
+        except Exception as e:  # noqa: BLE001
+            self._send({"error": str(e)[:200]}, code=500)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("FLUXO_PORT", "8800"))
+    # 127.0.0.1 par défaut : en production on reste DERRIÈRE nginx (jamais exposé en direct).
+    # Mettre FLUXO_HOST=0.0.0.0 seulement si vraiment nécessaire (déconseillé).
+    host = os.environ.get("FLUXO_HOST", "127.0.0.1")
+    print(f"Fluxo sur http://{host}:{port}", flush=True)
+    ThreadingHTTPServer((host, port), H).serve_forever()

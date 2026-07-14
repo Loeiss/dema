@@ -1,0 +1,442 @@
+[
+ {
+  "id": "p001",
+  "title": "Mailhook - How to create?",
+  "prompt": "Mailhook - How to create?\n\nIs possible to create a mailhook on n8n? I want to be able to read all the emails that arrive and use it as tigger the tool I use is very limited in relation to webhook, but it is possible to send any data via email in the text of the email will be sent in json format, I don’t know if I’ll need to parse the json But the first question is whether it is possible to have this “Read emails that arrive” trigger",
+  "source_url": "https://community.n8n.io/t/mailhook-how-to-create/3841",
+  "views": 3571,
+  "category": "questions"
+ },
+ {
+  "id": "p002",
+  "title": "Extracting data from multiple file types to use with an AI agent",
+  "prompt": "Extracting data from multiple file types to use with an AI agent\n\nHello! I’m trying to build out a workflow with an AI Agent that can assist a sales team in generating quotes and retrieving product information. There’s a chat trigger being used where the user can upload a file. I’ve got my workflow working with .CSV and .PDF that contains text. I’ve hit a bit of a roadblock on making this work when: A PDF actually contains images inside and not text. An XLSX file is uploaded with multiple sheets (I could only extract the first sheet). I’ve started to explore possibly adding in some OCR functionality but I also think that in the PDF example mentioned above I’d also need to handle file conversions to an image file before even passing it to an OCR service. Ideally I’d like to build an agent that can handle: PDF CSV XLSX Images Here is my current workflow I’m using gpt-40-mini as my agent model as well if that’s relevant. text-embedding-3-small for any emb",
+  "source_url": "https://community.n8n.io/t/extracting-data-from-multiple-file-types-to-use-with-an-ai-agent/90503",
+  "views": 2629,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p003",
+  "title": "AI Agent based Playwright MCP using credentials",
+  "prompt": "AI Agent based Playwright MCP using credentials\n\nI’d like to ask for some help please. After hours of playing and google/chatbot/forums, I’ve coome here for help [image] I have a working workflow using an AI agent with OpenAI/Gemini Chat model and a Playwright MCP Tool. I am hosting my own n8n and Playwright MCP servers. I am using it for web crawling/automation and can type requests into the chat window and the AI/Playwright MCP server can crawl / scrape web pages successfully. I can type “Login to www.domain.com with username:MrBlobby and password:dontshare and the AI uses this just fine to login to the website. However, I dont want to pass the credentials to the AI Chat as this feels very insecure. I have been trying and failing to find a way to save n8n credentials that I can pass on more securely. Does anyone have any tips or code I can use to make this happen please? This is my simple workflow:",
+  "source_url": "https://community.n8n.io/t/ai-agent-based-playwright-mcp-using-credentials/172708",
+  "views": 2414,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p004",
+  "title": "How to maintain conversation context/memory with AI Agent for follow-up questions?",
+  "prompt": "How to maintain conversation context/memory with AI Agent for follow-up questions?\n\nHi n8n community, I’m building a workflow that acts as a smart chatbot for construction workers to submit their daily reports via Telegram. The goal is for the AI to collect 5 specific pieces of information in a natural conversation. My Workflow Setup: Telegram Trigger: Receives a message from a worker. AI Agent (using Gemini): Analyzes the message. Its system prompt tells it to check for 5 data points (hours worked, breaks, tasks today, tasks tomorrow, and delays). The Logic (using IF node): If the AI has all 5 pieces of information, it it continues the workflow. If information is missing, it requests more information from the construction worker via telegram The Problem: “Amnesia” on the second interaction The workflow works perfectly if the user provides all the information in the first message. The problem occurs during the follow-up. This is what happens User sends an initial messag",
+  "source_url": "https://community.n8n.io/t/how-to-maintain-conversation-context-memory-with-ai-agent-for-follow-up-questions/137445",
+  "views": 2046,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p005",
+  "title": "Nextcloud Node - How to get the IDs of Folders and Files",
+  "prompt": "Nextcloud Node - How to get the IDs of Folders and Files\n\nDescribe the problem/error/question Hello all, I need to get the IDs of Nextcloud Folders and Files to create correct Links and to sync the Data Structure between Nextcloud and a Database. Actually I can only create a Link, based of the Filesharing. But I want to avoid the Filesharing, because the Users are still logged in by Nextcloud and could open the Files without sharing. When I use the Nextcloud Node I won’t get any IDs. Just eTags, who are not constant by changing the Folder/File. The other Information about the Folder/Files doesn’t care in this case. Trying to use the HTTP-Node didn’t bring me forward. In Postman I get the IDs, but in the Node I don’t. Postman: PROPFIND https://your-nextcloud.com/remote.php/dav/files/wilano/projects Body as Text: <d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\"> <d:prop> <oc:fileid /> </d:prop> </d:p",
+  "source_url": "https://community.n8n.io/t/nextcloud-node-how-to-get-the-ids-of-folders-and-files/30903",
+  "views": 1837,
+  "category": "questions"
+ },
+ {
+  "id": "p006",
+  "title": "Responding to Google reviews for a business",
+  "prompt": "Responding to Google reviews for a business\n\nHello n8n community, I’m seeking assistance in building an n8n workflow to automatically reply to 4 and 5-star Google Business Profile reviews. I’m running n8n version 1.79.3 locally via Docker, along with Postgres and Qdrant in Docker containers. I also have Ollama running bare metal and access to Gemini. I have Google Business Profile OAuth credentials but am currently waiting for my API quota to be raised from 0. Desired Workflow Functionality: Core Functionality: Trigger: Schedule to check for new reviews daily. Fetch Reviews: Retrieve new Google Business Profile reviews (currently using an HTTP Request node, but API quota is limiting progress). Filter Reviews: Filter for reviews with a 4 or 5-star rating. Generate Personalized Replies: Utilize an LLM (ideally via the AI Agent node) to create personalized replies for each filtered review. Automated Reply: [ Assuming a node will be ad",
+  "source_url": "https://community.n8n.io/t/responding-to-google-reviews-for-a-business/81456",
+  "views": 1447,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p007",
+  "title": "Nooby here - Specific shared outlook mail trigger",
+  "prompt": "Nooby here - Specific shared outlook mail trigger\n\nDescribe the problem/error/question On my work Microsoft account I have multiple shared mailboxes. I have created a mail assistant for one of the shared mailboxes. Unfortunate when connecting my account and selecting the ‘Use Shared Mailbox’ inside the Microsoft Outlook Trigger, I can’t specify which shared mailbox I want to use for my workflow. Can anyhelp me with this problem, I’m kinda new to n8n but I can;t figure it out. Thanks in advance for your help! Information on your n8n setup n8n version: Cloud Database (default: SQLite): Default n8n EXECUTIONS_PROCESS setting (default: own, main): Default Running n8n via (Docker, npm, n8n cloud, desktop app): n8n cloud Operating system: Windows 11",
+  "source_url": "https://community.n8n.io/t/nooby-here-specific-shared-outlook-mail-trigger/227851",
+  "views": 488,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p008",
+  "title": "Issues connecting Ollama llama3 model with AI Agent",
+  "prompt": "Issues connecting Ollama llama3 model with AI Agent\n\nI’m starting building up an ai agent which uses Ollama locall in my system with llama3 model, Ollama integration is successfull, but in the node connection to the Agent appears a red asterics, and when I trigger the chat message “Error: Failed to receive response” and it keeps loading. I’m not sure what I’m doing wrong.",
+  "source_url": "https://community.n8n.io/t/issues-connecting-ollama-llama3-model-with-ai-agent/284668",
+  "views": 450,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p009",
+  "title": "Authentication in drupal website",
+  "prompt": "Authentication in drupal website\n\nHello, I’m very very new to n8n. I use a self hosted version of n8n. (latest version 1.98.2) I am trying to do my first workflow… without succes [image] Can you help me please ? here is my problem. There is a website I have an account on (made with drupal) about my orders of vegetables. (each week on thursday I have a fresh basket of organic vegetable). My goal here is to log in, retreave the informations about wich vegetables I will have this week and then send it to me by mail. So I started my workflow with schedul trigger http request (get of the login page) html extract (In order to snatch the form_build_id (because it changes every time) Html request (post with my login info + form_build_id) And I’m stuck here ! Error code “403” I’m forbidden Forbidden - perhaps check your credentials? Did I miss something ? [EDIT] I found that : sites/all/modules/jquery_update/replace/ui/external/j",
+  "source_url": "https://community.n8n.io/t/authentication-in-drupal-website/135513",
+  "views": 414,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p010",
+  "title": "[Discussion] Organize an one-man dropshipping woocommerce online store with n8n",
+  "prompt": "[Discussion] Organize an one-man dropshipping woocommerce online store with n8n\n\nHi everyone! I’m currently building a fully automated one-man dropshipping store using WooCommerce, and I’d love to share my workflow and get feedback or ideas from the community. My Stack & Goals: I’m integrating multiple tools and platforms to streamline everything from sourcing to marketing: Product sourcing : Buckydrop / AliExpress for importing products Scraping buckdrop.com and 1688.com — tackling anti-bot detection is a challenge here AI & Automation : Ollama (open-source LLM) for content generation AI image editing for product localization (Canva templates + AI touch-ups) SEO & Marketing : Google Trends for keyword research to help select correct product Generate SEO-optimized product descriptions, blog posts, and social media content Polylang plugin for multilingual translation in WordPress Business automation : Auto-manage pricing based on supplier changes or market trends Auto",
+  "source_url": "https://community.n8n.io/t/discussion-organize-an-one-man-dropshipping-woocommerce-online-store-with-n8n/176926",
+  "views": 411,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p011",
+  "title": "How can I transcribe large MP3/MP4 files in n8n",
+  "prompt": "How can I transcribe large MP3/MP4 files in n8n\n\nHi everyone, I’m trying to build an automated transcription workflow in n8n for large MP3 and MP4 files. I came across ElevenLabs API , but it’s a bit expensive for my use case. I’m looking for low-cost or free alternatives , ideally something like Whisper AI . I noticed that Hugging Face hosts Whisper models, and I tried to use them within n8n but couldn’t get it to work properly — either due to authentication issues or input size limits. Does anyone here have experience with: Running Whisper AI (via Hugging Face or another service) inside n8n? Efficiently transcribing large files (over 100MB)? Any tips for hosting Whisper locally or using an API that integrates well with n8n? My ideal setup would: Keep costs minimal Handle large file sizes Work smoothly with n8n’s workflow logic Any working examples, custom node tips, or general guidance would be greatly appreciated! Thanks in advance ",
+  "source_url": "https://community.n8n.io/t/how-can-i-transcribe-large-mp3-mp4-files-in-n8n/97863",
+  "views": 340,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p012",
+  "title": "N8n WhatsApp Trigger/HTTP Request Automation with latest Meta WhatsApp app",
+  "prompt": "N8n WhatsApp Trigger/HTTP Request Automation with latest Meta WhatsApp app\n\nCurrently, Meta changed the interface and setup page on Meta App of WhatsApp. Is there any latest guide on how to set-up on Meta Developer and which node should I be using? (WhatsApp Trigger or HTTP Request) My previous WhatsApp automation still works fine, but when I create new Meta App of WhatsApp, everything’s changed and I couldn’t be certain that previous settings still applicable. It would be best if I could be pointed a path on how to start with WhatsApp automation again. Regards.",
+  "source_url": "https://community.n8n.io/t/n8n-whatsapp-trigger-http-request-automation-with-latest-meta-whatsapp-app/278021",
+  "views": 322,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p013",
+  "title": "Transcribe YouTube Videos with AI Enhancement via Chat Interface",
+  "prompt": "Transcribe YouTube Videos with AI Enhancement via Chat Interface\n\nI want to use the n8n workflow to transcribe the youtube. I have tried to use the provided template Transcribe YouTube Videos with AI Enhancement via Chat Interface n8n.io [image] Transcribe YouTube videos with AI enhancement via chat interface | n8n... About: This workflow automates the transcription of YouTube videos by processing a video URL provided via a chat message. Designed for users who need quick... I have made all the modules, entry point, validation-URL, HTTP Request working. There is a transcription getting into the openAI module. However, the openAI has an error ‘Bad Request - please check my parameters’ [image] image 1050×429 111 KB [image] image 1050×491 120 KB [image] image 1050×487 91.9 KB I have checked the openAI parameters and I could not spot out any issue. I would be appreciated if anyone can give me the advice on this issue. Thanks.",
+  "source_url": "https://community.n8n.io/t/transcribe-youtube-videos-with-ai-enhancement-via-chat-interface/164800",
+  "views": 319,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p014",
+  "title": "Stuck on sheet to n8n and chatgpt",
+  "prompt": "Stuck on sheet to n8n and chatgpt\n\nI would like to create a Google Ads automation. Specifically, I am thinking of generating a weekly report from Google Ads containing search terms that triggered my advertisements. This report would be sent to my email and then automatically transferred to Google Drive (or directly to Google Sheets). So far, I have successfully set up this process. From there, I want ChatGPT to analyze the sheet containing search terms and identify irrelevant keywords. The output could be presented in a new sheet, a new tab, or by highlighting the irrelevant keywords. This way, I can easily create a base list of keywords to exclude. I have more than 50 ad groups in the campaign, so automating this process weekly will save me a significant amount of time and rapidly improve the account quality. I can’t seem to figure out how to analyze the sheet, input it into ChatGPT, and export the irrelevant keywords",
+  "source_url": "https://community.n8n.io/t/stuck-on-sheet-to-n8n-and-chatgpt/82842",
+  "views": 294,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p015",
+  "title": "How do you monitor n8n workflows in production and detect failures early?",
+  "prompt": "How do you monitor n8n workflows in production and detect failures early?\n\nHi everyone, I’ve been using n8n in a production setup recently and I’ve been wondering how others handle this in real environments. When a workflow fails in production, what’s your actual process to detect and react to it? For example: Do you rely on Slack / email alerts? Do you manually check execution logs? Or do you usually find out only after a client reports an issue? I’m trying to understand how people here actually manage reliability and monitoring in production, not just in testing setups. Also curious: What has been your most painful workflow failure in production? How long did it take you to notice it? Would love to hear real-world experiences. Thanks [image]",
+  "source_url": "https://community.n8n.io/t/how-do-you-monitor-n8n-workflows-in-production-and-detect-failures-early/300723",
+  "views": 278,
+  "category": "questions"
+ },
+ {
+  "id": "p016",
+  "title": "Small business (70–80 employees)How can I automate our marketing & lead management workflows?",
+  "prompt": "Small business (70–80 employees)How can I automate our marketing & lead management workflows?\n\nWe’re a small B2B company (70–80 employees) running Google Ads, website lead forms, WhatsApp inquiries from websites, basic inhouse old CRM, Zendesk chat standalone basic version with lots, and manual email campaigns using sendblaster software. I’m trying to map: what can be automated & how ? Looking for just access with 3 users not more than that! //What processes did you automate first? //Any Example of workflows that delivered immediate ROI?",
+  "source_url": "https://community.n8n.io/t/small-business-70-80-employees-how-can-i-automate-our-marketing-lead-management-workflows/268538",
+  "views": 272,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p017",
+  "title": "My travel Agent for Hotel unable to provide me rarte per night?",
+  "prompt": "My travel Agent for Hotel unable to provide me rarte per night?\n\nHi All My travel agent workflow access Serpapi.com to search for Hotel , it had return 20 property, But I cannot find the individual hotel price , Below image is the best hotel offer information : - [image] p1 1920×1008 186 KB [image] p2 1920×1008 166 KB I had try the same thing for the flight from point A to B. I am able to get the pricing [image] price yes 1920×1008 205 KB @@@ shown the price. Hope some one share with me where i can see the price ? Paul",
+  "source_url": "https://community.n8n.io/t/my-travel-agent-for-hotel-unable-to-provide-me-rarte-per-night/99185",
+  "views": 265,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p018",
+  "title": "I need help with whatsapp automation reminder system",
+  "prompt": "I need help with whatsapp automation reminder system\n\n[image] Meeting Reminder Automation via WhatsApp: After a client books a meeting (date and time fixed), WhatsApp reminders should be automatically sent: 3 days before → Reminder message (with client’s name, date, and time). 2 days before → Reminder message. 1 day before → Reminder message. 1 hour before meeting → Send a confirmation message: Message: “Are you available for the meeting scheduled at [time]? If yes, we’ll proceed. If you want to reschedule, click here.” [image] Meeting Confirmation Handling : If client says YES → Proceed with the meeting as planned. If client wants to RESCHEDULE : Ask for new date/time. Save new details. Automatically generate a new meeting link 1 hour before the newly rescheduled meeting. [image] Post-Meeting Handling (if client says NO to service/product) : Save their status as “Not Interested” but keep them in the database. [image] Client Onboarding Trig",
+  "source_url": "https://community.n8n.io/t/i-need-help-with-whatsapp-automation-reminder-system/107337",
+  "views": 232,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p019",
+  "title": "How can I build an AI agent using n8n for business workflow automation?",
+  "prompt": "How can I build an AI agent using n8n for business workflow automation?\n\nI’m exploring how to build an AI agent using n8n for business workflow automation. I want to understand how n8n can integrate with AI models like GPT or Claude to automate tasks such as customer support, email responses, lead management, data processing, CRM updates, and internal workflows. What are the best tools, APIs, and integrations required to create scalable AI-powered workflows in n8n? Also, how do businesses handle memory, multi-step reasoning, triggers, and external app integrations while building AI agents with n8n? Looking for practical architecture suggestions, use cases, and best practices for creating production-ready AI automation workflows.",
+  "source_url": "https://community.n8n.io/t/how-can-i-build-an-ai-agent-using-n8n-for-business-workflow-automation/294780",
+  "views": 222,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p020",
+  "title": "Message an Langdock-Assistant/Langdock-CustomGPT",
+  "prompt": "Message an Langdock-Assistant/Langdock-CustomGPT\n\nI would like to directly talk to a “Custom GPT”/Assistant that I created in Langdock. Unfortunately, I haven’t been able to figure out how to do this yet. Can you help me (1) determine whether this is possible and, if so, (2) how to do it? Thank you in advance.",
+  "source_url": "https://community.n8n.io/t/message-an-langdock-assistant-langdock-customgpt/239407",
+  "views": 212,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p021",
+  "title": "Need help setting up viral video automation pipeline, please!",
+  "prompt": "Need help setting up viral video automation pipeline, please!\n\nHello, I’ve found a few templates that almost do what I need, but I’m looking to build a full pipeline that researches viral competitor videos, takes the script and re-writes it, takes the video and re-purposes it, has human-in-the-loop approval, then auto-publishes to social media channels like YouTube, Meta, TikTok, etc. Thank you so much for your help!!",
+  "source_url": "https://community.n8n.io/t/need-help-setting-up-viral-video-automation-pipeline-please/295807",
+  "views": 204,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p022",
+  "title": "OpenAI PDF file input (vision model)",
+  "prompt": "OpenAI PDF file input (vision model)\n\nHi I have a problem with a flow where i need to pass a PDF to chatgpt to read as part of a prompt. This is following the description here: https://platform.openai.com/docs/guides/pdf-files?api-mode=responses I have tested this with some local python and noted that this is the right approach for me to get it to handle the file correctly. However it seems that the openAI nodes for n8n does not support the input_file method for openAI. it supports input_image but input_image does not accept PDF files (i also tested that) Most examples for this is using the text extract node to convert the PDF to text and then pass the text to the AI model. But this is not what i am looking for as i yields the wrong results. The PDFs i am working with have funny structures and i need them to be passed through the “vision model” where the AI considers not only the text but the placement on the page to get the",
+  "source_url": "https://community.n8n.io/t/openai-pdf-file-input-vision-model/209123",
+  "views": 193,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p023",
+  "title": "Execute Workflow node. Success branch not firing downstream despite emitting data; or both branches firing simultaneously with Always Output Data enabled",
+  "prompt": "Execute Workflow node. Success branch not firing downstream despite emitting data; or both branches firing simultaneously with Always Output Data enabled\n\nHi all - running into a stubborn issue with the Execute Workflow node’s dual-output behavior when “On Error: Continue (using error output)” is set. Hoping someone has hit this and found a clean pattern. Setup A parent workflow calls a sub-workflow via Execute Workflow. Execute Workflow node settings: Mode: Run once for each item Wait for Sub-Workflow Completion: ON On Error: Continue (using error output) The sub-workflow’s terminal node is a Google Sheets update. Parent has two downstream branches: success path (cleanup + Telegram alert + form completion page) and error path (Telegram error alert + error completion page). The behavior I’m seeing I have two failure modes depending on the Always Output Data setting on the parent’s Execute Workflow node: Case A - Always Output Data OFF on the parent’s Execute Workflow node: On sub-workflow success: terminal node (Sheets update) emits 1 item",
+  "source_url": "https://community.n8n.io/t/execute-workflow-node-success-branch-not-firing-downstream-despite-emitting-data-or-both-branches-firing-simultaneously-with-always-output-data-enabled/297211",
+  "views": 181,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p024",
+  "title": "Open AI: Bad request - please check your parameters No tool output found for function call",
+  "prompt": "Open AI: Bad request - please check your parameters No tool output found for function call\n\nHey guys, I’m having a “Bad request - please check your parameters” problem with OpenAI. Everything was working fine until yesterday when I started switching between models. Now, no matter which model I use, I get the same error. [image] bravescreenshothammadalfarsi3.app.n8n.cloud 1828×587 95.3 KB [image] bravescreenshothammadalfarsi3.app.n8n.cloud (1) 1203×585 35.4 KB n8n version: 2.21.7 (Cloud) Update: I connected OpenRouter Chat and used Gemini, minimax,deepseek, and glm, and the agent worked. I tried using OpenAI models through OpenRouter, but the same problem persists. However, Sub-agents work fine with OpenAI Chat.",
+  "source_url": "https://community.n8n.io/t/open-ai-bad-request-please-check-your-parameters-no-tool-output-found-for-function-call/296527",
+  "views": 177,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p025",
+  "title": " n8n MCP Authorization Failure with Claude.ai - Self-hosted Elestio 2.26.4",
+  "prompt": " n8n MCP Authorization Failure with Claude.ai - Self-hosted Elestio 2.26.4\n\nWe’re running n8n 2.26.4 self-hosted on Elestio and are unable to connect Claude.ai to our instance via MCP. Instance-level MCP is enabled and the OAuth/Access token is configured. We’ve tried both the official n8n partner connector on Claude.ai and a custom connector using the direct MCP server URL (format: https://your-instance.vm.elestio.app/mcp-server/http ). Both fail with the same error on the Claude side: “Authorization with the MCP server failed. You can check your credentials and permissions.” Interestingly, on the n8n side the Connected Clients tab does show new Claude entries appearing each time we attempt to connect, so n8n is receiving the connection attempt. The auth handshake just isn’t completing successfully on Claude’s end. Reference codes from the three failed attempts: ofid_ccb9a1fd230c7285 ofid_757ab36960e137e7 ofid_a02cf908ec28723f Can anyone help us identify what’s",
+  "source_url": "https://community.n8n.io/t/n8n-mcp-authorization-failure-with-claude-ai-self-hosted-elestio-2-26-4/299717",
+  "views": 171,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p026",
+  "title": "Necesito ayuda, soy relativamente un Novato",
+  "prompt": "Necesito ayuda, soy relativamente un Novato\n\nThree months ago I had no knowledge of application programming whatsoever. I’ve been in Spain for 8 months and I came here with an idea in my head. With the support of Gemini AI from Antigravity, I started to materialize my idea of a language translation application to communicate with some friends from Germany. My workflow is composed of 4 nodes (Webhook1 + HTTP REQUEST + JavaScript + Respond to Webhook). When I click to execute the workflow, it runs in less than 3 seconds. But my application, which is still incomplete and is currently web-based, which is activated from an index file that is hosted locally on my desktop, fails to translate to the target language and ends up giving me the original message every time. I don’t know what else to do anymore.",
+  "source_url": "https://community.n8n.io/t/necesito-ayuda-soy-relativamente-un-novato/298601",
+  "views": 171,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p027",
+  "title": "Ai Agent does not use data from Qdrant Vector Store",
+  "prompt": "Ai Agent does not use data from Qdrant Vector Store\n\nMy Ai Agent is not communicating with my Qdrant Vector Store. When I execute the Qdrant Vector Store step manually I can see that the embeddings Ollama node is read. Unfortunately the Ai agent is not able to access this information. What could be the issue? The system prompt in the Ai agent is: You are a helpful assistant. Always use the Qdrant vector store tool for refining your answers. [image] image 1032×393 46 KB ** This is my workflow: ** { “nodes”: [ { “parameters”: { “options”: {} }, “id”: “74003dcd-2ac7-4caa-a1cd-adecc5143c07”, “name”: “Chat Trigger”, “type”: “ @n8n /n8n-nodes-langchain.chatTrigger”, “typeVersion”: 1, “position”: [ 928, 368 ], “webhookId”: “cdb5c076-d458-4b9d-8398-f43bd25059b1” }, { “parameters”: {}, “type”: “ @n8n /n8n-nodes-langchain.memoryPostgresChat”, “typeVersion”: 1.3, “position”: [ 1072, 576 ], “id”: “eb8385cd-cbb9-4178-92f3-4e799699e161”, “name”: “Postgr",
+  "source_url": "https://community.n8n.io/t/ai-agent-does-not-use-data-from-qdrant-vector-store/224706",
+  "views": 171,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p028",
+  "title": "I need help fixing an n8n AI agent workflow",
+  "prompt": "I need help fixing an n8n AI agent workflow\n\nI need help fixing an n8n AI agent workflow. Current setup: Chat trigger Anthropic Claude LLM Google Docs create/update Google Sheets memory Content is created and saved to Google Docs Project memory is partially built in Google Sheets Goal: When I type “rate it,” “continue,” “improve it,” or “repurpose it,” the workflow should retrieve the most recent Google Doc from AI_CURRENT_PROJECT, read the content, and send it to Claude for analysis. Need someone who can: Diagnose the current workflow Fix routing without overcomplicating it Connect current project memory correctly Make the agent remember last outputs Keep workflow simple and stable",
+  "source_url": "https://community.n8n.io/t/i-need-help-fixing-an-n8n-ai-agent-workflow/298934",
+  "views": 170,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p029",
+  "title": "Extract information from email",
+  "prompt": "Extract information from email\n\nFirst thing first I am very new to n8n, currently I am working on a workflow in which I have to extract some information from email, so could anyone suggest the any tutorial to get this done.",
+  "source_url": "https://community.n8n.io/t/extract-information-from-email/139925",
+  "views": 163,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p030",
+  "title": "How to move n8n workflows from environement to another?",
+  "prompt": "How to move n8n workflows from environement to another?\n\nI am using n8n as self host on a docker image in software engineering product. whenever I need to move from dev environment to SIT. is there any way rather than running a new docker image and copying all workflows from environment to environment each time? the number of workflows is big",
+  "source_url": "https://community.n8n.io/t/how-to-move-n8n-workflows-from-environement-to-another/301479",
+  "views": 163,
+  "category": "questions"
+ },
+ {
+  "id": "p031",
+  "title": "How do you monitor if your n8n workflows are still generating business results?",
+  "prompt": "How do you monitor if your n8n workflows are still generating business results?\n\nHey everyone, I’m curious about something I’ve seen in automation projects: A workflow can keep running successfully, but the business process behind it may still be getting worse. For example: leads are still being captured, but response time is increasing WhatsApp messages are still being sent, but fewer people are converting follow-up tasks are still being created, but salespeople are not completing them support automations still run, but more cases end up needing human intervention In other words, the workflow is technically healthy, but operationally degrading. For people who build or maintain n8n workflows for clients: How do you detect this today? Do you monitor business outcomes connected to your workflows, or mostly workflow errors/executions? And if you do monitor outcomes, what tools or setup do you use?",
+  "source_url": "https://community.n8n.io/t/how-do-you-monitor-if-your-n8n-workflows-are-still-generating-business-results/298619",
+  "views": 160,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p032",
+  "title": "Anthropic Prompt Caching for Tool-Heavy Agents in n8n",
+  "prompt": "Anthropic Prompt Caching for Tool-Heavy Agents in n8n\n\nI’m running a multi-agent system in n8n Cloud with 11 Claude Haiku sub-workflows, each containing 6-10 tools and running 8-10 tool-loop iterations per execution. Because the model re-sends the full system message + tool definitions on every iteration of the tool loop, input tokens compound fast even with an inexpensive model like Haiku. Prompt caching would cut that substantially and reduce latency some too. The stock lmChatAnthropic/AI Agent node doesn’t expose cache-control headers. There’s no way to mark system messages or tool definitions as cacheable in the built-in LangChain integration. PR #22318 was submitted for this and closed unmerged in May 2026. And since I’m on n8n Cloud (not self-hosted), patching or forking the node isn’t an option. The only lever I’ve found is the HTTP Request node, which you can use to hand-craft the Anthropic API call with proper cache_control headers.",
+  "source_url": "https://community.n8n.io/t/anthropic-prompt-caching-for-tool-heavy-agents-in-n8n/299640",
+  "views": 160,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p033",
+  "title": "Automatic image renaming inside google drive, tips please!",
+  "prompt": "Automatic image renaming inside google drive, tips please!\n\nFirst of all huge thanks to @jabbson for creating the majority of this, he did mention integrating openai to identify image positions for the custom naming “font,side,back etc” and did say the cost of the operation might be expensive, i chose to go this route to avoid that cost, any tips on how i can improve this workflow overall too? it is working great for the moment. i only have 1 issue so far, for example the image name is 1.jpg, the folder name is jeans black, after the if/rename it is leaving the .jpg in the middle of the file name as i am manually changing the number “1”, so it looks like jeansblack.jpg_FRONT.jpg, is there a way to remove that or add it back to the end of the new file name? having the images in the folder always named correctly 1-2-3-4-5-6 is not a problem for us as we save once from photoshop anyways so the workflow can be very structured assuming all information",
+  "source_url": "https://community.n8n.io/t/automatic-image-renaming-inside-google-drive-tips-please/157602",
+  "views": 160,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p034",
+  "title": "How to extract a video from a chat in Telegram for further processing (transcription)?",
+  "prompt": "How to extract a video from a chat in Telegram for further processing (transcription)?\n\nI’m making a personal AI agent in Telegram, which should also be able to transcribe videos. I can’t understand out how to extract videos from Telegram chats for further actions. The workflow doesn’t recognize that it’s a video.",
+  "source_url": "https://community.n8n.io/t/how-to-extract-a-video-from-a-chat-in-telegram-for-further-processing-transcription/197581",
+  "views": 155,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p035",
+  "title": "Hey everyone — I’m looking to bring someone on to help build and manage AI-powered workflows for our operations",
+  "prompt": "Hey everyone — I’m looking to bring someone on to help build and manage AI-powered workflows for our operations\n\nWhat I need help with: ∙ Building workflows in n8n to automate repetitive tasks ∙ Connecting tools via APIs and integrating AI models (Claude, ChatGPT, etc.) ∙ Identifying where automation can save the most time ∙ Documenting workflows so they’re easy to maintain Ideal person: ∙ Has actually built workflows in n8n (not just tinkered) ∙ Comfortable with APIs and webhooks ∙ Knows how to prompt AI tools and validate their outputs ∙ Can explain what they built and why Open to: Full-time, part-time, or starting with a project to see how we work together. Drop a reply or DM me with a workflow you’ve built — even a screenshot or quick description is great. More interested in what you’ve done than your resume",
+  "source_url": "https://community.n8n.io/t/hey-everyone-i-m-looking-to-bring-someone-on-to-help-build-and-manage-ai-powered-workflows-for-our-operations/281926",
+  "views": 154,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p036",
+  "title": "How to send null binary data if no file data is available?",
+  "prompt": "How to send null binary data if no file data is available?\n\n[image] image 576×335 26.1 KB In this flow, if I receive a media URL, I download the image from the URL and send it to the AI model as data. If there is no media, the other branch kicks in. The data is non existent. How do I tell the model to use data if it exists and ignore if it does not exist? [image] image 251×409 6.99 KB",
+  "source_url": "https://community.n8n.io/t/how-to-send-null-binary-data-if-no-file-data-is-available/296649",
+  "views": 149,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p037",
+  "title": "Anyone help me with build my AI agent",
+  "prompt": "Anyone help me with build my AI agent\n\nDescribe the problem/error/question After publishing my n8n workflow, when a user sends a message, it creates a duplicate loop, causing the AI to continuously send messages repeatedly. What I want to achieve is: I need to apply 3 types of filtering: If the user requests an image, AI Agent 1 should send a single response with the image. If the message contains specific keywords (like “pic” or similar), AI Agent 1 should handle it and respond once. If none of the above conditions match, then AI Agent 3 should handle the response. Please share your workflow [image] image 1695×809 129 KB [image] image 1874×857 49.9 KB [image] image 1886×848 46.4 KB [image] image 1887×858 57.9 KB Share the output returned by the last node Information on your n8n setup n8n version: Database (default: SQLite): n8n EXECUTIONS_PROCESS setting (default: own, main): Running n8n via (Docker, npm, n8n cloud, desktop ",
+  "source_url": "https://community.n8n.io/t/anyone-help-me-with-build-my-ai-agent/293228",
+  "views": 149,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p038",
+  "title": "Trying to get the zoom meeting transcription",
+  "prompt": "Trying to get the zoom meeting transcription\n\ni’m trying to get the transcription VTT file from zoom cloud, but the http node o/p this as json/application with no content on it. I’m trying different atuh methods but nothing seems to work. please help.",
+  "source_url": "https://community.n8n.io/t/trying-to-get-the-zoom-meeting-transcription/107825",
+  "views": 144,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p039",
+  "title": "How to check an approved email?",
+  "prompt": "How to check an approved email?\n\nI’m currently building a workflow that: get emails from an IMAP account read a .csv file on local host containing approved emails check if the sender is in the list of approved emails will perform other actions after What are the options for checking if the sender is in the list of approved emails ? [image] workflow 1336×676 50.4 KB",
+  "source_url": "https://community.n8n.io/t/how-to-check-an-approved-email/295080",
+  "views": 143,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p040",
+  "title": "Rocketreach correct email finder for name with multiple people associated",
+  "prompt": "Rocketreach correct email finder for name with multiple people associated\n\nI have a manual workflow that I’m looking to automate. At the moment, I am cold emailing a list of people. I retrieve their email address from rocketreach by looking up their names and finding the correct profile provided. If there are multiple people for the same name (ie there are ten john smiths), I must click on each person’s associated linkedin profile (this linkedin comes up on rocketreach’s bio for each person) to see if it corresponds to the intended person. I am having trouble because it requires navigating through rocketreach, clicking several buttons to navigate to linkedin from rocketreach if there are multiple profiles, then scraping linkedin for information, and then cross-referencing that linkedin information with the intended person’s known to see if I have the correct email. I would really appreciate any help or advice on how to figure out this ambiguity. Thank you in ad",
+  "source_url": "https://community.n8n.io/t/rocketreach-correct-email-finder-for-name-with-multiple-people-associated/295317",
+  "views": 143,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p041",
+  "title": "How to best handle long-running HTTP Requests and large JSON payloads from ScholarAPI.net in a RAG workflow?",
+  "prompt": "How to best handle long-running HTTP Requests and large JSON payloads from ScholarAPI.net in a RAG workflow?\n\nHi n8n Community, I am currently building an automated research ingestion pipeline using n8n to power an academic RAG (Retrieval-Augmented Generation) system. The Workflow Goal: The automation workflow triggers when a new research topic is logged. It calls an academic data infrastructure engine called ScholarAPI.net to pull full-text academic data and highly detailed citation metadata. Once the JSON payload is retrieved, n8n passes the data to an embedding node and pushes it into a Vector Store. The Challenge: When making the HTTP Request node call to ScholarAPI.net , the JSON response containing the full text of multiple scientific papers can be quite massive (sometimes several megabytes of clean, structured text per batch). I am running into two specific architectural questions to keep the workflow optimized: Handling Timeouts / Execution Limits: For large batches of full-text data, th",
+  "source_url": "https://community.n8n.io/t/how-to-best-handle-long-running-http-requests-and-large-json-payloads-from-scholarapi-net-in-a-rag-workflow/300685",
+  "views": 142,
+  "category": "questions"
+ },
+ {
+  "id": "p042",
+  "title": "Help me to build a invoice extractor",
+  "prompt": "Help me to build a invoice extractor\n\nHello everybody, I wanted to create a invoice processing tool through n8n. My process will be Upload invoice from google drive File Conversion from Excel Invoice process as my desired data like Purchase Order, Price, product name, model, Manufacturer etc. Output the information in google sheet. But I am not allowed to use any LLM model. How could I build this properly? TIA.",
+  "source_url": "https://community.n8n.io/t/help-me-to-build-a-invoice-extractor/214223",
+  "views": 135,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p043",
+  "title": "Connect n8n VPN",
+  "prompt": "Connect n8n VPN\n\n¿Alguien tiene algún caso de uso en el que se pueda utilizar la nube n8n para acceder a un servidor que está detrás de una VPN L2TP? Versión n8n: última Base de datos (predeterminada: SQLite): Postgresql Configuración n8n EXECUTIONS_PROCESS (predeterminado: propio, principal): predeterminado Ejecución de n8n a través de (Kubernetes): n8n cloud",
+  "source_url": "https://community.n8n.io/t/connect-n8n-vpn/243096",
+  "views": 134,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p044",
+  "title": "Restaurant Workflow",
+  "prompt": "Restaurant Workflow\n\nHi everyone - I own a restaurant and cannot figure how to build automated funnels based on spending triggers. My current POS is Square for restaurants, and I use GHL for email and text automation. Here is where my problem lies - we have customers come in and pay through Square - customer data such as email and phone is often collected - I want to be able to connect that spend and transaction data to a marketing system that triggers different offers depending on the customer segment. Any suggestions are appreciated. Square for restaurants has basic text and email functionality, but no way to build multi step funnels such as GHL. I have tried to connect Square and GHL using Zapier with no success.",
+  "source_url": "https://community.n8n.io/t/restaurant-workflow/299722",
+  "views": 133,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p045",
+  "title": "Looking for Workflows/Components for an Autonomous Multi-Agent Procurement System (SAM.gov, UNGM, Supplier Scraping & Email Automation)",
+  "prompt": "Looking for Workflows/Components for an Autonomous Multi-Agent Procurement System (SAM.gov, UNGM, Supplier Scraping & Email Automation)\n\nHi everyone,I am building a comprehensive, multi-agent procurement automation system using n8n and advanced AI agents, and I want to see if someone has created similar workflows or components for parts of this ecosystem.My objective is to build an autonomous pipeline that handles the following steps:Tender Ingestion: Scraping/fetching active supply tenders from platforms like SAM.gov and UNGM, downloading all PDF/doc attachments, and analyzing them via an AI Agent to extract core specifications and closing dates.Supplier Sourcing: Activating a researcher AI Agent to scrape Google Maps/Apify to find at least 5 relevant suppliers, capturing their contact details (emails, phones).RFQ Automation: Sending structured RFQs to these 5 suppliers via email, setting a deadline for price submission, and waiting for inbound email responses.Bid Analysis & Selection: An AI Agent analyzes the incoming v",
+  "source_url": "https://community.n8n.io/t/looking-for-workflows-components-for-an-autonomous-multi-agent-procurement-system-sam-gov-ungm-supplier-scraping-email-automation/295942",
+  "views": 129,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p046",
+  "title": "Gemini and AI agent tool calling",
+  "prompt": "Gemini and AI agent tool calling\n\n[GoogleGenerativeAI Error]: Error fetching from https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent: [400 Bad Request] * GenerateContentRequest.tools[0].function_declarations[6].parameters.properties[data].properties[children].items.properties[children].items: missing field. * Some MCP servers trigger this tool-calling error, but it only seems to occur when using Gemini LLMs. Is there a known workaround (within n8n)?",
+  "source_url": "https://community.n8n.io/t/gemini-and-ai-agent-tool-calling/158312",
+  "views": 126,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p047",
+  "title": "Catch multiple Emails from a date to a date",
+  "prompt": "Catch multiple Emails from a date to a date\n\nDescribe the problem/error/question I am new to n8n. I want to build a workflow that retrieves older emails through IMAP within a specific date range. My idea was to provide n8n, via the “Edit Fields” node, with a specific date range, for example from 05.04.2025 to 20.04.2025, along with the date at which it should stop and the number of emails it should fetch. This would then go through an “Edit Fields” node that adds days to the given dates (for example, adding 5 days to 05.04.2025 and 20.04.2025). After that, it would pass the data to the IMAP node. The main problem is that I can’t figure out how to loop the dates. The loop should add, for example, 5 days each time until it reaches the final date I specified in the Edit Fields node. I use an communtiy node for IMAP to get more options. https://www.npmjs.com/package/n8n-nodes-imap thats the communtiy node. The swich is for my logic. If",
+  "source_url": "https://community.n8n.io/t/catch-multiple-emails-from-a-date-to-a-date/291477",
+  "views": 123,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p048",
+  "title": "Executing code from a git repository",
+  "prompt": "Executing code from a git repository\n\nHello everybody and thanks for your work! Apologies if this topic exists, I did my best to search but couldn’t find it. I have some code in a Gitea repository which I would like to execute as part of my n8n workflow (self-hosted in a docker container). Right now I am using a git pull node and an execute_command node to run the script on the machine. The scripts mainly reference a software API and manipulate files. Is this the ideal way to do it? I also use code nodes for other things, but some things I really need to write and debug in my IDE… Thank you!",
+  "source_url": "https://community.n8n.io/t/executing-code-from-a-git-repository/296723",
+  "views": 122,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p049",
+  "title": "Help Needed: AI Automation in n8n Not Responding Accurately.",
+  "prompt": "Help Needed: AI Automation in n8n Not Responding Accurately.\n\nI’m really struggling to build an automation in n8n that acts as an AI consulting a helpdesk. I’m using Olama with the models Qwen-2.5 14B and Qwen-3.0 14B, but it’s just not working—responses are inaccurate, and it fails to answer the questions. I’ve tried adding a bank dictionary, vectorizing the data, and using Qdrant, but I’m still stuck. I would really appreciate any kind advice or best practices. I’m honestly feeling a bit lost here, so any help would mean a lot.",
+  "source_url": "https://community.n8n.io/t/help-needed-ai-automation-in-n8n-not-responding-accurately/289607",
+  "views": 121,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p050",
+  "title": "N8n to comfyui z-image",
+  "prompt": "N8n to comfyui z-image\n\nI am running n8n and ComfyUI locally. In this n8n workflow, everything works, but it is not getting prompts from the local folder. It should take the prompts from C:\\Users\\Whisp.n8n-files\\Images\\output_images_prompt\\*.txt and send them to ComfyUI Z Image Turbo to process. Then save the images here: C:\\Users\\Whisp.n8n-files\\Images\\output_images\\. it just generate random asian girl. , Can someone help me fix this? Thank you very much for your help in advance. this is my workflow json : { “name”: “ComfyUI Z-Image Turbo --Work Progress”, “nodes”: [ { “parameters”: {}, “id”: “f5a7f177-28c6-4ed7-8fef-59a95e43cc6e”, “name”: “Manual Trigger”, “type”: “n8n-nodes-base.manualTrigger”, “typeVersion”: 1, “position”: [ 0, 0 ] }, { “parameters”: { “fileSelector”: “C:\\Users\\Whisp\\.n8n-files\\Images\\output_images_prompt\\*.txt”, “options”: {} }, “id”: “1e4099fc-ded4-4ea1-a8a7-73b1d0cf6f45”, “name”: “Read A",
+  "source_url": "https://community.n8n.io/t/n8n-to-comfyui-z-image/296493",
+  "views": 120,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p051",
+  "title": "$ Looking for someone who can help me figure out the correct scraping workflow using Firecrawl",
+  "prompt": "$ Looking for someone who can help me figure out the correct scraping workflow using Firecrawl\n\nI’m using the ‘standard’ prebuilt n8n workflow for Firecrawl but it’s not outputting what I want. I’d like someone to look at it together. I don’t have a massive budget and I’d likely only an hour or so of help.",
+  "source_url": "https://community.n8n.io/t/looking-for-someone-who-can-help-me-figure-out-the-correct-scraping-workflow-using-firecrawl/295177",
+  "views": 119,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p052",
+  "title": "How to use Stripe as Paywall for Telegram bot workflow?",
+  "prompt": "How to use Stripe as Paywall for Telegram bot workflow?\n\nIs there a tutorial or workflow that teaches how to integrate Stripe as a Paywall for my Telegram Bot? I need to handle montly/yearly subscriptions so that the users can only access the main features of the bot if they paid and have a valid subscription. Anything I could look into? Information on your n8n setup n8n version: 2.25.7 Database (default: SQLite): Yes n8n EXECUTIONS_PROCESS setting (default: own, main): Running n8n via (Docker, npm, n8n cloud, desktop app): Docker Operating system: Linux Mint",
+  "source_url": "https://community.n8n.io/t/how-to-use-stripe-as-paywall-for-telegram-bot-workflow/299111",
+  "views": 118,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p053",
+  "title": "What is the best way to loop on condition?",
+  "prompt": "What is the best way to loop on condition?\n\nThis is my workflow i am calling a sub workflow which internally does api call am passing offset and max limit to sub workflow and then accumulating data and checking for has_more and looping back again . Am not sure is this the right way to do it, or if we have a better way to do it? [image] Screenshot 2026-05-18 at 7.56.28 PM 1272×646 225 KB",
+  "source_url": "https://community.n8n.io/t/what-is-the-best-way-to-loop-on-condition/296064",
+  "views": 117,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p054",
+  "title": "Looking for someone who has built AI personalized cold email automation",
+  "prompt": "Looking for someone who has built AI personalized cold email automation\n\nHi everyone, I want to know if anyone here has already built a workflow like this in n8n. Workflow idea: 1. Read leads from CRM or Google Sheets 2. Each lead has name, email, company name, and website 3. Automatically visit and scrape the company website 4. AI analyzes the business and understands what they do 5. AI writes a personalized cold email based on that website analysis 6. Email is automatically sent to the prospect 7. Follow-up emails are sent automatically if there is no reply 8. Reply detection stops the sequence if the lead is interested I am not asking if this can be built. I want to know if someone has ALREADY built something similar before. If yes, please share your workflow, demo, or experience. Thanks.",
+  "source_url": "https://community.n8n.io/t/looking-for-someone-who-has-built-ai-personalized-cold-email-automation/299382",
+  "views": 116,
+  "category": "help-me-build-my-workflow"
+ },
+ {
+  "id": "p055",
+  "title": "N8n or claude?",
+  "prompt": "N8n or claude?\n\nRecommended tool for an agent for a specific use case Here is the use case: A Commercial Agent (phase 1) Step 1 - Trigger - Slack form submitted and sent to Claude Step 2 - Agent in Claude - will pull data from Snowflake and Salesforce to come up with the output Step 3 - The agent will push the results to Workato Step 4 - Workato will push the result to the opportunity in Salesforce Architecture query: Is it possible to run a automated workflow and agent in Claude itself? Or would we need to utilise n8n for the automated orchestration layer ie Is this possible? Can the agent sit in claude (with system prompt and instructions) and is triggered each time a new Slack submission is submitted and pushed to the agent (via the Slack to Claude MCP) Tools attached to the agent ( Snowflake and SF MCP connectors to Claude) are called and used by the instructions Output from the agent is a JSON sent",
+  "source_url": "https://community.n8n.io/t/n8n-or-claude/296730",
+  "views": 115,
+  "category": "help-me-build-my-workflow"
+ }
+]

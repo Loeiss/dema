@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mon profil · Fluxo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <a class="logo" href="index.html">Flux<span>o</span></a>
+  <div class="links">
+    <a href="app.html">Créer</a>
+    <a href="projets.html">Mes automatisations</a>
+    <a href="securite.html">Sécurité</a>
+  </div>
+</nav>
+
+<div class="profwrap">
+  <aside class="prof-side">
+    <div class="prof-id">
+      <div class="av-big" id="avBig">?</div>
+      <div><b id="sideName">Mon compte</b><div class="small" id="sideMail"></div></div>
+    </div>
+    <nav class="prof-nav" id="profNav">
+      <a data-s="compte" class="active">Compte</a>
+      <a data-s="orga">Organisation</a>
+      <a data-s="platf">Plateformes</a>
+      <a data-s="prefs">Préférences</a>
+      <a data-s="secu">Sécurité</a>
+      <a data-s="abo">Abonnement et crédits</a>
+      <a data-s="api">Accès API</a>
+      <a data-s="affil">Programme d'affiliation</a>
+    </nav>
+  </aside>
+
+  <main class="prof-main">
+    <!-- COMPTE -->
+    <section data-p="compte">
+      <h2>Compte</h2>
+      <div class="card">
+        <label class="small">Nom complet</label>
+        <input type="text" id="fName" placeholder="Votre nom" style="margin:6px 0 14px">
+        <label class="small">Adresse email</label>
+        <input type="email" id="fMail" style="margin:6px 0 14px">
+        <button onclick="saveAccount()">Enregistrer</button>
+      </div>
+    </section>
+
+    <!-- ORGANISATION -->
+    <section data-p="orga" hidden>
+      <h2>Organisation</h2>
+      <div class="card">
+        <label class="small">Nom de l'organisation</label>
+        <input type="text" id="fOrg" placeholder="Mon entreprise" style="margin:6px 0 4px">
+        <button class="secondary" style="margin:8px 0 4px" onclick="saveOrg()">Enregistrer le nom</button>
+      </div>
+      <div class="card">
+        <b style="font-size:15px">Membres de l'équipe</b>
+        <p class="small" style="margin:4px 0 10px">Invitez vos collègues. Chaque invitation crée un lien réel à leur envoyer ; l'email automatique part au lancement.</p>
+        <div id="memberList"></div>
+        <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;max-width:560px">
+          <input type="email" id="inviteMail" placeholder="email@collegue.fr" style="flex:1;min-width:200px">
+          <select id="inviteRole" style="max-width:150px"><option>Membre</option><option>Admin</option></select>
+          <button onclick="inviteMember()">Inviter</button>
+        </div>
+        <div id="inviteResult" class="small" style="margin-top:12px"></div>
+      </div>
+    </section>
+
+    <!-- PLATEFORMES D'AUTOMATISATION -->
+    <section data-p="platf" hidden>
+      <h2>Plateformes d'automatisation</h2>
+      <p class="muted" style="margin-bottom:16px">Connectez vos plateformes. Fluxo y installe et y vérifie vos automatisations. Chaque connexion est validée en direct contre le vrai service, pas en apparence.</p>
+      <div id="platfCards"></div>
+      <div class="card" style="margin-top:14px">
+        <b style="font-size:15px">Connexions enregistrées</b>
+        <p class="small" style="margin:4px 0 10px">Votre email et vos clés API, donnés une seule fois, réutilisés à chaque automatisation. Tout reste dans votre navigateur.</p>
+        <div id="connVault"></div>
+      </div>
+    </section>
+
+    <!-- PRÉFÉRENCES -->
+    <section data-p="prefs" hidden>
+      <h2>Préférences</h2>
+      <div class="card">
+        <label class="small">Langue</label>
+        <select id="fLang" style="margin:6px 0 14px"><option>Français</option><option>English</option></select>
+        <label class="small">Fuseau horaire</label>
+        <select id="fTz" style="margin:6px 0 14px">
+          <option>Europe/Paris (UTC+1)</option><option>Europe/London (UTC+0)</option>
+          <option>America/New_York (UTC-5)</option><option>America/Los_Angeles (UTC-8)</option></select>
+        <label class="switch"><input type="checkbox" id="fNotif" checked> Recevoir les emails de notification (automatisation prête, erreurs...)</label>
+        <br><button style="margin-top:14px" onclick="savePrefs()">Enregistrer</button>
+      </div>
+    </section>
+
+    <!-- SÉCURITÉ -->
+    <section data-p="secu" hidden>
+      <h2>Sécurité</h2>
+      <div class="card">
+        <b style="font-size:15px">Mot de passe</b>
+        <p class="muted" style="margin:6px 0 12px">Modifiez votre mot de passe régulièrement.</p>
+        <button class="secondary" onclick="alert('Modification du mot de passe, disponible au lancement.')">Changer le mot de passe</button>
+      </div>
+      <div class="card">
+        <b style="font-size:15px">Double authentification (2FA)</b>
+        <p class="muted" style="margin:6px 0 12px">Ajoutez une couche de sécurité supplémentaire à votre compte.</p>
+        <label class="switch"><input type="checkbox" id="f2fa" onchange="toggle2fa()"> Activer la double authentification</label>
+        <div id="f2faZone" class="notice" style="margin-top:12px" hidden>Scannez le QR code avec votre application (Google Authenticator, Authy...). <span class="small">Configuration réelle disponible au lancement.</span></div>
+      </div>
+    </section>
+
+    <!-- ABONNEMENT ET CRÉDITS -->
+    <section data-p="abo" hidden>
+      <h2>Abonnement et crédits</h2>
+      <div class="card" style="text-align:center">
+        <p class="small" style="text-transform:uppercase;letter-spacing:1px;color:var(--muted)">Solde restant</p>
+        <p class="price" style="font-size:44px" id="balance">...</p>
+        <div class="bar"><div class="fill" id="fill"></div></div>
+      </div>
+      <div class="card">
+        <div class="costline"><span>Formule</span><span>Pro · 50 € / mois</span></div>
+        <div class="costline"><span>Crédits inclus</span><span>8 000 / mois</span></div>
+        <div class="costline"><span>Renouvellement</span><span>le 1er du mois</span></div>
+        <div style="margin-top:14px;display:flex;gap:10px"><button onclick="alert('Paiement disponible au lancement.')">Recharger</button><button class="secondary" onclick="resetCredits()">Réinitialiser (démo)</button></div>
+      </div>
+    </section>
+
+    <!-- ACCÈS API -->
+    <section data-p="api" hidden>
+      <h2>Accès API</h2>
+      <div class="card">
+        <p class="muted" style="margin-bottom:14px">Créez une clé API Fluxo pour piloter la création d'automatisations depuis vos propres outils. <b>Chaque clé a un nom</b>, sa valeur n'est affichée en clair qu'à la création, et vous pouvez la révoquer à tout moment.</p>
+        <div style="display:flex;gap:8px;margin-bottom:14px;max-width:520px">
+          <input type="text" id="keyName" placeholder="Nom de la clé (ex : Mon serveur, Zapier...)" style="flex:1">
+          <button class="primary" onclick="genApiKey()">Créer</button>
+        </div>
+        <div id="newKeyBox" class="notice" hidden style="font-size:13.5px"></div>
+        <div id="apiKeys"></div>
+        <p class="small" style="margin-top:12px">L'API publique sera activée au lancement, vos clés créées ici seront prêtes.</p>
+      </div>
+    </section>
+
+    <!-- AFFILIATION -->
+    <section data-p="affil" hidden>
+      <h2>Programme d'affiliation</h2>
+      <div class="card">
+        <p class="muted" style="margin-bottom:12px">Parrainez d'autres entreprises et gagnez <b>20 % de commission</b> sur leurs abonnements, à vie.</p>
+        <label class="small">Votre lien de parrainage</label>
+        <div style="display:flex;gap:8px;margin-top:6px"><input type="text" id="refLink" readonly style="flex:1"><button class="secondary" onclick="copyRef()">Copier</button></div>
+        <div class="grid" style="margin-top:18px">
+          <div class="card" style="text-align:center;margin:0"><div class="price" style="font-size:30px" data-affil>0</div><div class="small">Filleuls</div></div>
+          <div class="card" style="text-align:center;margin:0"><div class="price" style="font-size:30px" data-affil>0 €</div><div class="small">Gains ce mois</div></div>
+          <div class="card" style="text-align:center;margin:0"><div class="price" style="font-size:30px" data-affil>0 €</div><div class="small">Gains totaux</div></div>
+        </div>
+        <p class="small" style="margin-top:12px">Chaque personne qui s'inscrit via votre lien devient votre filleul, vos gains apparaissent ici dès son premier abonnement.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer></footer>
+<script src="layout.js"></script>
+<script>
+if(!localStorage.fluxo_user){ location.href='connexion.html'; }
+const $=id=>document.getElementById(id);
+const user=localStorage.fluxo_user||'';
+const name=localStorage.fluxo_name || user.split('@')[0];
+
+// header profil
+$('avBig').textContent=(name[0]||'?').toUpperCase();
+$('sideName').textContent=name; $('sideMail').textContent=user;
+$('fName').value=localStorage.fluxo_name||''; $('fMail').value=user;
+$('fOrg').value=localStorage.fluxo_org||'';
+if(localStorage.fluxo_tz) $('fTz').value=localStorage.fluxo_tz;
+$('refLink').value=location.origin+'/?ref='+btoa(user).replace(/=/g,'').slice(0,10);   // lien réel, il marche dès maintenant
+
+// navigation sections
+document.querySelectorAll('#profNav a').forEach(a=>a.onclick=()=>{
+  document.querySelectorAll('#profNav a').forEach(x=>x.classList.remove('active'));
+  a.classList.add('active');
+  document.querySelectorAll('.prof-main section').forEach(s=>s.hidden = s.dataset.p!==a.dataset.s);
+});
+
+// crédits
+const TOTAL=8000, bal=Math.max(0,+(localStorage.credits||TOTAL));
+$('balance').textContent=bal.toLocaleString('fr-FR');
+$('fill').style.width=Math.round(100*bal/TOTAL)+'%';
+
+function saveAccount(){ localStorage.fluxo_name=$('fName').value; toast('Compte enregistré.'); setTimeout(()=>location.reload(), 700); }
+function savePrefs(){ localStorage.fluxo_tz=$('fTz').value; toast('Préférences enregistrées.'); }
+function toggle2fa(){ $('f2faZone').hidden=!$('f2fa').checked; }
+function resetCredits(){ localStorage.credits=TOTAL; location.reload(); }
+function copyRef(){ navigator.clipboard.writeText($('refLink').value); toast('Lien copié.'); }
+function saveOrg(){ localStorage.fluxo_org=$('fOrg').value.trim(); toast('Organisation enregistrée.'); }
+async function api(path,body){ const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); return r.json(); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// ── Membres de l'équipe : invitation réelle (persistée) + lien à envoyer ──
+function members(){ try{ return JSON.parse(localStorage.fluxo_members||'[]'); }catch(e){ return []; } }
+function saveMembers(l){ localStorage.fluxo_members=JSON.stringify(l); }
+function renderMembers(){
+  const owner={name:name, email:user, role:'Propriétaire', status:'owner'};
+  const list=[owner, ...members()];
+  $('memberList').innerHTML=list.map((m,idx)=>{
+    const label=m.name||m.email||'?';
+    const sub=m.role+(m.status==='pending'?' · invitation en attente':'');
+    const rm=m.status==='owner'?'':'<button class="ghost" style="font-size:13px;color:#c0392b" onclick="removeMember('+(idx-1)+')">Retirer</button>';
+    return '<div class="member"><span class="av-mini">'+esc(label[0].toUpperCase())+'</span>'
+      +'<div style="flex:1;min-width:0"><b>'+esc(label)+'</b><div class="small">'+esc(sub)+'</div></div>'+rm+'</div>';
+  }).join('');
+}
+function inviteMember(){
+  const email=($('inviteMail').value||'').trim();
+  if(!/.+@.+\..+/.test(email)){ toast('Entrez un email valide.'); $('inviteMail').focus(); return; }
+  if(members().some(m=>m.email===email)||email===user){ toast('Cette personne est déjà dans l\'équipe.'); return; }
+  const token=btoa(email+':'+Date.now()).replace(/[^A-Za-z0-9]/g,'').slice(0,18);
+  const m={email, name:email.split('@')[0], role:$('inviteRole').value, status:'pending', token, invitedAt:new Date().toLocaleDateString('fr-FR')};
+  const l=members(); l.push(m); saveMembers(l); $('inviteMail').value=''; renderMembers();
+  const link=location.origin+'/?invite='+token;
+  $('inviteResult').innerHTML='Invitation créée pour <b>'+esc(email)+'</b>. '
+    +'L\'email automatique part au lancement ; en attendant, envoyez-lui ce lien :'
+    +'<br><input readonly value="'+esc(link)+'" style="margin-top:6px;font-size:12.5px" onclick="this.select()">';
+}
+function removeMember(i){ const l=members(); if(i<0||i>=l.length) return;
+  if(!confirm('Retirer '+(l[i].name||l[i].email)+' de l\'équipe ?')) return;
+  l.splice(i,1); saveMembers(l); renderMembers(); $('inviteResult').innerHTML=''; toast('Membre retiré.'); }
+renderMembers();
+
+// ── Plateformes d'automatisation : connexion + validation RÉELLE contre leur API ──
+const PLATFORMS=[
+  {kind:'n8n', name:'n8n', tag:'Déploiement complet',
+   desc:'Auto-hébergé ou n8n Cloud. Installation, vérification sur vos vraies données et mise à jour en place.',
+   fields:[{k:'url',label:'Adresse de votre n8n',ph:'https://votre-espace.app.n8n.cloud'},
+           {k:'key',label:'Clé API n8n (Réglages → API)',ph:'n8n_api_...'}]},
+  {kind:'make', name:'Make', tag:'Connexion validée',
+   desc:'Jeton validé en direct contre l\'API Make. L\'export de scénario prêt-à-importer arrive.',
+   fields:[{k:'token',label:'Jeton d\'API Make (Make : Profil → API)',ph:'Jeton API Make'},
+           {k:'zone',label:'Zone Make',type:'select',opts:['eu2','eu1','us1','us2']}]},
+  {kind:'zapier', name:'Zapier', tag:'Export guidé',
+   desc:'Zapier n\'a pas d\'API publique pour créer des Zaps : pas de déploiement automatique possible. Fluxo produit un guide de montage pas à pas.',
+   fields:[]}
+];
+function platforms(){ try{ return JSON.parse(localStorage.fluxo_platforms||'{}'); }catch(e){ return {}; } }
+function savePlatforms(o){ localStorage.fluxo_platforms=JSON.stringify(o); }
+function renderPlatforms(){
+  const state=platforms();
+  $('platfCards').innerHTML=PLATFORMS.map(p=>{
+    const c=state[p.kind];
+    const connected=c&&c.verifiedAt;
+    const pill=connected
+      ? '<span class="chip-ok" style="background:hsl(160 55% 93%);color:var(--ok);padding:3px 11px;border-radius:20px;font-size:12px;font-weight:600">Connecté</span>'
+      : '<span style="background:var(--card-2);color:var(--muted);padding:3px 11px;border-radius:20px;font-size:12px;font-weight:600">'+p.tag+'</span>';
+    let inner;
+    if(connected){
+      inner='<div class="small" style="margin:8px 0 12px">'+esc(c.detail||'Connecté.')+' <span class="muted">· depuis le '+esc(c.verifiedAt)+'</span></div>'
+        +'<button class="ghost" style="font-size:13.5px;color:#c0392b" onclick="disconnectPlatform(\''+p.kind+'\')">Déconnecter</button>';
+    } else if(p.kind==='zapier'){
+      inner='<div id="pf_zapier_status" class="small" style="margin-top:10px;color:var(--muted)">'+esc(p.desc)+'</div>';
+    } else {
+      const flds=p.fields.map(f=>{
+        if(f.type==='select'){
+          return '<label class="small" style="display:block;margin-top:8px">'+esc(f.label)+'</label>'
+            +'<select id="pf_'+p.kind+'_'+f.k+'" style="max-width:200px;margin-top:4px">'
+            +f.opts.map(o=>'<option>'+o+'</option>').join('')+'</select>';
+        }
+        return '<label class="small" style="display:block;margin-top:8px">'+esc(f.label)+'</label>'
+          +'<input type="text" id="pf_'+p.kind+'_'+f.k+'" placeholder="'+esc(f.ph||'')+'" style="margin-top:4px">';
+      }).join('');
+      inner=flds
+        +'<div style="margin-top:12px"><button onclick="verifyPlatform(\''+p.kind+'\')">Connecter et valider</button></div>'
+        +'<div id="pf_'+p.kind+'_status" class="small" style="margin-top:10px"></div>';
+    }
+    return '<div class="card" style="margin-top:14px">'
+      +'<div style="display:flex;align-items:center;justify-content:space-between;gap:10px">'
+        +'<b style="font-size:16px">'+esc(p.name)+'</b>'+pill+'</div>'
+      +'<p class="small" style="margin:6px 0 0">'+esc(p.desc)+'</p>'
+      +inner+'</div>';
+  }).join('');
+  // pré-remplir n8n depuis une connexion déjà posée ailleurs (rétro-compat)
+  const st=platforms();
+  if(!st.n8n && localStorage.fluxo_n8n_url && $('pf_n8n_url')){
+    $('pf_n8n_url').value=localStorage.fluxo_n8n_url; $('pf_n8n_key').value=localStorage.fluxo_n8n_key||'';
+  }
+}
+async function verifyPlatform(kind){
+  const p=PLATFORMS.find(x=>x.kind===kind); const cfg={};
+  p.fields.forEach(f=>{ const el=$('pf_'+kind+'_'+f.k); cfg[f.k]=el?el.value.trim():''; });
+  const st=$('pf_'+kind+'_status'); st.innerHTML='<span class="spin"></span> Validation en direct contre '+esc(p.name)+'...';
+  let d; try{ d=await api('platform-verify',{kind, config:cfg}); }catch(e){ st.textContent='Validation indisponible.'; return; }
+  if(d.ok===true){
+    const all=platforms(); all[kind]=Object.assign({}, cfg, {detail:d.detail, verifiedAt:new Date().toLocaleDateString('fr-FR')});
+    savePlatforms(all);
+    if(kind==='n8n'){ localStorage.fluxo_n8n_url=cfg.url; localStorage.fluxo_n8n_key=cfg.key; }
+    toast(d.label+' connecté.'); renderPlatforms();
+  } else if(d.ok===null){
+    st.innerHTML='<span style="color:var(--muted)">'+esc(d.detail||'')+'</span>';
+  } else {
+    st.innerHTML='<span style="color:#c0392b">'+esc(d.error||'Échec de connexion.')+'</span>';
+  }
+}
+function disconnectPlatform(kind){
+  const all=platforms(); delete all[kind]; savePlatforms(all);
+  if(kind==='n8n'){ localStorage.removeItem('fluxo_n8n_url'); localStorage.removeItem('fluxo_n8n_key'); }
+  renderPlatforms(); toast('Déconnecté.');
+}
+renderPlatforms();
+
+// ── Coffre de connexions : email + clés donnés une fois, réutilisés partout ──
+function _vaultObj(k){ try{ return JSON.parse(localStorage.getItem(k)||'{}'); }catch(e){ return {}; } }
+function _maskVal(v){ v=String(v||''); return v.length>6? v.slice(0,3)+'••••'+v.slice(-2) : '••••'; }
+function renderVault(){
+  const email=localStorage.fluxo_email||'';
+  const keys=_vaultObj('fluxo_keyvault');   // host -> {apiKey, authStyle}
+  const creds=_vaultObj('fluxo_credvault'); // type -> {field: value}
+  let h='';
+  h+='<div class="member"><div style="flex:1"><b>Email de livraison</b>'
+    +'<div class="small">'+(email?esc(email):'aucun encore, il sera capturé à votre première automatisation')+'</div></div>'
+    +(email?'<button class="ghost" style="font-size:13px;color:#c0392b" onclick="vaultForget(\'email\')">Oublier</button>':'')+'</div>';
+  const kEntries=Object.entries(keys);
+  if(kEntries.length){
+    h+=kEntries.map(([host,v])=>'<div class="member"><div style="flex:1;min-width:0"><b>'+esc(host)+'</b>'
+      +'<div class="small" style="font-family:ui-monospace,monospace">clé '+_maskVal(v.apiKey)+'</div></div>'
+      +'<button class="ghost" style="font-size:13px;color:#c0392b" onclick="vaultForget(\'key\',\''+esc(host)+'\')">Oublier</button></div>').join('');
+  }
+  const cEntries=Object.entries(creds);
+  if(cEntries.length){
+    h+=cEntries.map(([type,v])=>'<div class="member"><div style="flex:1;min-width:0"><b>'+esc(type)+'</b>'
+      +'<div class="small" style="font-family:ui-monospace,monospace">clé '+_maskVal(Object.values(v)[0])+'</div></div>'
+      +'<button class="ghost" style="font-size:13px;color:#c0392b" onclick="vaultForget(\'cred\',\''+esc(type)+'\')">Oublier</button></div>').join('');
+  }
+  if(!email && !kEntries.length && !cEntries.length){
+    h='<p class="small">Rien d\'enregistré pour l\'instant. Dès que vous donnez un email ou une clé API dans une automatisation, elle apparaît ici et se réutilise toute seule.</p>';
+  } else {
+    h+='<div style="margin-top:12px"><button class="secondary" style="font-size:13px" onclick="vaultForget(\'all\')">Tout oublier</button></div>';
+  }
+  $('connVault').innerHTML=h;
+}
+function vaultForget(kind, id){
+  if(kind==='email'){ localStorage.removeItem('fluxo_email'); }
+  else if(kind==='key'){ const v=_vaultObj('fluxo_keyvault'); delete v[id]; localStorage.fluxo_keyvault=JSON.stringify(v); }
+  else if(kind==='cred'){ const v=_vaultObj('fluxo_credvault'); delete v[id]; localStorage.fluxo_credvault=JSON.stringify(v); }
+  else if(kind==='all'){ if(!confirm('Oublier toutes les connexions enregistrées ?')) return;
+    localStorage.removeItem('fluxo_email'); localStorage.removeItem('fluxo_keyvault'); localStorage.removeItem('fluxo_credvault'); }
+  renderVault(); toast('Oubliée.');
+}
+renderVault();
+
+// ── Clés API : nommées, masquées, copiables, révocables ──
+function apiKeys(){ try{ return JSON.parse(localStorage.fluxo_apikeys||'[]'); }catch(e){ return []; } }
+function saveKeys(l){ localStorage.fluxo_apikeys=JSON.stringify(l); }
+function maskKey(k){ return k.slice(0,7)+'••••••••'+k.slice(-4); }
+function renderApiKeys(){
+  const list=apiKeys();
+  $('apiKeys').innerHTML=list.map((k,i)=>`<div class="member" style="gap:14px">
+      <div style="flex:1;min-width:0"><b style="font-size:14px">${(k.name||'Sans nom').replace(/</g,'&lt;')}</b>
+        <div class="small" style="font-family:ui-monospace,monospace">${maskKey(k.key)} · créée le ${k.date}</div></div>
+      <button class="ghost" style="font-size:13px" onclick="copyKey(${i})">Copier</button>
+      <button class="ghost" style="font-size:13px;color:var(--danger)" onclick="delKey(${i})">Révoquer</button>
+    </div>`).join('') || '<p class="small">Aucune clé pour l\'instant.</p>';
+}
+function copyKey(i){ navigator.clipboard.writeText(apiKeys()[i].key); toast('Clé copiée.'); }
+function delKey(i){
+  const k=apiKeys()[i];
+  if(!confirm('Révoquer la clé « '+(k.name||'Sans nom')+' » ? Les outils qui l\'utilisent perdront l\'accès.')) return;
+  const l=apiKeys(); l.splice(i,1); saveKeys(l); renderApiKeys(); toast('Clé révoquée.');
+}
+function genApiKey(){
+  const name=$('keyName').value.trim();
+  if(!name){ toast('Donnez un nom à la clé (ex : Mon serveur).'); $('keyName').focus(); return; }
+  const rand=()=>Math.random().toString(36).slice(2);
+  const k={name, key:'flx_'+(rand()+rand()+rand()).slice(0,32), date:new Date().toLocaleDateString('fr-FR')};
+  const l=apiKeys(); l.push(k); saveKeys(l); renderApiKeys(); $('keyName').value='';
+  const box=$('newKeyBox'); box.hidden=false;
+  box.innerHTML='<b>Clé créée.</b> Copiez-la maintenant, par sécurité elle ne sera plus affichée en clair :<br>'
+    +'<code style="font-family:ui-monospace,monospace;font-size:13px;word-break:break-all">'+k.key+'</code> '
+    +'<button class="ghost" style="font-size:13px" onclick="navigator.clipboard.writeText(\''+k.key+'\');toast(\'Clé copiée.\')">Copier</button>';
+}
+renderApiKeys();
+
+// ── Affiliation : lien réel + suivi des filleuls (ce navigateur) ──
+function refs(){ try{ return JSON.parse(localStorage.fluxo_refs||'[]'); }catch(e){ return []; } }
+(function initAffil(){
+  const n=refs().length;
+  const els=document.querySelectorAll('[data-affil]');
+  if(els.length>=3){ els[0].textContent=n; els[1].textContent=(n*10)+' €'; els[2].textContent=(n*10)+' €'; }
+})();
+</script>
+
+<style>
+.profwrap{max-width:1080px;margin:0 auto;display:flex;gap:40px;padding:40px 24px;align-items:flex-start}
+.prof-side{width:250px;flex-shrink:0;position:sticky;top:84px}
+.prof-id{display:flex;gap:12px;align-items:center;margin-bottom:22px;padding:0 6px}
+.prof-id b{font-size:15px;line-height:1.3;display:block}
+.av-big{width:46px;height:46px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:19px;flex-shrink:0}
+.prof-nav{display:flex;flex-direction:column;gap:2px}
+.prof-nav a{padding:9px 14px;border-radius:var(--r-sm);color:var(--ink);font-size:14.5px;cursor:pointer;transition:background .13s ease}
+.prof-nav a:hover{background:hsl(232 20% 95%);text-decoration:none}
+.prof-nav a.active{background:var(--accent-soft);color:var(--accent-ink);font-weight:600}
+.prof-main{flex:1;min-width:0}
+.prof-main h2{font-size:23px;margin-bottom:6px}
+.prof-main section>.card:first-of-type{margin-top:14px}
+.prof-main .card{padding:24px}
+.prof-main label.small{margin-top:2px}
+.prof-main input,.prof-main select{max-width:440px}
+.member{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line);margin-top:12px}
+.switch{display:flex;align-items:center;gap:10px;font-size:14.5px;cursor:pointer;padding:4px 0}
+.switch input{accent-color:var(--accent);width:16px;height:16px}
+.bar{height:10px;background:var(--line);border-radius:8px;overflow:hidden;margin-top:14px;max-width:420px;margin-left:auto;margin-right:auto}
+.fill{height:100%;background:var(--accent);border-radius:8px}
+@media(max-width:760px){.profwrap{flex-direction:column}.prof-side{width:auto;position:static}.prof-nav{flex-direction:row;flex-wrap:wrap}}
+</style>
+</body>
+</html>
