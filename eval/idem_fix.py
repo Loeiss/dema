@@ -144,10 +144,62 @@ def fix_idempotent_storage(wf: dict) -> int:
     return nfix
 
 
+def _exclusive_if_feeds(wf: dict, merge_name: str) -> bool:
+    """Vrai si les entrées du merge descendent des DEUX branches du même IF (branches
+    EXCLUSIVES : un item passe par l'une OU l'autre). Les recombiner exige 'append' —
+    'combine' apparie/croise des items DIFFÉRENTS (contacts mélangés, impairs jetés)."""
+    conns = wf.get("connections") or {}
+    types = {n.get("name"): (n.get("type") or "").lower() for n in wf.get("nodes") or []}
+    rev: dict = {}
+    for src, cc in conns.items():
+        for oi, outputs in enumerate(cc.get("main") or []):
+            for link in (outputs or []):
+                if link:
+                    rev.setdefault(link.get("node"), []).append((src, oi))
+
+    def _trace(node, hops=6):
+        cur = node
+        for _ in range(hops):
+            preds = rev.get(cur) or []
+            if len(preds) != 1:
+                return None
+            p, oi = preds[0]
+            if types.get(p, "").endswith(".if"):
+                return (p, oi)
+            cur = p
+        return None
+
+    origins = []
+    for src, _oi in rev.get(merge_name) or []:
+        if types.get(src, "").endswith(".if"):
+            o = None
+            # entrée branchée DIRECTEMENT sur l'IF : l'index de sortie est celui du lien
+            for s, cc in conns.items():
+                if s != src:
+                    continue
+                for oi2, outputs in enumerate(cc.get("main") or []):
+                    for link in (outputs or []):
+                        if link and link.get("node") == merge_name:
+                            o = (src, oi2)
+            origins.append(o)
+        else:
+            origins.append(_trace(src))
+    seen: dict = {}
+    for o in origins:
+        if not o:
+            continue
+        ifname, oi = o
+        if ifname in seen and seen[ifname] != oi:
+            return True
+        seen[ifname] = oi
+    return False
+
+
 def fix_merge_recombine(wf: dict) -> int:
-    """Merge en 'chooseBranch' avec >=2 entrées = recombinaison ratée (il jette toutes
-    les entrées sauf une). -> mode 'append'. Déterministe. Corrige exactement le bug
-    du workflow Lyon (le merge qui jetait les agences à email connu)."""
+    """Recombinaison de branches ratée -> mode 'append'. Deux classes (toutes vues sur
+    de vrais builds) : (1) 'chooseBranch' avec >=2 entrées (jette tout sauf une) ;
+    (2) 'combine' (positionnel ou combineAll = produit cartésien) alimenté par les deux
+    branches EXCLUSIVES d'un même IF (mélange des items différents, impairs perdus)."""
     conns = wf.get("connections") or {}
 
     def _inc(name):
@@ -164,10 +216,12 @@ def fix_merge_recombine(wf: dict) -> int:
         if not (n.get("type") or "").lower().endswith(".merge"):
             continue
         p = n.setdefault("parameters", {})
-        if str(p.get("mode")) == "chooseBranch" and _inc(n.get("name", "")) >= 2:
-            p["mode"] = "append"
-            p.pop("output", None)
-            p.pop("chooseBranchMode", None)
+        mode = str(p.get("mode"))
+        name = n.get("name", "")
+        hit = (mode == "chooseBranch" and _inc(name) >= 2) or \
+              (mode == "combine" and _exclusive_if_feeds(wf, name))
+        if hit:
+            n["parameters"] = {"mode": "append"}
             nfix += 1
     return nfix
 

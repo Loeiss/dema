@@ -124,13 +124,33 @@ def lint(wf: dict) -> list[dict]:
                         "msg": "un nœud frère du même type a un compte, pas celui-ci "
                                "-> omission du générateur, échec certain à l'exécution"})
 
-        # 4) MERGE : chooseBranch qui recombine plusieurs entrées -> jette les autres.
+        # 4) MERGE : chooseBranch qui recombine plusieurs entrées -> jette les autres ;
+        # et combine (positionnel/combineAll) sur les 2 branches EXCLUSIVES d'un IF ->
+        # mélange des items différents / produit cartésien (3e variante vue en réel).
         if t.endswith(".merge") and str(p.get("mode")) == "chooseBranch":
             inc = _incoming_count(wf, name)
             if inc >= 2:
                 out.append({"sev": "haut", "cls": "merge", "node": name,
                             "msg": f"merge chooseBranch avec {inc} entrées -> jette tout "
-                                   "sauf une (utiliser append/combine pour recombiner)"})
+                                   "sauf une (utiliser append pour recombiner)"})
+        if t.endswith(".merge") and str(p.get("mode")) == "combine":
+            try:
+                from idem_fix import _exclusive_if_feeds
+                if _exclusive_if_feeds(wf, name):
+                    out.append({"sev": "haut", "cls": "merge", "node": name,
+                                "msg": "merge 'combine' sur les 2 branches exclusives "
+                                       "d'un IF -> apparie/croise des items DIFFÉRENTS "
+                                       "(utiliser append)"})
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 4bis) NOM vs CONFIG : un nœud Sheets dont le nom promet une LECTURE mais dont
+        # l'opération est 'create' (vu 2x en réel : la dédup lisait un create cassé).
+        if (t.endswith(".googlesheets") and str(p.get("operation")) == "create"
+                and re.search(r"\b(lire|lecture|read|lis)\b", name, re.I)):
+            out.append({"sev": "haut", "cls": "config", "node": name,
+                        "msg": "le nom promet une LECTURE mais l'opération est 'create' "
+                               "-> la donnée attendue n'est jamais lue"})
 
         # 4bis) AUTO-RÉFÉRENCE : un nœud qui référence SON PROPRE nom dans ses
         # expressions ($('lui-même')) -> « Invalid expression » garanti à l'exécution.
