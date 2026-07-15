@@ -3707,6 +3707,49 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     return wf, report + gaps, len(fixes)
 
 
+_CRITIC_SYS = (
+    "Tu es le RELECTEUR d'un workflow n8n construit par un autre moteur. Ton seul "
+    "travail : trouver les INCOHÉRENCES que l'exécution de test ne peut pas voir "
+    "(le test remplace les déclencheurs par un webhook : leur cadence n'est jamais "
+    "exercée). Vérifie précisément :\n"
+    "1. DÉCLENCHEURS vs LOGIQUE — COMMENCE PAR ÇA : énumère CHAQUE déclencheur, écris "
+    "sa configuration EXACTE (triggerAtHour ? hoursInterval ? cronExpression ?) et "
+    "confronte-la mot à mot au nom du nœud, à la demande du client et aux fenêtres "
+    "temporelles du code aval. Pièges fréquents : « à 9h » configuré en hoursInterval "
+    "24 (≠ 9h) ; un filtre « 3 dernières heures » en aval branché sur un déclencheur "
+    "quotidien (21h de données jamais vues).\n"
+    "2. RÉFÉRENCES : chaque {{ $json.x }} — le nœud AMONT DIRECT porte-t-il vraiment "
+    "le champ x (attention aux branches IF/merge qui changent l'entrée) ? Chaque "
+    "$('Nom') existe-t-il et a-t-il forcément tourné avant ?\n"
+    "3. NOM vs CONFIG : un nœud dont le nom promet X fait-il X (lire ≠ envoyer) ?\n"
+    "4. COÛT : un nœud IA qui s'exécute par item en produisant N fois le même résultat "
+    "(il faut executeOnce + lire les données via $('Nom').all()).\n"
+    "Réponds UNIQUEMENT en JSON strict : {\"problemes\":[{\"noeud\":\"...\","
+    "\"probleme\":\"...\",\"correction\":\"...\"}]} — liste vide si rien. Ne signale "
+    "QUE des problèmes CERTAINS qui casseraient ou fausseraient le fonctionnement, "
+    "jamais des préférences de style.")
+
+
+def _coherence_review(wf: dict, ask: str, log, meter=None, model: str = FLASH) -> list:
+    """RELECTURE DE COHÉRENCE : le même modèle, réinvoqué en RELECTEUR (pas en
+    générateur) sur le workflow FINI. Attrape ce que ni le linter (motifs connus) ni
+    l'exécution (déclencheurs webhookifiés, une seule trajectoire) ne peuvent voir :
+    cadence des déclencheurs vs logique, champs perdus à travers les branches, nœud
+    IA exécuté N fois pour rien. Critiquer un artefact fini est une tâche bien plus
+    facile que ne pas se tromper en l'écrivant — même cerveau, autre métier."""
+    try:
+        prompt = (_CRITIC_SYS + "\n\nDEMANDE DU CLIENT :\n" + (ask or "")[:1500]
+                  + "\n\nWORKFLOW :\n" + json.dumps(wf, ensure_ascii=False)[:60000]
+                  + "\n\nUNIQUEMENT le JSON.")
+        raw = _gen_capped(prompt, model,
+                          on_usage=(meter.usage("fix") if meter else None), cap=120)
+        d = extract_json(raw) or {}
+        probs = d.get("problemes") or []
+        return [p for p in probs if p.get("noeud") and p.get("probleme")][:8]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 _LIVE_LOCK = threading.Lock()   # le petit VPS n8n encaisse UNE exécution réelle à la fois
 
 
@@ -3762,6 +3805,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         MAX_LOOPS = len(ladder)
         best = None       # (wf, report, fixes, n_bad)
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
+        _critic_used = False   # une seule régénération pilotée par la relecture (anti-boucle)
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
         meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
@@ -3852,6 +3896,29 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                    if x.get("status") == "ok")
                         log(f"Exécution réelle : {n_ok} étape(s) ont produit des "
                             "données, aucune erreur.")
+                    # RELECTURE DE COHÉRENCE : attrape ce que l'exécution ne peut pas
+                    # voir (cadence des déclencheurs webhookifiés, champs perdus...).
+                    log("Relecture de cohérence (déclencheurs, références, coûts)...")
+                    probs = _coherence_review(wf, f"{ask}\n{answers}", log, meter, model)
+                    if probs and not _critic_used:
+                        _critic_used = True
+                        log(f"Relecture : {len(probs)} incohérence(s) trouvée(s) — on "
+                            "corrige avant de livrer.")
+                        feedback = ("\n\n=== LA RELECTURE DE COHÉRENCE A TROUVÉ CES "
+                                    "PROBLÈMES ===\nCorrige-les EXACTEMENT et régénère "
+                                    "le workflow COMPLET (garde tout ce qui marchait) :\n"
+                                    + "\n".join(
+                                        f"- Nœud « {p['noeud']} » : {p['probleme'][:140]}"
+                                        + (f" -> {p['correction'][:120]}"
+                                           if p.get("correction") else "")
+                                        for p in probs))
+                        continue
+                    if probs:
+                        j["critic"] = probs
+                        log(f"Relecture : {len(probs)} point(s) restent à vérifier — "
+                            "signalés honnêtement :")
+                        for p in probs[:5]:
+                            log(f"  · {p['noeud']} : {p['probleme'][:110]}")
                     if keymiss:
                         log("Tout vert côté traitement. Reste seulement des comptes à "
                             "connecter (clés), signalés ci-dessous.")
