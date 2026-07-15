@@ -25,6 +25,21 @@ _NEEDS_CRED = (
     ".quickbooks", ".googlegemini", ".openai",
 )
 _TRIGGERS_SCHEDULED = (".scheduletrigger", ".cron", ".intervaltrigger")
+# Déclencheurs qui NE se répètent PAS (un seul run) : eux seuls sont exempts d'idempotence.
+_TRIGGERS_ONESHOT = (".manualtrigger", ".errortrigger", ".executeworkflowtrigger",
+                     ".formtrigger")
+
+
+def _is_recurring(types) -> bool:
+    """Un workflow est récurrent dès qu'un déclencheur peut se redéclencher : schedule,
+    cron, MAIS AUSSI gmailTrigger, *Trigger de polling, webhook... (tout sauf manuel/erreur).
+    Sinon la création d'une ressource de stockage se répète -> bug d'idempotence."""
+    for t in types:
+        if t.endswith(".cron"):
+            return True
+        if t.endswith("trigger") and not any(t.endswith(x) for x in _TRIGGERS_ONESHOT):
+            return True
+    return False
 
 
 def _is_external_http(n: dict) -> bool:
@@ -50,9 +65,7 @@ def lint(wf: dict) -> list[dict]:
     _has_find = any((n.get("type") or "").lower().endswith(".googledrive")
                     and str((n.get("parameters") or {}).get("operation")) == "search"
                     for n in nodes)
-    scheduled = any(t.endswith(_TRIGGERS_SCHEDULED[i]) for t in types
-                    for i in range(len(_TRIGGERS_SCHEDULED))
-                    if t.endswith(_TRIGGERS_SCHEDULED[i]))
+    scheduled = _is_recurring(types)
 
     for n in nodes:
         t = (n.get("type") or "").lower()

@@ -5,7 +5,18 @@ from __future__ import annotations
 
 import json
 
-_SCHED = (".scheduletrigger", ".cron", ".intervaltrigger")
+_ONESHOT = (".manualtrigger", ".errortrigger", ".executeworkflowtrigger", ".formtrigger")
+
+
+def _is_recurring(types) -> bool:
+    """Récurrent = un déclencheur qui peut se redéclencher (schedule, cron, gmailTrigger,
+    tout *Trigger de polling, webhook), tout sauf manuel/erreur -> l'idempotence s'applique."""
+    for t in types:
+        if t.endswith(".cron"):
+            return True
+        if t.endswith("trigger") and not any(t.endswith(x) for x in _ONESHOT):
+            return True
+    return False
 
 
 def _preds(conns, target):
@@ -22,8 +33,7 @@ def fix_idempotent_storage(wf: dict) -> int:
     nodes = wf["nodes"]
     conns = wf.setdefault("connections", {})
     types = [(n.get("type") or "").lower() for n in nodes]
-    scheduled = any(t.endswith(_SCHED) for t in types)
-    if not scheduled:
+    if not _is_recurring(types):
         return 0
     nfix = 0
     for C in list(nodes):

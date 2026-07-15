@@ -3562,19 +3562,23 @@ def _fix_missing_sibling_credential(wf: dict) -> int:
     du MÊME type en a un (ex : deux nodes Gemini, un seul relié -> le second plante à
     l'exécution). On recopie le credential du frère. httpRequest/webhook exclus (leur
     credential est légitimement optionnel/variable). Déterministe."""
+    def _real(cred: dict | None) -> bool:   # credential réellement branché (id non vide)
+        return any((v or {}).get("id") for v in (cred or {}).values())
+
     nfix = 0
     by_type: dict = {}
     for n in wf.get("nodes") or []:
         t = (n.get("type") or "").lower()
         if t.endswith(".httprequest") or t.endswith(".webhook"):
             continue
-        if n.get("credentials"):
+        if _real(n.get("credentials")):
             by_type.setdefault(n.get("type"), n["credentials"])
     for n in wf.get("nodes") or []:
         t = (n.get("type") or "").lower()
         if t.endswith(".httprequest") or t.endswith(".webhook"):
             continue
-        if n.get("type") in by_type and not n.get("credentials") and not n.get("disabled"):
+        # id vide (ex : {"googleSheetsOAuth2Api":{"id":"","name":".."}}) = à recopier aussi
+        if n.get("type") in by_type and not _real(n.get("credentials")) and not n.get("disabled"):
             src = by_type[n["type"]]
             n["credentials"] = {k: dict(v) for k, v in src.items()}
             nfix += 1
