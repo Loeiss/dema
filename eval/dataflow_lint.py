@@ -431,6 +431,123 @@ def dead_reads(wf: dict) -> list[dict]:
     return out
 
 
+_EMPTY_INIT = re.compile(r"^(0|0\.0|\[\s*\]|\{\s*\}|''|\"\"|``)$")
+# appels PURS (ne mutent pas un argument par référence) -> passer une var dedans n'est
+# pas une mutation. Tout autre appel avec la var en argument -> prudence (mutation possible).
+_PURE_CALLS = {"JSON", "Math", "String", "Number", "Boolean", "Array", "console",
+               "parseInt", "parseFloat", "isNaN", "stringify", "parse", "map", "filter",
+               "keys", "values", "entries", "isArray", "from", "max", "min", "round",
+               "floor", "ceil", "abs", "toISOString", "slice", "now", "length", "find",
+               "includes", "join", "split", "toLowerCase", "toUpperCase", "trim"}
+
+
+def _split_top(s: str, sep: str = ",") -> list:
+    out = []
+    depth = 0
+    start = 0
+    instr = None
+    for i, c in enumerate(s):
+        if instr:
+            if c == instr and s[i - 1] != "\\":
+                instr = None
+            continue
+        if c in "'\"`":
+            instr = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == sep and depth == 0:
+            out.append(s[start:i])
+            start = i + 1
+    out.append(s[start:])
+    return out
+
+
+def _empty_vars(code: str) -> dict:
+    """Variables déclarées avec un init VIDE/ZÉRO (0, [], {}, '')."""
+    out = {}
+    for m in re.finditer(r"\b(?:const|let|var)\s+([^;]+?);", code):
+        for part in _split_top(m.group(1)):
+            mm = re.match(r"\s*(\w+)\s*=\s*(.+)$", part.strip(), re.S)
+            if mm and _EMPTY_INIT.match(mm.group(2).strip()):
+                out[mm.group(1)] = mm.group(2).strip()
+    return out
+
+
+def _mutated(code: str, v: str) -> bool:
+    """La variable est-elle modifiée quelque part (réassignée, ++, +=, push/set/add, index,
+    ou passée à un appel non pur qui pourrait la muter par référence) ?"""
+    e = re.escape(v)
+    if re.search(rf"\b{e}\s*(?:\+\+|--)", code) or re.search(rf"(?:\+\+|--)\s*{e}\b", code):
+        return True
+    if re.search(rf"\b{e}\s*(?:\+|-|\*|/|%|&|\||\^|\?\?|&&|\|\|)=(?!=)", code):
+        return True
+    if re.search(rf"\b{e}\.(?:push|pop|shift|unshift|splice|fill|sort|reverse|set|add|"
+                 rf"delete|copyWithin|assign)\s*\(", code):
+        return True
+    if re.search(rf"\b{e}\s*\[[^\]]*\]\s*=(?!=)", code):
+        return True
+    if len(re.findall(rf"(?<![.\w]){e}\s*=(?!=)", code)) > 1:   # réassignation (>1 `v =`)
+        return True
+    for m in re.finditer(r"(\w+)\s*\(([^()]*)\)", code):        # passée à un appel non pur
+        if m.group(1) in _PURE_CALLS:
+            continue
+        if re.search(rf"(?<![.\w]){e}(?![.\w])", m.group(2)):
+            return True
+    return False
+
+
+def _output_vars(code: str) -> dict:
+    """clé de sortie json -> variable primaire, quand la valeur est une VARIABLE (pas un
+    littéral, pas un appel, pas une lecture de propriété)."""
+    out = {}
+    for block, _ in _json_blocks(code):
+        for seg in _split_top(block):
+            seg = seg.strip()
+            if not seg or seg.startswith("..."):
+                continue
+            m = re.match(r"^([A-Za-z_$][\w$]*)\s*:\s*(.+)$", seg, re.S)
+            if m:
+                val = m.group(2).strip()
+                head = re.split(r"\|\||\?\?", val)[0].strip()   # `v || 0` / `v ?? []`
+                mv = re.match(r"^([A-Za-z_$][\w$]*)$", head)
+                if mv and mv.group(1) not in ("true", "false", "null", "undefined"):
+                    out[m.group(1)] = mv.group(1)
+                continue
+            msh = re.match(r"^([A-Za-z_$][\w$]*)$", seg)         # raccourci { var }
+            if msh:
+                out[msh.group(1)] = msh.group(1)
+    return out
+
+
+def dead_aggregates(wf: dict) -> list[dict]:
+    """Défauts 'agrégat mort' : un nœud Code qui LIT tous ses items (.all()) sort une clé
+    liée à une variable déclarée VIDE/0 et JAMAIS modifiée -> le champ est toujours vide,
+    quel que soit l'entrée (récap/compteur figé). Bug SILENCIEUX (tout vert, sortie creuse).
+    Vu en réel : agrégateur CRM 'réparé' en le vidant (chaudsN/listeChauds/tousContacts=0/[])."""
+    out = []
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".code"):
+            continue
+        code = str((n.get("parameters") or {}).get("jsCode")
+                   or (n.get("parameters") or {}).get("code") or "")
+        if ".all()" not in code:                 # contexte d'agrégation : lit N items
+            continue
+        empt = _empty_vars(code)
+        if not empt:
+            continue
+        dead = [k for k, var in _output_vars(code).items()
+                if var in empt and not _mutated(code, var)]
+        if dead:
+            uniq = sorted(set(dead))
+            out.append({"sev": "haut", "cls": "dataflow", "node": n.get("name"),
+                        "msg": "sort la/les clé(s) " + ", ".join(uniq[:6]) + " figée(s) à "
+                        "vide/0 (jamais calculée(s) alors que le nœud lit tous les items) "
+                        "-> agrégat / récap toujours vide"})
+    return out
+
+
 if __name__ == "__main__":
     import glob
     import json
