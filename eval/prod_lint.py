@@ -62,9 +62,17 @@ def lint(wf: dict) -> list[dict]:
     _typed_with_cred = {n.get("type") for n in nodes if n.get("credentials")}
     # motif « trouver-ou-créer » présent (un nœud googleDrive de recherche) : dans ce cas
     # une création de Sheet est GARDÉE (create seulement si absent) -> plus un bug d'idempotence.
-    _has_find = any((n.get("type") or "").lower().endswith(".googledrive")
-                    and str((n.get("parameters") or {}).get("operation")) == "search"
-                    for n in nodes)
+    def _is_drive_search(n):
+        if not (n.get("type") or "").lower().endswith(".googledrive"):
+            return False
+        p = n.get("parameters") or {}
+        # n8n retire 'operation: search' à l'export (défaut de fileFolder) -> on reconnaît
+        # aussi le nœud par sa ressource fileFolder ou la présence d'une requête.
+        return (str(p.get("operation")) == "search"
+                or str(p.get("resource")).lower() == "filefolder"
+                or "queryString" in p or "searchMethod" in p)
+
+    _has_find = any(_is_drive_search(n) for n in nodes)
     scheduled = _is_recurring(types)
 
     for n in nodes:
