@@ -3744,6 +3744,37 @@ _CRITIC_SYS = (
     "jamais des préférences de style.")
 
 
+_CRED_INV_CACHE: dict = {"ts": 0, "types": []}
+
+
+def _n8n_cred_inventory() -> list:
+    """Types de credentials PRÉSENTS dans le n8n de vérification (GET /credentials,
+    n8n >= 2.8 ; repli silencieux sinon). C'est le contexte qui manquait au pipeline :
+    savoir quels comptes l'utilisateur possède permet de distinguer « compte à
+    connecter (légitime) » de « type de compte que l'utilisateur ne pourra JAMAIS
+    brancher en 1 clic » (ex : auth générique par en-tête alors qu'un App Token
+    HubSpot existe). Cache 10 min."""
+    if time.time() - _CRED_INV_CACHE["ts"] < 600:
+        return _CRED_INV_CACHE["types"]
+    key = os.environ.get("N8N_API_KEY", "")
+    if not key:
+        return []
+    try:
+        import ssl as _ssl
+        import urllib.request as _ur
+        gj = json.load(open(EVAL / "golden_creds.json"))
+        req = _ur.Request(gj["n8n_url"].rstrip("/") + "/api/v1/credentials?limit=100",
+                          headers={"X-N8N-API-KEY": key})
+        with _ur.urlopen(req, timeout=10,
+                         context=_ssl._create_unverified_context()) as r:
+            data = json.loads(r.read() or b"{}")
+        types = sorted({c.get("type") for c in (data.get("data") or []) if c.get("type")})
+        _CRED_INV_CACHE.update({"ts": time.time(), "types": types})
+        return types
+    except Exception:  # noqa: BLE001
+        return _CRED_INV_CACHE["types"]
+
+
 _PRECEDENT_CACHE: dict = {}
 
 
@@ -3800,8 +3831,20 @@ def _coherence_review(wf: dict, ask: str, log, meter=None, model: str = FLASH) -
     IA exécuté N fois pour rien. Critiquer un artefact fini est une tâche bien plus
     facile que ne pas se tromper en l'écrivant — même cerveau, autre métier."""
     try:
+        inv = _n8n_cred_inventory()
+        inv_block = ""
+        if inv:
+            inv_block = ("\n\n=== COMPTES DISPONIBLES DANS LE n8n DE L'UTILISATEUR ===\n"
+                         + ", ".join(inv)
+                         + "\nSi un nœud exige un type de compte ABSENT de cette liste "
+                         "alors qu'un type ÉQUIVALENT y figure pour le même service "
+                         "(ex : hubspotOAuth2Api demandé mais hubspotAppToken présent ; "
+                         "auth générique httpHeaderAuth vers api.hubapi.com alors qu'un "
+                         "compte HubSpot dédié existe), SIGNALE-le : l'utilisateur ne "
+                         "pourra jamais le connecter en 1 clic. Les comptes absents "
+                         "SANS équivalent sont légitimes (à créer au déploiement).")
         prompt = (_CRITIC_SYS + "\n\nDEMANDE DU CLIENT :\n" + (ask or "")[:1500]
-                  + _precedent_pack(wf)
+                  + _precedent_pack(wf) + inv_block
                   + "\n\nWORKFLOW :\n" + json.dumps(wf, ensure_ascii=False)[:60000]
                   + "\n\nUNIQUEMENT le JSON.")
         raw = _gen_capped(prompt, model,
