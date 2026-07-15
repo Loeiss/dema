@@ -3727,8 +3727,10 @@ _CRITIC_SYS = (
     "le champ x (attention aux branches IF/merge qui changent l'entrée) ? Chaque "
     "$('Nom') existe-t-il et a-t-il forcément tourné avant ?\n"
     "3. NOM vs CONFIG : un nœud dont le nom promet X fait-il X (lire ≠ envoyer) ?\n"
-    "4. COÛT : un nœud IA qui s'exécute par item en produisant N fois le même résultat "
-    "(il faut executeOnce + lire les données via $('Nom').all()).\n"
+    "4. COÛT : un nœud IA qui s'exécute par item en produisant N fois LE MÊME résultat "
+    "(prompt indépendant de l'item -> il faut executeOnce + lire via $('Nom').all()). "
+    "ATTENTION : si le prompt utilise les champs de l'item (score PAR contact, résumé "
+    "PAR article), l'exécution par item est CORRECTE — ne la signale pas.\n"
     "5. SORTIE IA : tout Code qui lit un nœud googleGemini doit lire "
     "content?.parts?.[0]?.text — lire json.content comme une chaîne donne "
     "'[object Object]' et des valeurs par défaut SILENCIEUSES (score 0, texte vide) : "
@@ -3737,6 +3739,54 @@ _CRITIC_SYS = (
     "\"probleme\":\"...\",\"correction\":\"...\"}]} — liste vide si rien. Ne signale "
     "QUE des problèmes CERTAINS qui casseraient ou fausseraient le fonctionnement, "
     "jamais des préférences de style.")
+
+
+_PRECEDENT_CACHE: dict = {}
+
+
+def _precedent_pack(wf: dict, cap_types: int = 8) -> str:
+    """VÉRIFICATION PAR PRÉCÉDENT : pour chaque type de nœud du build, un exemple de
+    configuration tiré d'un workflow PROUVÉ (exécuté tout-vert, recettes apprises).
+    C'est la méthode qui a trouvé le bug du parseur Gemini (comparer au corpus vérifié) :
+    le relecteur reçoit le précédent et signale les écarts qui changent le comportement.
+    Les types triviaux (code/if/set/merge...) sont exclus : leur config est propre au cas."""
+    _SKIP = ("code", "if", "set", "merge", "noop", "webhook", "scheduletrigger",
+             "splitinbatches", "splitout", "filter", "limit", "wait", "manualtrigger")
+    if not _PRECEDENT_CACHE:
+        try:
+            for line in open(EVAL / "recipes_learned.jsonl"):
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                for nd in (rec.get("skeleton") or {}).get("nodes") or []:
+                    t = nd.get("type") or ""
+                    prm = nd.get("params") or nd.get("parameters") or {}
+                    if t and prm and t not in _PRECEDENT_CACHE:
+                        _PRECEDENT_CACHE[t] = json.dumps(prm, ensure_ascii=False)[:450]
+        except Exception:  # noqa: BLE001
+            return ""
+    parts = []
+    seen = set()
+    for n in wf.get("nodes") or []:
+        t = n.get("type") or ""
+        short = t.split(".")[-1].lower()
+        if t in seen or any(short == s for s in _SKIP):
+            continue
+        seen.add(t)
+        if t in _PRECEDENT_CACHE:
+            parts.append(f"- {t} (config PROUVÉE en exécution réelle) : "
+                         f"{_PRECEDENT_CACHE[t]}")
+        if len(parts) >= cap_types:
+            break
+    if not parts:
+        return ""
+    return ("\n\n=== PRÉCÉDENTS PROUVÉS (mêmes types de nœuds, extraits de builds "
+            "exécutés tout-vert) ===\n" + "\n".join(parts)
+            + "\nCompare chaque nœud du workflow au précédent de son type : si sa "
+            "configuration s'en écarte d'une façon qui CHANGE LE COMPORTEMENT (autre "
+            "operation, champ clé absent ou vide, autre chemin de lecture de la "
+            "réponse), signale-le. Les différences de valeurs métier (titres, emails, "
+            "URLs) sont normales, ne les signale pas.")
 
 
 def _coherence_review(wf: dict, ask: str, log, meter=None, model: str = FLASH) -> list:
@@ -3748,6 +3798,7 @@ def _coherence_review(wf: dict, ask: str, log, meter=None, model: str = FLASH) -
     facile que ne pas se tromper en l'écrivant — même cerveau, autre métier."""
     try:
         prompt = (_CRITIC_SYS + "\n\nDEMANDE DU CLIENT :\n" + (ask or "")[:1500]
+                  + _precedent_pack(wf)
                   + "\n\nWORKFLOW :\n" + json.dumps(wf, ensure_ascii=False)[:60000]
                   + "\n\nUNIQUEMENT le JSON.")
         raw = _gen_capped(prompt, model,
