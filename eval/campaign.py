@@ -105,6 +105,15 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
         row["prod"] = sum(1 for x in _pd if x.get("sev") == "haut")
         row["prod_issues"] = [f"{x['node']}: [{x['cls']}] {x['msg'][:70]}"
                               for x in _pd if x.get("sev") == "haut"][:5]
+        # STOCKAGE du workflow construit -> re-notable à volonté avec n'importe quelle
+        # version du contrôleur, SANS reconstruire (c'est ce qui rend le test définitif).
+        try:
+            wfdir = HERE / "campaign_wf"
+            wfdir.mkdir(exist_ok=True)
+            (wfdir / f"{c['id']}.json").write_text(
+                json.dumps(d.get("workflow") or {}, ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            pass
         if live and (d.get("workflow") or {}).get("nodes"):
             try:
                 import sys as _sys
