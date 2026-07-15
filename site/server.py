@@ -4411,16 +4411,6 @@ class H(BaseHTTPRequestHandler):
                 self._send(cred_plan(body.get("workflow") or {}))
             elif p == "/api/export-client":
                 self._send(export_client(body.get("workflow") or {}))
-            elif p == "/api/n8n-list":
-                # IMPORT : liste des workflows du n8n de l'utilisateur (nom/id/actif
-                # uniquement) — proxy nécessaire, le navigateur ne peut pas appeler
-                # l'API n8n en direct (CORS). La clé transite, n'est jamais stockée.
-                st, d = n8n_api(body["n8n_url"], body["api_key"], "GET",
-                                "/workflows?limit=100")
-                wfs = [{"id": w.get("id"), "name": w.get("name"),
-                        "active": w.get("active")}
-                       for w in (d.get("data") or [])] if st == 200 else []
-                self._send({"workflows": wfs, "status": st})
             elif p == "/api/n8n-pull":
                 st, d = n8n_api(body["n8n_url"], body["api_key"], "GET",
                                 f"/workflows/{body['id']}")
@@ -4479,6 +4469,9 @@ class H(BaseHTTPRequestHandler):
                                           cfg.get("teamId"),
                                           body.get("goal") or ""))
             elif p == "/api/n8n-list":
+                # IMPORT : liste des workflows du n8n de l'utilisateur (nom/id/actif
+                # uniquement) — proxy nécessaire, le navigateur ne peut pas appeler
+                # l'API n8n en direct (CORS). La clé transite, n'est jamais stockée.
                 st, d = n8n_api(body["n8n_url"], body["api_key"], "GET",
                                 "/workflows?limit=100")
                 if st != 200:
