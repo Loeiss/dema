@@ -3754,6 +3754,23 @@ def _fix_sheets_append(wf: dict) -> int:
         return 0
 
 
+def _prod_high(wf: dict) -> list:
+    """Défauts prêt-pour-prod HAUTS (prod_lint) formatés comme des échecs de livraison.
+    Le contrôleur STATIQUE voit ce que l'exécution ne voit pas : bugs SILENCIEUX qui ne
+    plantent pas mais produisent la mauvaise chose (nœud « Lire » configuré en create,
+    merge qui mélange, idempotence, parseur Gemini creux...). Branché dans la barrière ->
+    chaque classe connue devient un verrou de livraison. Gratuit (aucun LLM)."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from prod_lint import lint as _pl
+        return [{"node": d.get("node"), "status": "error",
+                 "msg": "contrôle prêt-pour-prod : " + (d.get("msg") or "")[:120]}
+                for d in _pl(wf) if d.get("sev") == "haut"]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _deterministic_reheal(wf: dict) -> int:
     """Applique TOUTES les réparations déterministes structurelles au workflow et renvoie
     le nombre de corrections. Utilisé quand l'EXÉCUTION RÉELLE échoue : on tente de
@@ -4255,6 +4272,17 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     else:
                         log("Preuve d'idempotence indisponible (2e déploiement non "
                             "concluant) : signalé, on livre la 1re exécution vérifiée.")
+                # VERROU STATIQUE : le contrôleur prêt-pour-prod voit les bugs SILENCIEUX
+                # que l'exécution ne voit pas (create-au-lieu-de-lecture, merge qui
+                # mélange...). Ses défauts hauts comptent comme des échecs de livraison.
+                _pd = _prod_high(wf)
+                if _pd:
+                    known = {(d.get("node"), d.get("msg")) for d in live_bad}
+                    for d in _pd:
+                        if (d["node"], d["msg"]) not in known:
+                            live_bad.append(d)
+                    log(f"Contrôle prêt-pour-prod : {len(_pd)} défaut(s) structurel(s) "
+                        "détecté(s) (invisibles à l'exécution) — on corrige avant de livrer.")
                 # AUTO-GUÉRISON DÉTERMINISTE : avant de régénérer (lent, incertain, le
                 # modèle refait souvent la même erreur), on applique les réparations
                 # déterministes à CE workflow et on re-teste EN RÉEL. Fiable, gratuit —
@@ -4269,7 +4297,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         heal_err = ([e for e in (lvr_h.get("nodes") or [])
                                      if e.get("status") == "error"]
                                     if lvr_h and lvr_h.get("ran") else None)
-                        if lvr_h and lvr_h.get("ran") and not heal_err:
+                        if lvr_h and lvr_h.get("ran") and not heal_err and not _prod_high(healwf):
                             log("Auto-guérison réussie : exécution réelle propre après "
                                 "réparation déterministe, aucune régénération nécessaire.")
                             wf, lvr, live_bad, report = healwf, lvr_h, [], report

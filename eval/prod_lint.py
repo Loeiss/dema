@@ -175,6 +175,28 @@ def lint(wf: dict) -> list[dict]:
                                    "'[object Object]', valeurs par défaut silencieuses "
                                    "(score 0 / texte vide)"})
 
+        # 4quater) LECTURE APRÈS UN ENVOI : un nœud dont le PRÉDÉCESSEUR DIRECT est un
+        # envoi (gmail send, slack) lit $json.<champ métier> -> il récupère la RÉPONSE de
+        # l'envoi (messageId, threadId...), pas les données. Il faut référencer le nœud
+        # métier via $('Nom'). Classe vue en réel (Préparer lignes lisant la sortie Gmail).
+        if t.endswith((".code", ".googlesheets", ".gmail", ".googledrive")):
+            _txt = json.dumps(p, ensure_ascii=False)
+            for _pred in _preds_of(wf, name):
+                _pp = next((x.get("parameters") or {} for x in nodes
+                            if x.get("name") == _pred), {})
+                _pt = _type_of(wf, _pred)
+                _is_send = ((_pt.endswith(".gmail") and _pp.get("sendTo"))
+                            or (_pt.endswith(".slack")
+                                and str(_pp.get("select") or "channel")))
+                if _is_send and re.search(
+                        r"\$json\??\.(?!messageId|threadId|id\b|ts\b|labelIds|"
+                        r"success|sent)\w", _txt):
+                    out.append({"sev": "haut", "cls": "reference", "node": name,
+                                "msg": f"lit $json après l'envoi « {_pred} » -> récupère "
+                                       "sa réponse (messageId...), pas vos données ; "
+                                       "référencez le nœud métier via $('Nom')"})
+                    break
+
         # 5) RÉFÉRENCE NON GARDÉE : Code lisant $('X') sans try/catch -> lève
         # « hasn't been executed » si la branche X a produit 0 item.
         if t.endswith(".code"):
