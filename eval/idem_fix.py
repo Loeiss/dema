@@ -33,6 +33,11 @@ def fix_idempotent_storage(wf: dict) -> int:
             continue
         cname = C["name"]
         title = p.get("title") or "Feuille"
+        # TITRE DYNAMIQUE (expression / date) : on ne sait pas le mettre proprement dans
+        # une requête Drive -> on NE touche PAS (mieux vaut le laisser flagué honnêtement
+        # que le casser). On ne traite que le cas clair « même feuille fixe chaque run ».
+        if "{{" in str(title) or str(title).startswith("="):
+            continue
         pos = C.get("position") or [0, 0]
         # nœuds du motif « trouver-ou-créer »
         s_name = f"Trouver « {title} »"
