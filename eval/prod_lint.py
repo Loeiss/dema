@@ -280,8 +280,16 @@ def _structural_defects(wf: dict) -> list:
                     out.append({"sev": "haut", "cls": "structure", "node": nm,
                                 "msg": "nœud connecté à LUI-MÊME -> boucle infinie"})
     for n in nodes:
-        refs = set(re.findall(r"\$\(['\"]([^'\"]+)['\"]\)",
-                              json.dumps(n.get("parameters") or {}, ensure_ascii=False)))
+        params = n.get("parameters") or {}
+        # Le code des nœuds Code : on RETIRE les commentaires avant d'y chercher des $('X').
+        # Une réf dans un commentaire n'est PAS exécutée -> ce n'est pas une réf pendante
+        # (sinon un commentaire « // remplace $('MonNœud') » ferait un faux positif bloquant).
+        code = str(params.get("jsCode") or params.get("code") or "")
+        code = re.sub(r"/\*[\s\S]*?\*/", "", code)          # blocs /* ... */
+        code = re.sub(r"(?<!:)//[^\n]*", "", code)          # lignes // ... (préserve https://)
+        other = {k: v for k, v in params.items() if k not in ("jsCode", "code")}
+        text = code + " " + json.dumps(other, ensure_ascii=False)
+        refs = set(re.findall(r"\$\(['\"]([^'\"]+)['\"]\)", text))
         for r in refs:
             if r not in valid:
                 out.append({"sev": "haut", "cls": "structure", "node": n.get("name"),
