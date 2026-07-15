@@ -45,6 +45,11 @@ def lint(wf: dict) -> list[dict]:
     # Gemini, un seul relié). Sur un build pré-déploiement où AUCUN nœud d'un type n'a de
     # compte, c'est normal (les comptes se branchent au déploiement) -> on ne flague pas.
     _typed_with_cred = {n.get("type") for n in nodes if n.get("credentials")}
+    # motif « trouver-ou-créer » présent (un nœud googleDrive de recherche) : dans ce cas
+    # une création de Sheet est GARDÉE (create seulement si absent) -> plus un bug d'idempotence.
+    _has_find = any((n.get("type") or "").lower().endswith(".googledrive")
+                    and str((n.get("parameters") or {}).get("operation")) == "search"
+                    for n in nodes)
     scheduled = any(t.endswith(_TRIGGERS_SCHEDULED[i]) for t in types
                     for i in range(len(_TRIGGERS_SCHEDULED))
                     if t.endswith(_TRIGGERS_SCHEDULED[i]))
@@ -56,7 +61,8 @@ def lint(wf: dict) -> list[dict]:
 
         # 1) IDEMPOTENCE : créer une ressource de STOCKAGE dans un workflow récurrent
         # -> recréée vide chaque run, la dédup / mémoire d'état est cassée.
-        if scheduled and t.endswith(".googlesheets") and str(p.get("resource")) == "spreadsheet":
+        if (scheduled and t.endswith(".googlesheets")
+                and str(p.get("resource")) == "spreadsheet" and not _has_find):
             out.append({"sev": "haut", "cls": "idempotence", "node": name,
                         "msg": "crée un NOUVEAU Sheet à chaque exécution du cron "
                                "-> aucune mémoire d'un run à l'autre (dédup cassée)"})
