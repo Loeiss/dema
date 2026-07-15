@@ -132,6 +132,14 @@ def lint(wf: dict) -> list[dict]:
                             "msg": f"merge chooseBranch avec {inc} entrées -> jette tout "
                                    "sauf une (utiliser append/combine pour recombiner)"})
 
+        # 4bis) AUTO-RÉFÉRENCE : un nœud qui référence SON PROPRE nom dans ses
+        # expressions ($('lui-même')) -> « Invalid expression » garanti à l'exécution.
+        # Classe attrapée par la barrière de livraison sur son premier build.
+        if f"$('{name}')" in json.dumps(p, ensure_ascii=False):
+            out.append({"sev": "haut", "cls": "reference", "node": name,
+                        "msg": "le nœud référence son PROPRE nom dans ses expressions "
+                               "-> Invalid expression à l'exécution"})
+
         # 5) RÉFÉRENCE NON GARDÉE : Code lisant $('X') sans try/catch -> lève
         # « hasn't been executed » si la branche X a produit 0 item.
         if t.endswith(".code"):

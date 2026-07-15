@@ -378,6 +378,10 @@ _BUILD_SYS = (
     "- API PUBLIQUES INSTABLES : les API gratuites (Overpass, Nominatim...) renvoient par "
     "intermittence 429/504/406. Sur ces nodes httpRequest, mets retryOnFail:true, maxTries:5, "
     "waitBetweenTries:5000.\n"
+    "- JAMAIS D'AUTO-RÉFÉRENCE : un nœud ne référence JAMAIS son propre nom dans ses "
+    "expressions ($('son-propre-nom') = Invalid expression à l'exécution) ; il lit son "
+    "entrée via $json. Et un nœud Gmail qui LIT la boîte utilise resource message + "
+    "operation getAll (avec limit), PAS sendTo/subject (ça c'est l'envoi).\n"
     "UNIQUEMENT le JSON.")
 
 # Catalogue de modules Make aux identifiants VÉRIFIÉS sur de vrais exports (repo officiel
@@ -3703,6 +3707,32 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     return wf, report + gaps, len(fixes)
 
 
+_LIVE_LOCK = threading.Lock()   # le petit VPS n8n encaisse UNE exécution réelle à la fois
+
+
+def _live_gate(wf: dict, log) -> dict | None:
+    """BARRIÈRE DE LIVRAISON : exécute le workflow POUR DE VRAI (n8n doré, comptes de
+    test, données semées) AVANT de livrer. C'est le seul filet qui attrape ce que la
+    vérification build ne voit pas (mesuré : des builds « 0 erreur » échouent en réel).
+    Renvoie le rapport live_verify, ou None si l'exécution réelle est indisponible
+    (clé n8n absente) — on livre alors sur la vérification build en le disant."""
+    if not os.environ.get("N8N_API_KEY"):
+        log("Exécution réelle indisponible (clé n8n absente côté serveur) : "
+            "livraison sur vérification build seule.")
+        return None
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from live_verify import live_verify as _lv
+        log("Barrière de livraison : exécution RÉELLE du workflow (comptes de test)...")
+        with _LIVE_LOCK:
+            return _lv(wf)
+    except Exception as e:  # noqa: BLE001
+        log(f"Exécution réelle impossible ({str(e)[:70]}) : livraison sur "
+            "vérification build.")
+        return None
+
+
 def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None = None) -> None:
     """Build FIABLE : boucle fermée générer -> exécuter sur vraies données -> si un échec
     n'est PAS une clé manquante, régénérer en ciblant l'erreur, jusqu'au TOUT-VERT. On ne
@@ -3731,6 +3761,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         ladder = [SONNET, SONNET, OPUS] if big else BUILD_LADDER
         MAX_LOOPS = len(ladder)
         best = None       # (wf, report, fixes, n_bad)
+        _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
         meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
@@ -3795,12 +3826,47 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             if best is None or len(bad) < best[3]:
                 best = (wf, report, fixes, len(bad))
             if not bad:
-                if keymiss:
-                    log("Tout vert côté traitement. Reste seulement des comptes à "
-                        "connecter (clés), signalés ci-dessous.")
-                else:
-                    log("Tout vert : chaque étape a été exécutée et produit des données.")
-                break
+                # BARRIÈRE DE LIVRAISON : le build est vert -> exécution POUR DE VRAI
+                # avant de livrer. Un échec réel relance la boucle (régénération ciblée).
+                lvr = _live_gate(wf, log)
+                live_bad = []
+                if lvr is not None:
+                    if lvr.get("activation_refused"):
+                        live_bad = (lvr.get("nodes")
+                                    or [{"node": "workflow", "status": "error",
+                                         "msg": (lvr.get("msg")
+                                                 or "refus d'activation n8n")[:140]}])
+                    elif lvr.get("ran"):
+                        live_bad = [n for n in lvr.get("nodes") or []
+                                    if n.get("status") == "error"]
+                    else:
+                        log("Exécution réelle non concluante (déploiement) : signalé, "
+                            "on livre le build vérifié.")
+                # parmi les candidats verts au build, on retient celui qui a le MOINS
+                # d'échecs en exécution réelle (c'est lui qui sera livré)
+                if _gold is None or len(live_bad) < _gold[4]:
+                    _gold = (wf, report, fixes, lvr, len(live_bad))
+                if not live_bad:
+                    if lvr and lvr.get("ran"):
+                        n_ok = sum(1 for x in lvr.get("nodes") or []
+                                   if x.get("status") == "ok")
+                        log(f"Exécution réelle : {n_ok} étape(s) ont produit des "
+                            "données, aucune erreur.")
+                    if keymiss:
+                        log("Tout vert côté traitement. Reste seulement des comptes à "
+                            "connecter (clés), signalés ci-dessous.")
+                    else:
+                        log("Tout vert : chaque étape a été exécutée et produit des données.")
+                    break
+                log(f"Exécution réelle : {len(live_bad)} étape(s) en échec — on corrige "
+                    "avant de livrer.")
+                feedback = ("\n\n=== LE WORKFLOW A ÉTÉ EXÉCUTÉ POUR DE VRAI ET CES ÉTAPES "
+                            "ONT ÉCHOUÉ ===\nCorrige EXACTEMENT ces problèmes et régénère "
+                            "le workflow COMPLET (garde ce qui marchait) :\n"
+                            + "\n".join(f"- Étape « {r.get('node')} » : "
+                                        f"{(r.get('msg') or '')[:140]}"
+                                        for r in live_bad[:8]))
+                continue
             # feedback CIBLÉ pour la régénération : les vraies erreurs, node par node,
             # avec une consigne explicite pour les cas fréquents (URL vide/injoignable)
             def _hint(r):
@@ -3842,8 +3908,31 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             j["done"] = True
             return
 
+        # BARRIÈRE : si des candidats verts au build ont été exécutés en réel, on livre
+        # celui qui a le MOINS d'échecs réels, et ses échecs restants entrent dans le
+        # rapport (l'exécution réelle fait autorité sur la vérification build).
+        if _gold is not None:
+            wf, report, fixes, _lvr, _n_live = _gold
+            best = (wf, report, fixes, 0)
+            j["live"] = _lvr
+            if _n_live:
+                log(f"L'exécution réelle signale encore {_n_live} étape(s) en échec — "
+                    "listées honnêtement dans le résultat.")
+                _byname = {r0.get("node"): r0 for r0 in report}
+                for _nd in (_lvr or {}).get("nodes") or []:
+                    if _nd.get("status") != "error":
+                        continue
+                    _msg = "exécution réelle : " + (_nd.get("msg") or "")[:120]
+                    _tgt = _byname.get(_nd.get("node"))
+                    if _tgt is not None:
+                        _tgt["status"] = "error"
+                        _tgt["msg"] = _msg
+                    else:
+                        report.append({"node": _nd.get("node"), "status": "error",
+                                       "msg": _msg})
         wf, report, fixes, n_bad = best
         bad, keymiss = _exec_split(report)
+        n_bad = len(bad)
         j["exec"] = report
         j["workflow"] = wf
         j["modules"] = describe_modules(wf)

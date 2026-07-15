@@ -119,9 +119,12 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
                 import sys as _sys
                 _sys.path.insert(0, str(HERE))
                 from live_verify import live_verify
-                with live_lock:
-                    lv = live_verify(d["workflow"])
-                    time.sleep(3)
+                if isinstance(d.get("live"), dict):   # la barrière serveur a déjà exécuté
+                    lv = d["live"]
+                else:
+                    with live_lock:
+                        lv = live_verify(d["workflow"])
+                        time.sleep(3)
                 lnodes = lv.get("nodes") or []
                 row["live"] = {
                     "ran": lv.get("ran"),
