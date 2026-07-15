@@ -2428,6 +2428,44 @@ def _client_cred_index(url: str, key: str) -> dict:
     return idx
 
 
+def _svc_name(cred_type: str) -> str:
+    """Type de credential n8n -> nom de service lisible (gmailOAuth2 -> Gmail)."""
+    special = {"googlePalmApi": "Gemini", "hubspotAppToken": "HubSpot",
+               "hubspotApi": "HubSpot", "slackApi": "Slack", "notionApi": "Notion",
+               "telegramApi": "Telegram", "airtableTokenApi": "Airtable",
+               "stripeApi": "Stripe", "quickBooksOAuth2Api": "QuickBooks",
+               "openAiApi": "OpenAI"}
+    if cred_type in special:
+        return special[cred_type]
+    base = (cred_type or "").replace("OAuth2Api", "").replace("OAuth2", "") \
+        .replace("TokenApi", "").replace("AppToken", "").replace("Api", "")
+    base = base.replace("google", "Google ") if base.lower().startswith("google") else base
+    return base[:1].upper() + base[1:] if base else cred_type
+
+
+def _available_accounts_block(url: str, key: str) -> str:
+    """Contexte de GÉNÉRATION : les services que l'utilisateur a DÉJÀ connectés dans son
+    n8n (étiquettes seulement). Le générateur préfère ces outils quand la demande
+    n'impose rien. C'est l'adaptation à sa stack, sans jamais voir un secret."""
+    try:
+        idx = _client_cred_index(url, key)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not idx:
+        return ""
+    # on ignore les types d'AUTH génériques (pas des services) : httpHeaderAuth,
+    # httpQueryAuth, httpMultipleHeadersAuth, oAuth2Api nu...
+    _noise = ("httpheaderauth", "httpqueryauth", "httpmultipleheadersauth",
+              "httpbasicauth", "httpdigestauth", "httpcustomauth", "oauth2api")
+    names = sorted({_svc_name(t) for t in idx
+                    if t and t.lower() not in _noise})
+    return ("\n\n=== COMPTES DÉJÀ CONNECTÉS DANS LE n8n DE L'UTILISATEUR ===\n"
+            + ", ".join(names)
+            + "\nQuand la demande n'impose PAS un outil précis (canal de notification, "
+            "stockage, tableur...), PRÉFÈRE ces services-là. N'utilise pas un service "
+            "que l'utilisateur n'a pas si l'un de ceux-ci fait le travail.")
+
+
 def reconcile_credentials(url: str, key: str, wf: dict) -> list:
     """AU DÉPLOIEMENT : on connaît enfin le n8n DU CLIENT. Pour chaque nœud à compte
     non branché, si le client possède déjà un compte du bon type — ou d'un type
@@ -3706,14 +3744,16 @@ def _fix_merge_recombine(wf: dict) -> int:
 
 def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                 sources: list, feedback: str, log, model: str = FLASH,
-                on_wf=None, meter=None, deadline: float | None = None) -> tuple[dict, list, int]:
+                on_wf=None, meter=None, deadline: float | None = None,
+                avail: str = "") -> tuple[dict, list, int]:
     """UN cycle génération -> réparation déterministe -> exécution/réparation sur vraies
     données. Renvoie (workflow, exec_report, nb_fixes). wf={} si la génération échoue.
     `model` : modèle de génération (Flash par défaut, escaladé par la cascade si besoin).
+    `avail` : bloc des comptes déjà connectés chez l'utilisateur (adaptation à sa stack).
     `on_wf(wf)` : appelé DÈS que la structure est prête (avant la vérification, la partie
     longue) -> l'aperçu se dessine en temps réel côté client pendant qu'on vérifie."""
     prompt = (f"{_BUILD_SYS}\n\n{_KNOW_FULL}\n\n=== EXEMPLES VÉRIFIÉS ===\n{recipes}"
-              f"{shape}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n=== DEMANDE + RÉPONSES ===\n"
+              f"{shape}{avail}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n=== DEMANDE + RÉPONSES ===\n"
               f"{ask}\n{answers}{feedback}\n\nUNIQUEMENT le JSON du workflow.")
     wf = None
     for _att in range(2):
@@ -4010,7 +4050,8 @@ def _idem_violations(wf: dict, lvr2: dict | None) -> list:
     return out
 
 
-def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None = None) -> None:
+def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None = None,
+              client_n8n: dict | None = None) -> None:
     """Build FIABLE : boucle fermée générer -> exécuter sur vraies données -> si un échec
     n'est PAS une clé manquante, régénérer en ciblant l'erreur, jusqu'au TOUT-VERT. On ne
     livre que quand chaque étape produit vraiment des données, ou que le seul blocage
@@ -4028,6 +4069,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         shape = _shape_block(sources or [])
         if shape:
             log("Forme réelle des données récupérée, le traitement sera écrit dessus.")
+        # ADAPTATION À LA STACK : si l'utilisateur a connecté son n8n, on préfère les
+        # services qu'il a DÉJÀ (étiquettes seulement, aucun secret lu).
+        avail = ""
+        if client_n8n and client_n8n.get("url") and client_n8n.get("key"):
+            avail = _available_accounts_block(client_n8n["url"], client_n8n["key"])
+            if avail:
+                _svcs = avail.split("===\n", 1)[-1].split("\n", 1)[0]
+                log(f"Adapté à vos comptes déjà connectés : {_svcs[:120]}")
 
         # GROS PROCESS -> moteur renforcé D'EMBLÉE. Mesuré (Collecticity, 25-40 nœuds,
         # passages 3-5) : Flash est fiable jusqu'à ~15 nœuds ; au-delà sa variance produit
@@ -4096,7 +4145,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 j["preview"] = True
             wf, report, fixes = _build_once(ask, answers, plan, recipes, shape,
                                             sources or [], feedback, log, model, _publish,
-                                            meter=meter, deadline=deadline)
+                                            meter=meter, deadline=deadline, avail=avail)
             if not wf:
                 log("Génération incomplète, nouvelle tentative...")
                 continue
@@ -4646,9 +4695,13 @@ class H(BaseHTTPRequestHandler):
                 JOBS[job] = {"log": "Démarrage de l'usine...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
                              "exec": []}
+                _cn8n = None
+                if body.get("n8n_url") and body.get("api_key"):
+                    _cn8n = {"url": body["n8n_url"], "key": body["api_key"]}
                 threading.Thread(target=run_build, args=(
                     job, body["ask"], body.get("answers", ""),
-                    body.get("plan", ""), body.get("sources") or []), daemon=True).start()
+                    body.get("plan", ""), body.get("sources") or [], _cn8n),
+                    daemon=True).start()
                 self._send({"job": job})
             elif p == "/api/repair":
                 job = "job" + str(len(JOBS) + 1)

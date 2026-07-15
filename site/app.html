@@ -703,7 +703,8 @@ async function build(){
   let answers=answersString();
   saveEmailFrom($('ask').value+' '+answers);
   if(!/@/.test(answers) && localStorage.fluxo_email) answers += ' | email: '+localStorage.fluxo_email;
-  const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, sources:window._sources||[]});
+  const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, sources:window._sources||[],
+    n8n_url:localStorage.fluxo_n8n_url||'', api_key:localStorage.fluxo_n8n_key||''});
   if(seq !== window._buildSeq) return;   // un build plus récent a démarré pendant l'attente -> on abandonne celui-ci
   window._job=d.job;
   poll(d.job, seq);
