@@ -59,7 +59,9 @@ def lint(wf: dict) -> list[dict]:
     # nœud du même type SANS credential est une vraie omission du générateur (ex : deux
     # Gemini, un seul relié). Sur un build pré-déploiement où AUCUN nœud d'un type n'a de
     # compte, c'est normal (les comptes se branchent au déploiement) -> on ne flague pas.
-    _typed_with_cred = {n.get("type") for n in nodes if n.get("credentials")}
+    def _real_cred(c):   # credential réellement branché (id non vide)
+        return any((v or {}).get("id") for v in (c or {}).values())
+    _typed_with_cred = {n.get("type") for n in nodes if _real_cred(n.get("credentials"))}
     # motif « trouver-ou-créer » présent (un nœud googleDrive de recherche) : dans ce cas
     # une création de Sheet est GARDÉE (create seulement si absent) -> plus un bug d'idempotence.
     def _is_drive_search(n):
@@ -90,6 +92,22 @@ def lint(wf: dict) -> list[dict]:
         if scheduled and str(p.get("operation")) == "create" and t.endswith((".googledocs", ".notion", ".airtable")):
             out.append({"sev": "haut", "cls": "idempotence", "node": name,
                         "msg": "crée une ressource à chaque run du cron -> état non persistant"})
+        # DOSSIER Drive créé à chaque run (cas Cofrex) : encombre le Drive de dossiers vides.
+        if (scheduled and t.endswith(".googledrive")
+                and str(p.get("resource")) == "folder"
+                and str(p.get("operation") or "create") == "create"):
+            out.append({"sev": "haut", "cls": "idempotence", "node": name,
+                        "msg": "crée un dossier Drive à chaque run du cron -> dossiers "
+                               "vides qui s'accumulent"})
+
+        # CREDENTIAL À ID VIDE alors qu'un FRÈRE du même type en a un vrai (incohérence
+        # du générateur, cas freelance) -> échec certain. Un build où AUCUN nœud du type
+        # n'a de compte = pré-déploiement légitime, pas flagué.
+        if (n.get("type") in _typed_with_cred and not _real_cred(n.get("credentials"))
+                and n.get("credentials")):
+            out.append({"sev": "haut", "cls": "credential", "node": name,
+                        "msg": "compte présent mais VIDE alors qu'un nœud du même type "
+                               "en a un -> omission, le nœud échoue à l'exécution"})
 
         # 2) RETRY : tout appel HTTP externe sans réessai casse au premier 429/5xx/timeout.
         if _is_external_http(n) and not n.get("retryOnFail"):
