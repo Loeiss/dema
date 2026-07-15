@@ -3486,7 +3486,8 @@ def _fix_drive_defaults(wf: dict) -> int:
             continue
         p = n.setdefault("parameters", {})
         op = str(p.get("operation") or "")
-        if op in ("upload", "createFromText", "copy", "move"):
+        # 'create' inclus : création de DOSSIER (resource=folder) qui exige aussi un driveId.
+        if op in ("upload", "createFromText", "copy", "move", "create"):
             if not p.get("driveId"):
                 p["driveId"] = {"__rl": True, "mode": "list", "value": "My Drive",
                                 "cachedResultName": "My Drive"}
@@ -3594,6 +3595,17 @@ def _fix_idempotent_storage(wf: dict) -> int:
         return 0
 
 
+def _fix_merge_recombine(wf: dict) -> int:
+    """Merge 'chooseBranch' avec >=2 entrées (jette une branche) -> 'append'. Déterministe."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_merge_recombine as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                 sources: list, feedback: str, log, model: str = FLASH,
                 on_wf=None, meter=None, deadline: float | None = None) -> tuple[dict, list, int]:
@@ -3646,6 +3658,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     if _fix_idempotent_storage(wf):
         log("Idempotence : création de feuille convertie en « trouver-ou-créer » "
             "(la feuille n'est plus recréée à chaque run, la mémoire d'état est préservée).")
+    if _fix_merge_recombine(wf):
+        log("Merge recombinant corrigé (append au lieu de chooseBranch qui jetait une branche).")
     if _fix_stale_year(wf):
         log("Année en dur remplacée par l'année courante dynamique (ne périme jamais).")
     nexpr = _fix_expression_prefix(wf)
@@ -4014,6 +4028,7 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_missing_sibling_credential(wf)
     _fix_flaky_http_retry(wf)
     _fix_idempotent_storage(wf)
+    _fix_merge_recombine(wf)
     _fix_stale_year(wf)
     if _fix_expression_prefix(wf):
         log("Expression(s) préfixée(s) '=' (correction n8n).")

@@ -32,27 +32,30 @@ def fix_idempotent_storage(wf: dict) -> int:
         if not (t.endswith(".googlesheets") and str(p.get("resource")) == "spreadsheet"):
             continue
         cname = C["name"]
-        title = p.get("title") or "Feuille"
-        # TITRE DYNAMIQUE (expression / date) : on ne sait pas le mettre proprement dans
-        # une requête Drive -> on NE touche PAS (mieux vaut le laisser flagué honnêtement
-        # que le casser). On ne traite que le cas clair « même feuille fixe chaque run ».
-        if "{{" in str(title) or str(title).startswith("="):
-            continue
+        title = str(p.get("title") or "Feuille")
+        # TITRE : statique -> requête Drive littérale ; DYNAMIQUE (expression / date) ->
+        # requête construite comme une EXPRESSION n8n (le {{ }} du titre s'évalue dans la
+        # requête), pour que la recherche vise exactement le même nom que la création.
+        _dyn = "{{" in title or title.startswith("=")
+        _inner = title[1:] if title.startswith("=") else title
+        _qs = (f"=name = '{_inner}' and mimeType = "
+               "'application/vnd.google-apps.spreadsheet' and trashed = false") if _dyn else (
+               f"name = '{title}' and mimeType = "
+               "'application/vnd.google-apps.spreadsheet' and trashed = false")
         pos = C.get("position") or [0, 0]
-        # nœuds du motif « trouver-ou-créer »
-        s_name = f"Trouver « {title} »"
-        r_name = f"Id « {title} » (résolu)"
-        if_name = f"« {title} » existe ?"
-        merge_name = f"Feuille « {title} » (id)"
+        # NOMS SÛRS : jamais le titre dedans (un {{ }} dans un nom de nœud casse
+        # l'analyseur quand on écrit $('...')). Index pour l'unicité.
+        k = nfix + 1
+        s_name = f"Trouver feuille {k}"
+        r_name = f"Id feuille {k}"
+        if_name = f"Feuille {k} existe ?"
+        merge_name = f"Feuille (id) {k}"
         search = {
             "id": f"idem-search-{nfix}", "name": s_name,
             "type": "n8n-nodes-base.googleDrive", "typeVersion": 3,
             "position": [pos[0] - 500, pos[1]], "alwaysOutputData": True,
             "parameters": {"resource": "fileFolder", "operation": "search",
-                           "searchMethod": "query",
-                           "queryString": f"name = '{title}' and mimeType = "
-                                          "'application/vnd.google-apps.spreadsheet' "
-                                          "and trashed = false",
+                           "searchMethod": "query", "queryString": _qs,
                            "returnAll": False, "limit": 1, "filter": {}, "options": {}},
         }
         # RÉDUIT la recherche à UN SEUL item (sinon l'item fantôme d'alwaysOutputData
@@ -119,6 +122,34 @@ def fix_idempotent_storage(wf: dict) -> int:
                 continue
             n["parameters"] = _rew(n.get("parameters") or {})
         nfix += 1
+    return nfix
+
+
+def fix_merge_recombine(wf: dict) -> int:
+    """Merge en 'chooseBranch' avec >=2 entrées = recombinaison ratée (il jette toutes
+    les entrées sauf une). -> mode 'append'. Déterministe. Corrige exactement le bug
+    du workflow Lyon (le merge qui jetait les agences à email connu)."""
+    conns = wf.get("connections") or {}
+
+    def _inc(name):
+        c = 0
+        for _src, cc in conns.items():
+            for o in (cc.get("main") or []):
+                for link in (o or []):
+                    if link and link.get("node") == name:
+                        c += 1
+        return c
+
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".merge"):
+            continue
+        p = n.setdefault("parameters", {})
+        if str(p.get("mode")) == "chooseBranch" and _inc(n.get("name", "")) >= 2:
+            p["mode"] = "append"
+            p.pop("output", None)
+            p.pop("chooseBranchMode", None)
+            nfix += 1
     return nfix
 
 
