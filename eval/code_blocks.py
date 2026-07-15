@@ -102,6 +102,27 @@ BLOCKS: list[dict] = [
             "return out;"
         ),
     },
+    {
+        "key": "idem_storage",
+        "keywords": ["sheet", "feuille", "spreadsheet", "tableur", "google sheets",
+                     "drive", "google doc", "stockage", "idempot", "mémoire", "memoire",
+                     "dédup", "dedup", "relance", "log", "journal", "historique",
+                     "enregistr", "sauvegard", "archiv", "base de données", "crm"],
+        "title": "Stockage récurrent (Sheet) — NE construis PAS le trouver-ou-créer toi-même",
+        "invariant": "un seul create simple ; le système ajoute la recherche/IF/merge prouvés",
+        "code": (
+            "// STOCKAGE IDEMPOTENT : écris UN SEUL nœud de création SIMPLE, et RIEN d'autre :\n"
+            "//   googleSheets { resource: 'spreadsheet', operation: 'create', title: '<nom>' }\n"
+            "// N'AJOUTE PAS toi-même : recherche Drive, IF « existe ? », merge, nœud « Id\n"
+            "// feuille », createFromText, resolver. Le système construit le motif\n"
+            "// TROUVER-OU-CRÉER prouvé (recherche fileFolder par nom -> IF -> create seulement\n"
+            "// si absent -> merge) de façon déterministe et testée. Chaque fois que tu l'as\n"
+            "// bâti toi-même tu l'as CASSÉ (folder-create, createFromText, id de dossier/\n"
+            "// fichier réutilisé comme id de Sheet -> « Bad request »).\n"
+            "// Pour ÉCRIRE ensuite dans la feuille : un googleSheets 'append', avec\n"
+            "//   documentId = {{ $('Feuille (id) 1').first().json.spreadsheetId }}"
+        ),
+    },
 ]
 
 _BYKEY = {b["key"]: b for b in BLOCKS}
@@ -134,6 +155,12 @@ def block_for_defect(msg: str) -> dict | None:
         return _BYKEY["multi_source_union"]
     if "gemini" in m or "parts" in m or "ia " in m:
         return _BYKEY["parse_llm"]
+    # motif trouver-ou-créer cassé (le modèle a bâti la recherche/idempotence de travers)
+    if any(k in m for k in ("trouver-ou", "createfromtext", "crée à chaque run",
+                            "recherche mais l'opération", "id de dossier", "id de fichier",
+                            "dossier drive", "nouveau sheet", "aucune mémoire",
+                            "bad request", "filefolder")):
+        return _BYKEY["idem_storage"]
     return None
 
 
