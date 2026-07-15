@@ -3811,8 +3811,17 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     `avail` : bloc des comptes déjà connectés chez l'utilisateur (adaptation à sa stack).
     `on_wf(wf)` : appelé DÈS que la structure est prête (avant la vérification, la partie
     longue) -> l'aperçu se dessine en temps réel côté client pendant qu'on vérifie."""
+    # BLOCS CODE PROUVÉS : pour les formes de nœud Code qui causent 58% des échecs
+    # (agrégation, union multi-source, parse IA), on donne au modèle le code correct à
+    # réutiliser -> il assemble au lieu d'écrire, la classe dominante recule à la source.
+    _blocks = ""
+    try:
+        from code_blocks import as_prompt_block, relevant_blocks  # noqa: E402
+        _blocks = as_prompt_block(relevant_blocks(ask, answers))
+    except Exception:  # noqa: BLE001
+        _blocks = ""
     prompt = (f"{_BUILD_SYS}\n\n{_KNOW_FULL}\n\n=== EXEMPLES VÉRIFIÉS ===\n{recipes}"
-              f"{shape}{avail}{skeleton}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n"
+              f"{shape}{avail}{skeleton}{_blocks}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n"
               f"=== DEMANDE + RÉPONSES ===\n{ask}\n{answers}{feedback}\n\n"
               "UNIQUEMENT le JSON du workflow.")
     wf = None
@@ -4384,6 +4393,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             + "\n".join(f"- Étape « {r.get('node')} » : "
                                         f"{(r.get('msg') or '')[:140]}"
                                         for r in live_bad[:8]))
+                # CONVERGENCE : pour les défauts de flux de données (agrégat figé, branche
+                # morte...), on rend au modèle le BLOC PROUVÉ exact à coller -> il arrête de
+                # re-inventer une nouvelle variante du même bug (cf. build #4 -> #5).
+                try:
+                    from code_blocks import feedback_for_defects  # noqa: E402
+                    feedback += feedback_for_defects(live_bad)
+                except Exception:  # noqa: BLE001
+                    pass
                 continue
             # feedback CIBLÉ pour la régénération : les vraies erreurs, node par node,
             # avec une consigne explicite pour les cas fréquents (URL vide/injoignable)
