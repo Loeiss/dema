@@ -356,6 +356,28 @@ _BUILD_SYS = (
     ":\"={{ $json.x }}\",\"rightValue\":\"..\",\"operator\":{\"type\":\"number\",\"operation\":"
     "\"gte\"}}],\"options\":{}}, et BRANCHE les DEUX sorties (0=vrai, 1=faux) sinon les items "
     "d'une sortie non câblée disparaissent.\n"
+    "- ÉTAT PERSISTANT : pour un workflow RÉCURRENT (scheduleTrigger) qui doit se SOUVENIR "
+    "d'une exécution à l'autre (dédup « déjà contacté / déjà traité »), NE crée JAMAIS la "
+    "ressource de stockage (create spreadsheet/document/base) DANS le workflow : elle serait "
+    "recréée vide à chaque run et la mémoire serait perdue. Utilise un documentId FIXE "
+    "existant ; si le client n'en a pas, réutilise une feuille existante, ne la crée pas à "
+    "chaque fois.\n"
+    "- CREDENTIAL SUR CHAQUE NODE : tout node d'un type authentifié (googleSheets, gmail, "
+    "googleGemini, slack, notion...) DOIT porter son credential. S'il y a DEUX nodes du même "
+    "type (ex : deux Gemini), les DEUX ont le credential — jamais un seul.\n"
+    "- MERGE POUR RECOMBINER : pour recombiner des branches issues d'un IF, le node merge est "
+    "en mode \"append\" (ou \"combine\"), JAMAIS \"chooseBranch\" (qui jette l'autre entrée).\n"
+    "- LECTURE EN COURS DE FLUX : un node de lecture (googleSheets read, httpRequest) placé "
+    "DANS le flux principal REMPLACE les items qui passent par sa propre sortie. Pour aller "
+    "chercher une donnée de référence (ex : lire une feuille pour la dédup) SANS perdre les "
+    "items, branche ce node sur une AUTRE sortie du trigger (branche parallèle) et référence-le "
+    "via $('NomDuNode').all() — ne le mets pas en série au milieu du flux.\n"
+    "- RÉFÉRENCE À UN NODE PEUT-ÊTRE NON EXÉCUTÉ : $('X').all()/.item LÈVE une erreur « hasn't "
+    "been executed » si X n'a pas tourné dans ce run (ex : une branche IF avec 0 item). Dans un "
+    "Code, entoure ces références de try/catch ; ou garantis que le node tourne toujours.\n"
+    "- API PUBLIQUES INSTABLES : les API gratuites (Overpass, Nominatim...) renvoient par "
+    "intermittence 429/504/406. Sur ces nodes httpRequest, mets retryOnFail:true, maxTries:5, "
+    "waitBetweenTries:5000.\n"
     "UNIQUEMENT le JSON.")
 
 # Catalogue de modules Make aux identifiants VÉRIFIÉS sur de vrais exports (repo officiel
@@ -3454,6 +3476,28 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
     return nfill, code_changed
 
 
+def _fix_drive_defaults(wf: dict) -> int:
+    """Uploads Google Drive sans driveId/folderId (classe p77, campagne) : n8n refuse
+    l'activation. Défauts sûrs : My Drive / racine — le client peut recibler en 1 clic,
+    mais le workflow s'active et s'exécute. Réparation déterministe."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".googledrive"):
+            continue
+        p = n.setdefault("parameters", {})
+        op = str(p.get("operation") or "")
+        if op in ("upload", "createFromText", "copy", "move"):
+            if not p.get("driveId"):
+                p["driveId"] = {"__rl": True, "mode": "list", "value": "My Drive",
+                                "cachedResultName": "My Drive"}
+                nfix += 1
+            if not p.get("folderId"):
+                p["folderId"] = {"__rl": True, "mode": "list", "value": "root",
+                                 "cachedResultName": "/ (Root folder)"}
+                nfix += 1
+    return nfix
+
+
 def _fix_filter_options(wf: dict) -> int:
     """IF/Filter v2 : n8n exige conditions.options.caseSensitive à l'EXÉCUTION —
     son absence plante en runtime (« Cannot read properties of undefined (reading
@@ -3487,6 +3531,51 @@ def _fix_stale_year(wf: dict) -> int:
         if m and "{{" not in url:   # même l'année courante en dur périme en janvier
             p["url"] = "=" + url.replace(f"/{m.group(1)}/",
                                          "/{{ new Date().getFullYear() }}/")
+            nfix += 1
+    return nfix
+
+
+_FLAKY_HOSTS = ("overpass-api.de", "overpass.kumi.systems",
+                "nominatim.openstreetmap.org", "api.openstreetmap.org")
+
+
+def _fix_flaky_http_retry(wf: dict) -> int:
+    """API publiques gratuites (Overpass, Nominatim...) : renvoient par intermittence
+    429/504/406 sous charge (mesuré : même requête -> 200/406/504/200 coup sur coup).
+    Sans réessai, le workflow plante un jour sur deux. On force retryOnFail. Déterministe."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".httprequest"):
+            continue
+        url = str((n.get("parameters") or {}).get("url") or "")
+        if any(h in url for h in _FLAKY_HOSTS) and not n.get("retryOnFail"):
+            n["retryOnFail"] = True
+            n["maxTries"] = 5
+            n["waitBetweenTries"] = 5000
+            nfix += 1
+    return nfix
+
+
+def _fix_missing_sibling_credential(wf: dict) -> int:
+    """Un node d'un type à credential se retrouve SANS credential alors qu'un autre node
+    du MÊME type en a un (ex : deux nodes Gemini, un seul relié -> le second plante à
+    l'exécution). On recopie le credential du frère. httpRequest/webhook exclus (leur
+    credential est légitimement optionnel/variable). Déterministe."""
+    nfix = 0
+    by_type: dict = {}
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if t.endswith(".httprequest") or t.endswith(".webhook"):
+            continue
+        if n.get("credentials"):
+            by_type.setdefault(n.get("type"), n["credentials"])
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if t.endswith(".httprequest") or t.endswith(".webhook"):
+            continue
+        if n.get("type") in by_type and not n.get("credentials") and not n.get("disabled"):
+            src = by_type[n["type"]]
+            n["credentials"] = {k: dict(v) for k, v in src.items()}
             nfix += 1
     return nfix
 
@@ -3534,6 +3623,12 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     _enforce_user_values(wf, ask, answers, log)   # vos valeurs (email, horaire) font loi
     if _fix_filter_options(wf):
         log("Options des conditions IF/Filtre complétées (requis à l'exécution n8n).")
+    if _fix_drive_defaults(wf):
+        log("Destination Drive par défaut posée (My Drive, reciblable en 1 clic).")
+    if _fix_missing_sibling_credential(wf):
+        log("Compte recopié sur le(s) node(s) du même type laissé(s) sans credential.")
+    if _fix_flaky_http_retry(wf):
+        log("Réessai automatique posé sur les API publiques instables (Overpass...).")
     if _fix_stale_year(wf):
         log("Année en dur remplacée par l'année courante dynamique (ne périme jamais).")
     nexpr = _fix_expression_prefix(wf)
@@ -3898,6 +3993,9 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_rss_httprequest(wf)
     _enforce_user_values(wf, instruction, answers, log)   # vos valeurs font loi
     _fix_filter_options(wf)
+    _fix_drive_defaults(wf)
+    _fix_missing_sibling_credential(wf)
+    _fix_flaky_http_retry(wf)
     _fix_stale_year(wf)
     if _fix_expression_prefix(wf):
         log("Expression(s) préfixée(s) '=' (correction n8n).")
