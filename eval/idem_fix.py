@@ -70,13 +70,21 @@ def fix_idempotent_storage(wf: dict) -> int:
         }
         # RÉDUIT la recherche à UN SEUL item (sinon l'item fantôme d'alwaysOutputData
         # fait passer le IF dans les deux branches -> le create tourne quand même).
+        # TRANSPORTE aussi les champs d'ORIGINE (l'entrée du create avant recâblage) :
+        # sans ça, un titre dynamique « {{ $json.dateStr }} » du create se résout à
+        # undefined car son entrée devient {spreadsheetId} (bug vu sur un vrai build).
+        _preds_of_c = _preds(conns, cname)
+        _carry = (f"let src = {{}};\n"
+                  f"try {{ src = $('{_preds_of_c[0]}').first().json || {{}}; }} "
+                  "catch(e) {}\n") if _preds_of_c else "const src = {};\n"
         resolve = {
             "id": f"idem-resolve-{nfix}", "name": r_name,
             "type": "n8n-nodes-base.code", "typeVersion": 2,
             "position": [pos[0] - 320, pos[1]],
             "parameters": {"jsCode":
-                "const f = $input.all().map(i => i.json).find(j => j && j.id);\n"
-                "return [{ json: { spreadsheetId: f ? f.id : '' } }];"},
+                _carry
+                + "const f = $input.all().map(i => i.json).find(j => j && j.id);\n"
+                  "return [{ json: { ...src, spreadsheetId: f ? f.id : '' } }];"},
         }
         ifx = {
             "id": f"idem-if-{nfix}", "name": if_name,
