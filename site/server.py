@@ -2397,8 +2397,93 @@ def n8n_latest_execution(url: str, key: str, workflow_id: str) -> dict:
             "error": (top.get("message") or "").strip()[:160], "nodes": nodes}
 
 
+# Hôtes d'API -> service (pour un httpRequest en auth générique vers un service connu).
+_HOST_SERVICE = {
+    "api.hubapi.com": "hubspot", "api.airtable.com": "airtable",
+    "slack.com": "slack", "api.notion.com": "notion",
+    "api.stripe.com": "stripe", "api.telegram.org": "telegram",
+    "api.pipedrive.com": "pipedrive",
+}
+# Service -> types de credentials ACCEPTÉS, par ordre de préférence.
+_SERVICE_CRED = {
+    "hubspot": ["hubspotApi", "hubspotAppToken", "hubspotOAuth2Api"],
+    "airtable": ["airtableTokenApi", "airtableApi", "airtableOAuth2Api"],
+    "slack": ["slackApi", "slackOAuth2Api"], "notion": ["notionApi", "notionOAuth2Api"],
+    "stripe": ["stripeApi"], "telegram": ["telegramApi"],
+    "pipedrive": ["pipedriveApi", "pipedriveOAuth2Api"],
+}
+
+
+def _client_cred_index(url: str, key: str) -> dict:
+    """type de credential -> [{id, name}] présents dans le n8n DU CLIENT. Ne lit que
+    les ÉTIQUETTES (l'API n8n ne renvoie jamais les secrets : data est en écriture
+    seule). Lecture éphémère, aucun stockage."""
+    st, d = n8n_api(url, key, "GET", "/credentials?limit=200")
+    idx: dict = {}
+    if st == 200:
+        for c in (d.get("data") or d.get("data", []) or []):
+            t = c.get("type")
+            if t:
+                idx.setdefault(t, []).append({"id": c.get("id"), "name": c.get("name")})
+    return idx
+
+
+def reconcile_credentials(url: str, key: str, wf: dict) -> list:
+    """AU DÉPLOIEMENT : on connaît enfin le n8n DU CLIENT. Pour chaque nœud à compte
+    non branché, si le client possède déjà un compte du bon type — ou d'un type
+    ÉQUIVALENT pour le même service (ex : nœud en auth générique httpHeaderAuth vers
+    api.hubapi.com alors que le client a un hubspotAppToken) — on l'attache/échange
+    AUTOMATIQUEMENT, sans IA, avant de pousser. Renvoie la liste des actions faites."""
+    idx = _client_cred_index(url, key)
+    if not idx:
+        return []
+    actions = []
+
+    def _present(types):
+        for t in types:
+            if idx.get(t):
+                return t, idx[t][0]
+        return None, None
+
+    for n in wf.get("nodes") or []:
+        if any((v or {}).get("id") for v in (n.get("credentials") or {}).values()):
+            continue                                  # déjà branché
+        t = str(n.get("type") or "").lower()
+        p = n.setdefault("parameters", {})
+        # 1) httpRequest en auth générique vers un service connu -> compte dédié du client
+        if t.endswith(".httprequest") and str(p.get("authentication")) == "genericCredentialType":
+            url_field = str(p.get("url") or "")
+            svc = next((s for h, s in _HOST_SERVICE.items() if h in url_field), None)
+            if svc:
+                ct, cred = _present(_SERVICE_CRED.get(svc, []))
+                if ct:
+                    p["authentication"] = "predefinedCredentialType"
+                    p["nodeCredentialType"] = ct
+                    p.pop("genericAuthType", None)
+                    p.pop("sendHeaders", None)
+                    p.pop("headerParameters", None)
+                    n["credentials"] = {ct: {"id": cred["id"], "name": cred["name"]}}
+                    actions.append({"node": n.get("name"), "type": ct,
+                                    "action": f"compte {svc} du client rattaché "
+                                              "(auth générique remplacée)"})
+                continue
+        # 2) nœud de service standard : type accepté par son schéma, présent chez le client
+        s = _SCHEMAS.get(n.get("type", "")) or {}
+        accepted = list(s.get("credentials") or [])
+        # préférer OAuth2 pour les comptes perso (gmail...) comme _node_cred_types
+        oauth = [c for c in accepted if "oauth2" in c.lower()]
+        ordered = (oauth + [c for c in accepted if c not in oauth]) or []
+        ct, cred = _present(ordered)
+        if ct:
+            n["credentials"] = {ct: {"id": cred["id"], "name": cred["name"]}}
+            actions.append({"node": n.get("name"), "type": ct,
+                            "action": "compte existant du client rattaché"})
+    return actions
+
+
 def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
     """Pousse le workflow vérifié dans le n8n du client, l'active, renvoie le lien."""
+    reconciled = reconcile_credentials(url, key, wf)   # branche les comptes du client
     payload = sanitize_wf(wf)
     st, d = n8n_api(url, key, "POST", "/workflows", payload)
     if st not in (200, 201):
@@ -2406,7 +2491,7 @@ def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
     wid = (d.get("data") or d).get("id")
     st2, _ = n8n_api(url, key, "POST", f"/workflows/{wid}/activate")
     return {"ok": True, "id": wid, "active": st2 == 200,
-            "editor": n8n_base(url) + f"/workflow/{wid}"}
+            "editor": n8n_base(url) + f"/workflow/{wid}", "reconciled": reconciled}
 
 # ═══════════════ Export multi-plateforme : Make (blueprint) + Zapier (guide) ═══════════════
 # Identifiants de modules Make VÉRIFIÉS sur de vrais exports (repo officiel integromat/

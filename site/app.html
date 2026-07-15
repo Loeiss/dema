@@ -782,7 +782,9 @@ async function deploy(){
   if(src && src.id){ d=await api('n8n-update',{n8n_url:url, api_key:key, id:src.id, workflow:wf}); }
   else { d=await api('deploy',{job:window._job, workflow:wf, n8n_url:url, api_key:key}); }
   if(d.ok){
+    const recon=(d.reconciled||[]);
     box.innerHTML='<b class="ok">✓ '+((src&&src.id)?'Mise à jour effectuée':'Installé'+(d.active?' et activé':''))+' dans votre n8n.</b>'
+      +(recon.length?'<div class="ok small" style="margin-top:6px">'+recon.length+' compte(s) déjà présent(s) dans votre n8n rattaché(s) automatiquement : '+recon.map(r=>esc(r.node)).join(', ')+'.</div>':'')
       +(keyMsgs.length?'<div class="small" style="margin-top:6px">'+keyMsgs.join('<br>')+'</div>':'')
       +(oauthLeft.length
         ? '<div class="notice" style="margin-top:10px;background:hsl(38 95% 92%)"><b>Dernière étape : autoriser '+oauthLeft.join(', ')+' (1 clic chacun).</b><br>Ouvrez l'+"'"+'automatisation, cliquez l'+"'"+'étape marquée puis « Sign in ». C'+"'"+'est la seule chose que Fluxo ne peut pas faire à votre place.</div>'
