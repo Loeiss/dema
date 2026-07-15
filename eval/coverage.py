@@ -41,10 +41,11 @@ CLASSES: list[dict] = [
                "overpass", "rate limit", "réessai", "retry"],
      "covered_by": ["prod_lint:retry", "_fix_flaky_http_retry", "_autofill_urls"]},
     {"key": "sheets_config",
-     "label": "google sheets : mapping/append/colonnes",
+     "label": "google sheets : mapping/append/colonnes/sheetName",
      "match": ["could not get parameter", "column", "colonne", "append", "definebelow",
-               "automap", "sheetname", "gid="],
-     "covered_by": ["prod_lint:config", "_fix_sheets_append"]},
+               "automap", "sheetname", "gid=", "can not get sheet"],
+     "covered_by": ["prod_lint:config (defineBelow, sheetName vide)", "_fix_sheets_append",
+                    "prod_lint:dataflow (sheetName/documentId lisant clé absente)"]},
     {"key": "idempotence",
      "label": "idempotence : ressource recréée à chaque run / recherche malformée",
      "match": ["idempot", "trouver-ou", "recréé", "chaque run", "dossier drive",
@@ -70,7 +71,11 @@ CLASSES: list[dict] = [
      "match": ["is not a function", "cannot read propert", "assignment to constant",
                "read only property", "doesn't return items", "can't use .first",
                "is not defined", "reading '", ".split"],
-     "covered_by": ["barrière live (DÉTECTÉ mais non convergé : régénère au lieu de réparer)"]},
+     # const/syntaxe attrapés statiquement (node --check -> ligne exacte -> régénération
+     # ciblée) ; les erreurs de TYPE (Cannot read undefined) exigent le typage -> non
+     # détectables en statique à 0 FP, la barrière live est l'oracle correct (établi).
+     "covered_by": ["validator: const + syntaxe (node --check, ligne exacte)",
+                    "barrière live: erreurs de type (infaisables en statique proprement)"]},
     {"key": "js_syntax",
      "label": "erreur de syntaxe JS dans un nœud Code",
      "match": ["invalid syntax", "unexpected token", "invalid or unexpected"],

@@ -152,6 +152,20 @@ def lint(wf: dict) -> list[dict]:
                         "msg": "le nom promet une LECTURE mais l'opération est 'create' "
                                "-> la donnée attendue n'est jamais lue"})
 
+        # 4bis) SHEETNAME LITTÉRALEMENT VIDE sur une opération Sheets qui lit/écrit une
+        # feuille -> « Can not get sheet with a value of '' » au runtime (vu en réel). Le cas
+        # sheetName = expression qui se résout à vide est couvert par dataflow (dead_param_refs).
+        if t.endswith(".googlesheets") and str(p.get("operation")) in (
+                "append", "update", "appendOrUpdate", "read", "clear", "delete", "lookup"):
+            _sn = p.get("sheetName")
+            _snv = _sn.get("value") if isinstance(_sn, dict) else _sn
+            if _sn is not None and (_snv is None or (isinstance(_snv, str)
+                                    and _snv.strip() == "")):
+                out.append({"sev": "haut", "cls": "config", "node": name,
+                            "msg": "sheetName VIDE sur une opération qui lit/écrit une "
+                                   "feuille -> « Can not get sheet with a value of '' » au "
+                                   "runtime (mets un nom de feuille ou gid=0)"})
+
         # 4bis) AUTO-RÉFÉRENCE : un nœud qui référence SON PROPRE nom dans ses
         # expressions ($('lui-même')) -> « Invalid expression » garanti à l'exécution.
         # Classe attrapée par la barrière de livraison sur son premier build.
