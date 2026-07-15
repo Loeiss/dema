@@ -152,6 +152,59 @@ def fix_idempotent_storage(wf: dict) -> int:
     return nfix
 
 
+def fix_malformed_idem_search(wf: dict) -> int:
+    """Motif 'trouver-ou-créer' PRÉSENT (ids idem-*) mais dont le nœud de RECHERCHE est en
+    réalité une CRÉATION de dossier Drive (resource:folder) au lieu d'une recherche de
+    fichier (resource:fileFolder). Conséquence vue en réel : il renvoie l'id d'un DOSSIER,
+    réutilisé plus loin comme documentId de Sheet -> « Bad request » à l'exécution (un
+    dossier n'est pas un tableur). On corrige le nœud EN PLACE en vraie recherche fileFolder
+    du Sheet par son nom. Déterministe et idempotent (ne retouche pas une vraie recherche).
+
+    C'est le complément de fix_idempotent_storage : quand le MODÈLE a déjà posé le motif
+    (donc fix_idempotent_storage saute pour ne pas dupliquer), mais l'a posé CASSÉ, cette
+    fonction répare le seul nœud fautif sans toucher au reste du motif."""
+    nodes = wf.get("nodes") or []
+    # titre du Sheet cible : lu sur le nœud create spreadsheet du même motif
+    title = None
+    for n in nodes:
+        p = n.get("parameters") or {}
+        if ((n.get("type") or "").lower().endswith(".googlesheets")
+                and str(p.get("resource")) == "spreadsheet"
+                and str(p.get("operation") or "create") == "create"):
+            title = str(p.get("title") or "").strip()
+            if title:
+                break
+    if not title:
+        return 0
+    _dyn = "{{" in title or title.startswith("=")
+    _inner = title[1:] if title.startswith("=") else title
+    qs = (f"=name = '{_inner}' and mimeType = "
+          "'application/vnd.google-apps.spreadsheet' and trashed = false") if _dyn else (
+          f"name = '{title}' and mimeType = "
+          "'application/vnd.google-apps.spreadsheet' and trashed = false")
+    nfix = 0
+    for n in nodes:
+        if not (n.get("type") or "").lower().endswith(".googledrive"):
+            continue
+        p = n.get("parameters") or {}
+        # SIGNATURE stricte du motif : l'id `idem-search-*` que le motif trouver-ou-créer
+        # produit. On NE se fie PAS au nom ('Search for ...' peut viser tout autre chose) —
+        # sinon on transforme un folder-create légitime (faux positif vu sur un vrai build).
+        is_idem = str(n.get("id", "")).startswith("idem-search")
+        is_search = (str(p.get("operation")) == "search"
+                     or str(p.get("resource")).lower() == "filefolder"
+                     or "queryString" in p or "searchMethod" in p)
+        is_folder_create = str(p.get("resource")).lower() == "folder"
+        if not (is_idem and is_folder_create and not is_search):
+            continue
+        n["parameters"] = {"resource": "fileFolder", "operation": "search",
+                           "searchMethod": "query", "queryString": qs,
+                           "returnAll": False, "limit": 1, "filter": {}, "options": {}}
+        n["alwaysOutputData"] = True
+        nfix += 1
+    return nfix
+
+
 def _exclusive_if_feeds(wf: dict, merge_name: str) -> bool:
     """Vrai si les entrées du merge descendent des DEUX branches du même IF (branches
     EXCLUSIVES : un item passe par l'une OU l'autre). Les recombiner exige 'append' —
