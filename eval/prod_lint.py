@@ -1,0 +1,140 @@
+"""CONTRÔLEUR DE PRÊT-POUR-LA-PRODUCTION (statique).
+
+Le harnais dynamique (live_verify) répond à une question FAIBLE : « chaque nœud
+s'allume-t-il une fois ? ». Il masque structurellement des classes d'échec réelles :
+il injecte les comptes manquants, ne lance qu'une fois (donc jamais l'idempotence /
+la dédup entre deux runs), force alwaysOutputData (donc jamais les résultats vides),
+et compte « a sorti des données » et non « les BONNES données ».
+
+Ce module attrape statiquement (sans exécuter) ce que le dynamique ne peut pas voir.
+Sources : pratiques de fiabilité n8n en production (idempotence sur cron, retry/backoff
+sur tout appel externe, credentials complets, validation avant déploiement).
+
+Chaque défaut = (severity, classe, nœud, message).
+"""
+from __future__ import annotations
+
+import json
+import re
+
+# Types de nœuds qui EXIGENT un credential quand ils sont utilisés (hors httpRequest,
+# dont le credential est légitimement optionnel).
+_NEEDS_CRED = (
+    ".googlesheets", ".gmail", ".slack", ".notion", ".telegram", ".airtable",
+    ".hubspot", ".googledrive", ".googlecalendar", ".googledocs", ".stripe",
+    ".quickbooks", ".googlegemini", ".openai",
+)
+_TRIGGERS_SCHEDULED = (".scheduletrigger", ".cron", ".intervaltrigger")
+
+
+def _is_external_http(n: dict) -> bool:
+    t = (n.get("type") or "").lower()
+    if not t.endswith(".httprequest"):
+        return False
+    url = str((n.get("parameters") or {}).get("url") or "")
+    return url.startswith("http") or url.startswith("={{") or "://" in url
+
+
+def lint(wf: dict) -> list[dict]:
+    """Renvoie la liste des défauts prêt-pour-prod d'un workflow n8n."""
+    out: list[dict] = []
+    nodes = wf.get("nodes") or []
+    types = [(n.get("type") or "").lower() for n in nodes]
+    scheduled = any(t.endswith(_TRIGGERS_SCHEDULED[i]) for t in types
+                    for i in range(len(_TRIGGERS_SCHEDULED))
+                    if t.endswith(_TRIGGERS_SCHEDULED[i]))
+
+    for n in nodes:
+        t = (n.get("type") or "").lower()
+        p = n.get("parameters") or {}
+        name = n.get("name", "?")
+
+        # 1) IDEMPOTENCE : créer une ressource de STOCKAGE dans un workflow récurrent
+        # -> recréée vide chaque run, la dédup / mémoire d'état est cassée.
+        if scheduled and t.endswith(".googlesheets") and str(p.get("resource")) == "spreadsheet":
+            out.append({"sev": "haut", "cls": "idempotence", "node": name,
+                        "msg": "crée un NOUVEAU Sheet à chaque exécution du cron "
+                               "-> aucune mémoire d'un run à l'autre (dédup cassée)"})
+        if scheduled and str(p.get("operation")) == "create" and t.endswith((".googledocs", ".notion", ".airtable")):
+            out.append({"sev": "haut", "cls": "idempotence", "node": name,
+                        "msg": "crée une ressource à chaque run du cron -> état non persistant"})
+
+        # 2) RETRY : tout appel HTTP externe sans réessai casse au premier 429/5xx/timeout.
+        if _is_external_http(n) and not n.get("retryOnFail"):
+            out.append({"sev": "moyen", "cls": "retry", "node": name,
+                        "msg": "appel HTTP externe sans retryOnFail -> plante au premier "
+                               "429/5xx/timeout (fréquent sur API gratuites)"})
+
+        # 3) CREDENTIAL : nœud d'un type authentifié sans compte et non désactivé.
+        if any(t.endswith(s) for s in _NEEDS_CRED) and not n.get("credentials") and not n.get("disabled"):
+            out.append({"sev": "haut", "cls": "credential", "node": name,
+                        "msg": "nœud à compte SANS credential attaché -> échec certain "
+                               "à l'exécution chez l'utilisateur"})
+
+        # 4) MERGE : chooseBranch qui recombine plusieurs entrées -> jette les autres.
+        if t.endswith(".merge") and str(p.get("mode")) == "chooseBranch":
+            inc = _incoming_count(wf, name)
+            if inc >= 2:
+                out.append({"sev": "haut", "cls": "merge", "node": name,
+                            "msg": f"merge chooseBranch avec {inc} entrées -> jette tout "
+                                   "sauf une (utiliser append/combine pour recombiner)"})
+
+        # 5) RÉFÉRENCE NON GARDÉE : Code lisant $('X') sans try/catch -> lève
+        # « hasn't been executed » si la branche X a produit 0 item.
+        if t.endswith(".code"):
+            code = str(p.get("jsCode") or p.get("code") or "")
+            if re.search(r"\$\(['\"][^'\"]+['\"]\)\.(all|item|first)", code) and "try" not in code:
+                out.append({"sev": "moyen", "cls": "reference", "node": name,
+                            "msg": "Code référence un autre nœud via $('..') sans try/catch "
+                                   "-> plante si ce nœud n'a pas tourné (branche vide)"})
+
+    return out
+
+
+def _incoming_count(wf: dict, target: str) -> int:
+    c = 0
+    for src, conns in (wf.get("connections") or {}).items():
+        for outp in (conns.get("main") or []):
+            for link in (outp or []):
+                if link and link.get("node") == target:
+                    c += 1
+    return c
+
+
+if __name__ == "__main__":
+    import glob
+    import pathlib
+    HERE = pathlib.Path(__file__).parent
+    files = []
+    # workflows complets stockés
+    for f in glob.glob(str(HERE / "outputs" / "**" / "*.json"), recursive=True):
+        if any(x in f for x in ("_exec", "_results", "pm_repair", "mapping")):
+            continue
+        files.append(f)
+    total = flagged = 0
+    by_cls: dict = {}
+    worst = []
+    for f in sorted(files):
+        try:
+            d = json.load(open(f))
+        except Exception:  # noqa: BLE001
+            continue
+        wf = d.get("workflow") if isinstance(d, dict) and "nodes" not in d else d
+        if not isinstance(wf, dict) or "nodes" not in wf:
+            continue
+        total += 1
+        defts = lint(wf)
+        if defts:
+            flagged += 1
+            for x in defts:
+                by_cls[x["cls"]] = by_cls.get(x["cls"], 0) + 1
+            hi = [x for x in defts if x["sev"] == "haut"]
+            if hi:
+                worst.append((pathlib.Path(f).name, len(defts), hi[0]["cls"], hi[0]["msg"]))
+    print(f"Workflows complets analysés : {total}")
+    print(f"  avec au moins un défaut prêt-pour-prod : {flagged} "
+          f"({100*flagged//max(total,1)} %)")
+    print("  défauts par classe :", dict(sorted(by_cls.items(), key=lambda x: -x[1])))
+    print("\nExemples (workflows qui passaient l'ancienne barre) :")
+    for nm, n, cls, msg in worst[:8]:
+        print(f"  - {nm}: {n} défaut(s), dont [{cls}] {msg[:80]}")

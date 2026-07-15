@@ -24,6 +24,11 @@ import uuid
 HERE = pathlib.Path(__file__).parent
 GOLDEN = json.load(open(HERE / "golden_creds.json"))
 SCHEMAS = json.load(open(HERE / "schemas.json"))
+try:
+    from prod_lint import lint as _prod_lint
+except Exception:  # noqa: BLE001
+    def _prod_lint(wf):  # repli si le module n'est pas sur le path
+        return []
 CTX = ssl._create_unverified_context()
 B = GOLDEN["n8n_url"].rstrip("/") + "/api/v1"
 
@@ -217,6 +222,7 @@ def _webhookify(wf: dict) -> str:
 def live_verify(wf: dict, timeout_s: int = 150) -> dict:
     """Déploie -> exécute réellement -> juge chaque nœud -> nettoie."""
     wf = json.loads(json.dumps(wf))          # copie
+    prod_defects = _prod_lint(wf)            # défauts prêt-pour-prod, sur le fichier LIVRÉ
     needs_account: set = set()
     n_att = _attach_golden(wf, needs_account)
     path = _webhookify(wf)
@@ -285,7 +291,7 @@ def live_verify(wf: dict, timeout_s: int = 150) -> dict:
                 nodes_report.append({"node": n["name"], "status": "not_run",
                                      "msg": "non atteint (branche stoppée en amont)"})
         return {"ran": True, "status": e0.get("status"), "attached": n_att,
-                "nodes": nodes_report}
+                "nodes": nodes_report, "prod_defects": prod_defects}
     finally:
         _api("POST", f"/workflows/{wid}/deactivate", {})
         _api("DELETE", f"/workflows/{wid}")

@@ -93,6 +93,18 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
                        for e in ex if e.get("status") in BADS
                        or e.get("status") == "config"][:6],
         }
+        # CONTRÔLE PRÊT-POUR-PROD (statique) : les classes que le test dynamique ne
+        # peut pas voir (idempotence, retry, credential complet, merge, refs gardées).
+        try:
+            import sys as _sys2
+            _sys2.path.insert(0, str(HERE))
+            from prod_lint import lint as _plint
+            _pd = _plint(d.get("workflow") or {})
+        except Exception:  # noqa: BLE001
+            _pd = []
+        row["prod"] = sum(1 for x in _pd if x.get("sev") == "haut")
+        row["prod_issues"] = [f"{x['node']}: [{x['cls']}] {x['msg'][:70]}"
+                              for x in _pd if x.get("sev") == "haut"][:5]
         if live and (d.get("workflow") or {}).get("nodes"):
             try:
                 import sys as _sys
@@ -133,8 +145,8 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
             STATE.write_text(json.dumps({"done": sorted(state["done"]),
                                          "spent_eur": state["spent"]}))
-            verdict = "VERT" if (row["cfg"] + row["bad"]) == 0 else \
-                f"{row['cfg']}cfg/{row['bad']}err"
+            verdict = "VERT" if (row["cfg"] + row["bad"] + row.get("prod", 0)) == 0 else \
+                f"{row['cfg']}cfg/{row['bad']}err/{row.get('prod', 0)}prod"
             print(f"[{c['id']}] {row['secs']}s {credits}cr {row['nodes']}n -> "
                   f"{verdict} (cumul {state['spent']:.2f} €)", flush=True)
 
@@ -165,23 +177,30 @@ def report() -> None:
     for r in rows:                       # dernier passage de chaque prompt
         latest[r["id"]] = r
     rs = list(latest.values())
-    green = [r for r in rs if r["cfg"] + r["bad"] == 0]
+    green = [r for r in rs if r["cfg"] + r["bad"] + r.get("prod", 0) == 0]
+    green_old = [r for r in rs if r["cfg"] + r["bad"] == 0]
     spent = sum(r.get("credits") or 0 for r in rs) * EUR_PER_CREDIT
     print(f"\n===== CAMPAGNE : {len(rs)} prompts, {len(green)} tout-vert "
           f"({100 * len(green) // max(1, len(rs))} %), ~{spent:.2f} € =====")
+    print(f"  (barre PRÊT-POUR-PROD ci-dessus ; ancienne barre 's'allume' : "
+          f"{len(green_old)}/{len(rs)} = {100 * len(green_old) // max(1, len(rs))} %)")
+    nprod = sum(r.get("prod", 0) for r in rs)
+    if nprod:
+        print(f"  {nprod} défaut(s) prêt-pour-prod détecté(s) que l'ancienne barre ignorait.")
     by_cx: dict[str, list] = {}
     for r in rs:
         by_cx.setdefault(r.get("complexity") or "?", []).append(r)
     for cx, lst in sorted(by_cx.items()):
-        g = sum(1 for r in lst if r["cfg"] + r["bad"] == 0)
+        g = sum(1 for r in lst if r["cfg"] + r["bad"] + r.get("prod", 0) == 0)
         print(f"  {cx:<9} {g}/{len(lst)} verts")
-    worst = sorted(rs, key=lambda r: -(r["cfg"] + r["bad"]))[:8]
+    worst = sorted(rs, key=lambda r: -(r["cfg"] + r["bad"] + r.get("prod", 0)))[:8]
     print("  Pires cas :")
     for r in worst:
-        if r["cfg"] + r["bad"] == 0:
+        if r["cfg"] + r["bad"] + r.get("prod", 0) == 0:
             break
-        print(f"   - {r['id']} ({r.get('domain')}) : {r['cfg']}cfg/{r['bad']}err "
-              f"-> {'; '.join(r.get('issues', [])[:2])}")
+        allissues = (r.get("issues", []) + r.get("prod_issues", []))[:2]
+        print(f"   - {r['id']} ({r.get('domain')}) : {r['cfg']}cfg/{r['bad']}err/"
+              f"{r.get('prod', 0)}prod -> {'; '.join(allissues)}")
 
 
 if __name__ == "__main__":
