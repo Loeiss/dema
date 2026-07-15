@@ -140,6 +140,21 @@ def lint(wf: dict) -> list[dict]:
                         "msg": "le nœud référence son PROPRE nom dans ses expressions "
                                "-> Invalid expression à l'exécution"})
 
+        # 4ter) PARSEUR GEMINI : un Code branché derrière un nœud googleGemini qui lit
+        # la réponse sans passer par content.parts[0].text -> '[object Object]' ->
+        # valeurs par défaut silencieuses (score 0, récap vide). Classe vue sur un
+        # vrai build : tout vert, livrable éternellement creux.
+        if t.endswith(".code"):
+            _code = str(p.get("jsCode") or p.get("code") or "")
+            _gemini_preds = [s for s in _preds_of(wf, name)
+                             if "googlegemini" in (_type_of(wf, s) or "")]
+            if (_gemini_preds and "parts" not in _code
+                    and re.search(r"\$input|\$json", _code)):
+                out.append({"sev": "haut", "cls": "parse", "node": name,
+                            "msg": "lit la sortie Gemini sans content.parts[0].text -> "
+                                   "'[object Object]', valeurs par défaut silencieuses "
+                                   "(score 0 / texte vide)"})
+
         # 5) RÉFÉRENCE NON GARDÉE : Code lisant $('X') sans try/catch -> lève
         # « hasn't been executed » si la branche X a produit 0 item.
         if t.endswith(".code"):
@@ -150,6 +165,24 @@ def lint(wf: dict) -> list[dict]:
                                    "-> plante si ce nœud n'a pas tourné (branche vide)"})
 
     return out
+
+
+def _preds_of(wf: dict, target: str) -> list:
+    """Noms des nœuds branchés directement en amont de `target`."""
+    out = []
+    for src, conns in (wf.get("connections") or {}).items():
+        for o in (conns.get("main") or []):
+            for link in (o or []):
+                if link and link.get("node") == target:
+                    out.append(src)
+    return out
+
+
+def _type_of(wf: dict, name: str) -> str:
+    for n in wf.get("nodes") or []:
+        if n.get("name") == name:
+            return (n.get("type") or "").lower()
+    return ""
 
 
 def _incoming_count(wf: dict, target: str) -> int:

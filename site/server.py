@@ -3729,6 +3729,10 @@ _CRITIC_SYS = (
     "3. NOM vs CONFIG : un nœud dont le nom promet X fait-il X (lire ≠ envoyer) ?\n"
     "4. COÛT : un nœud IA qui s'exécute par item en produisant N fois le même résultat "
     "(il faut executeOnce + lire les données via $('Nom').all()).\n"
+    "5. SORTIE IA : tout Code qui lit un nœud googleGemini doit lire "
+    "content?.parts?.[0]?.text — lire json.content comme une chaîne donne "
+    "'[object Object]' et des valeurs par défaut SILENCIEUSES (score 0, texte vide) : "
+    "le workflow semble marcher mais livre du creux.\n"
     "Réponds UNIQUEMENT en JSON strict : {\"problemes\":[{\"noeud\":\"...\","
     "\"probleme\":\"...\",\"correction\":\"...\"}]} — liste vide si rien. Ne signale "
     "QUE des problèmes CERTAINS qui casseraient ou fausseraient le fonctionnement, "
@@ -3879,18 +3883,27 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 # avant de livrer. Un échec réel relance la boucle (régénération ciblée).
                 lvr = _live_gate(wf, log)
                 live_bad = []
-                if lvr is not None:
-                    if lvr.get("activation_refused"):
-                        live_bad = (lvr.get("nodes")
-                                    or [{"node": "workflow", "status": "error",
-                                         "msg": (lvr.get("msg")
-                                                 or "refus d'activation n8n")[:140]}])
-                    elif lvr.get("ran"):
-                        live_bad = [n for n in lvr.get("nodes") or []
-                                    if n.get("status") == "error"]
-                    else:
-                        log("Exécution réelle non concluante (déploiement) : signalé, "
-                            "on livre le build vérifié.")
+                # ÉCHEC BRUYANT : si la barrière ne peut pas tourner (clé n8n morte,
+                # n8n injoignable), la livraison est marquée NON GARANTIE — visible dans
+                # le résultat, pas une ligne de log discrète. (Leçon : la clé a expiré
+                # en silence et un build bugué est passé sans que rien ne crie.)
+                j.pop("gate_off", None)
+                if lvr is None:
+                    j["gate_off"] = ("exécution réelle indisponible (clé n8n absente "
+                                     "ou en erreur côté serveur)")
+                elif lvr.get("activation_refused"):
+                    live_bad = (lvr.get("nodes")
+                                or [{"node": "workflow", "status": "error",
+                                     "msg": (lvr.get("msg")
+                                             or "refus d'activation n8n")[:140]}])
+                elif lvr.get("ran"):
+                    live_bad = [n for n in lvr.get("nodes") or []
+                                if n.get("status") == "error"]
+                else:
+                    j["gate_off"] = ("déploiement de test refusé : "
+                                     + (lvr.get("msg") or "raison inconnue")[:120])
+                    log("Exécution réelle non concluante (déploiement) : signalé, "
+                        "on livre le build vérifié.")
                 # parmi les candidats verts au build, on retient celui qui a le MOINS
                 # d'échecs en exécution réelle (c'est lui qui sera livré)
                 if _gold is None or len(live_bad) < _gold[4]:
@@ -4018,6 +4031,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             j["guide"] = gp.stdout
         except Exception:  # noqa: BLE001
             j["guide"] = ""
+        if j.get("gate_off"):
+            log("⚠️ ATTENTION : cette automatisation est livrée SANS exécution réelle "
+                f"({j['gate_off']}). La garantie « exécuté et prouvé » ne s'applique "
+                "pas à ce build — réactivez la clé n8n du serveur puis reconstruisez.")
         if not bad:
             log("Prêt et vérifié" + (" (comptes à connecter indiqués)." if keymiss
                                      else " : tout produit des données."))

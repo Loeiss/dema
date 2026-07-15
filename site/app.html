@@ -824,7 +824,8 @@ async function poll(job, seq){
     // CONSTRUCTION : on RESTE sur l'écran, l'aperçu se remplit, le déploiement s'ouvre au clic
     if(d.error){ addBubble('ai', d.error); $('buildTitle').textContent='À revoir'; return; }
     window._buildResult=d; saveRun(d,{});
-    $('buildTitle').textContent='Prête';
+    $('buildTitle').textContent = d.gate_off ? 'Prête (garantie partielle)' : 'Prête';
+    if(d.gate_off){ addBubble('ai','⚠️ Attention : cette automatisation n\'a PAS pu être exécutée pour de vrai avant livraison ('+d.gate_off+'). Elle est vérifiée sur la structure seulement — la garantie complète ne s\'applique pas à ce build.'); }
     if(d.workflow && d.workflow.nodes){
       pvTab('preview');                                    // l'onglet doit être VISIBLE avant de mesurer
       setTimeout(()=>renderGraph(d.workflow, d.exec||[], d.modules||[], 'buildGraph'), 40);
