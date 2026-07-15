@@ -98,10 +98,11 @@ CLASSES: list[dict] = [
      "covered_by": ["prod_lint:credential", "_fix_missing_sibling_credential",
                     "reconcile_credentials"]},
     {"key": "catalogue",
-     "label": "type de nœud absent du catalogue vérifié (risque Unrecognized node)",
+     "label": "type de nœud inventé, ou réel mais pas installé sur l'instance",
      "match": ["catalogue", "unrecognized", "type de nœud", "absent du catalog",
-               "n'existe pas dans"],
-     "covered_by": []},          # LACUNE potentielle : aucune couverture dédiée
+               "n'existe pas dans", "inventé", "node_unavailable", "à installer"],
+     "covered_by": ["static: type inventé (catalogue réel 1000) ; barrière live: nœud non "
+                    "installé -> livraison honnête « installez ce nœud », non-régénérable"]},
     {"key": "structure",
      "label": "structure (noms/ids dupliqués, réf fantôme, auto-boucle)",
      "match": ["en double", "dupliqu", "n'existe pas", "auto-boucle", "self-loop",

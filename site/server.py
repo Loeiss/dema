@@ -3337,22 +3337,24 @@ def _config_gaps(wf: dict, context_text: str = "") -> list[dict]:
     # validateur est plus laxiste que les vraies instances n8n (vu : quickBooks accepté
     # ici, « Unrecognized node type » à l'activation chez le client). Les 536 schémas
     # vérifiés sont la référence : hors liste = à remplacer (httpRequest ou node connu).
-    global _SCHEMAS_CACHE
-    if _SCHEMAS_CACHE is None:
-        try:
-            _SCHEMAS_CACHE = json.load(open(EVAL / "schemas.json"))
-        except Exception:  # noqa: BLE001
-            _SCHEMAS_CACHE = {}
-    if _SCHEMAS_CACHE:
+    # On ne flague STATIQUEMENT que les types de nœuds VRAIMENT inventés (absents des ~1000
+    # nœuds n8n réels). Un nœud réel MAIS peut-être pas installé sur l'instance (ex:
+    # quickBooks) n'est PAS mangé en httpRequest ici (ça casserait son OAuth) : on le laisse
+    # aller à la barrière live, seul oracle de ce qui est réellement installé, qui livrera un
+    # message honnête « installez ce nœud » si l'instance ne le reconnaît pas.
+    try:
+        _real = _catalog()
+    except Exception:  # noqa: BLE001
+        _real = set()
+    if _real:
         for n in wf.get("nodes") or []:
             t0 = n.get("type") or ""
-            if t0 and t0 not in _SCHEMAS_CACHE \
+            if t0 and t0 not in _real \
                     and not any(t0.lower().endswith(x) for x in _GAP_EXEMPT):
                 gaps.append({"node": n.get("name", "?"), "status": "config",
-                             "msg": f"type de nœud « {t0.split('.')[-1]} » absent du "
-                                    "catalogue vérifié : risque « Unrecognized node "
-                                    "type » chez le client — remplace par un node "
-                                    "connu ou un httpRequest"})
+                             "msg": f"type de nœud « {t0.split('.')[-1]} » INVENTÉ "
+                                    "(n'existe dans aucun nœud n8n connu) : remplace par "
+                                    "un node réel ou un httpRequest"})
     # ── GÉNÉRAL 1ter : service à nœud DÉDIÉ appelé en httpRequest brut -> n8n a un node
     # avec OAuth intégré (Drive/Sheets/Docs/Gmail/OpenAI) ; l'appel HTTP brut échoue en
     # production (auth impossible à bricoler proprement). Classe vue sur le process réel.
@@ -4274,10 +4276,27 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["gate_off"] = ("exécution réelle indisponible (clé n8n absente "
                                      "ou en erreur côté serveur)")
                 elif lvr.get("activation_refused"):
-                    live_bad = (lvr.get("nodes")
-                                or [{"node": "workflow", "status": "error",
-                                     "msg": (lvr.get("msg")
-                                             or "refus d'activation n8n")[:140]}])
+                    # NŒUD NON INSTALLÉ SUR L'INSTANCE (« Unrecognized node type: X ») :
+                    # NON-RÉGÉNÉRABLE — régénérer ne l'installera pas, et le mangler en
+                    # httpRequest casserait son OAuth. On livre HONNÊTEMENT : « installez ce
+                    # nœud ». Ça brise la boucle qui refaisait 10x le même build (classe
+                    # catalogue, mesurée). Le reste des refus d'activation boucle normalement.
+                    _um = re.search(r"Unrecognized node type:\s*([\w.\-@/]+)",
+                                    lvr.get("msg") or "")
+                    if _um:
+                        _svc = _um.group(1).split(".")[-1]
+                        j["node_unavailable"] = (
+                            f"votre n8n n'a pas le nœud « {_svc} » installé. Installez-le "
+                            "(Paramètres n8n → nœuds vérifiés / communautaires) puis "
+                            "réimportez ; sinon cette automatisation ne peut pas s'exécuter "
+                            "telle quelle. On ne l'a PAS remplacé par un appel brut, qui "
+                            "casserait son authentification.")
+                        live_bad = []      # non régénérable -> livraison honnête, pas de boucle
+                    else:
+                        live_bad = (lvr.get("nodes")
+                                    or [{"node": "workflow", "status": "error",
+                                         "msg": (lvr.get("msg")
+                                                 or "refus d'activation n8n")[:140]}])
                 elif lvr.get("ran"):
                     live_bad = [n for n in lvr.get("nodes") or []
                                 if n.get("status") == "error"]
@@ -4485,6 +4504,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             log("⚠️ ATTENTION : cette automatisation est livrée SANS exécution réelle "
                 f"({j['gate_off']}). La garantie « exécuté et prouvé » ne s'applique "
                 "pas à ce build — réactivez la clé n8n du serveur puis reconstruisez.")
+        if j.get("node_unavailable"):
+            log("⚠️ NŒUD À INSTALLER : " + j["node_unavailable"])
         if not bad:
             log("Prêt et vérifié" + (" (comptes à connecter indiqués)." if keymiss
                                      else " : tout produit des données."))
@@ -4495,7 +4516,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # Tout-vert -> recette vérifiée injectée dans le RAG des builds suivants.
         # Imparfait -> cas versé dans la file de leçons (analyse groupée -> règles).
         try:
-            if not bad:
+            # un build à nœud non installé n'a PAS tourné -> il ne nourrit ni le RAG ni la
+            # bibliothèque de squelettes (sinon on apprendrait un graphe qui ne s'exécute pas).
+            if not bad and not j.get("node_unavailable"):
                 from recipe_library import learn  # noqa: E402
                 learn(ask, wf)
                 log("Recette vérifiée mémorisée : les prochains builds similaires "
