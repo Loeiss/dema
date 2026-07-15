@@ -207,7 +207,19 @@ def lint(wf: dict) -> list[dict]:
                                    "-> plante si ce nœud n'a pas tourné (branche vide)"})
 
     out.extend(_structural_defects(wf))
+    out.extend(_dead_reads_safe(wf))
     return out
+
+
+def _dead_reads_safe(wf: dict) -> list:
+    """Analyse de flux de données : clés testées via hasOwnProperty qu'AUCUN nœud amont ne
+    produit -> branches mortes / récap toujours vide (bug SILENCIEUX invisible au motif ET
+    à l'exécution). Isolée dans son module ; enveloppée pour ne jamais casser le linter."""
+    try:
+        from dataflow_lint import dead_reads
+        return dead_reads(wf)
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _structural_defects(wf: dict) -> list:

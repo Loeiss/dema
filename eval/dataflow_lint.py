@@ -1,0 +1,456 @@
+"""Analyse de FLUX DE DONNÉES (statique) : détecte les CLÉS LUES qu'aucun nœud amont
+ne produit -> branches mortes / récap toujours vide.
+
+Classe de bug SILENCIEUX invisible au contrôleur de motifs (chaque nœud est valide
+isolément) ET à l'exécution (produit une sortie valide-mais-vide, sans erreur). Vue en
+réel sur un build CRM : un nœud d'agrégation testant hasOwnProperty('statut' / 'properties'
+/ 'id') sur des items DÉJÀ reshapés qui ne portent plus ces clés -> 0 contact retenu,
+email de synthèse toujours vide, tout vert.
+
+PRÉCISION AVANT TOUT (l'auteur déteste les faux positifs). Invariant dur : on ne signale
+une clé morte que si l'ensemble des clés d'entrée du nœud est PROUVÉ COMPLET — c.-à-d. que
+TOUT l'amont a été résolu (nœuds Code qui réinitialisent la forme, spreads dont on connaît
+l'origine). Au moindre doute — nœud opaque (HTTP/Sheets/Gmail/LLM...) dont la forme atteint
+le nœud sans reshape, spread non résolu, clé dynamique (Object.assign, obj[var]=) — la
+sortie est marquée INCONNUE et on S'ABSTIENT. Zéro faux positif par construction : on rate
+certains cas, jamais l'inverse.
+
+v1 : on ne flague QUE les clés testées via hasOwnProperty('K') (signal fort d'un
+aiguillage de branche). Les lectures défensives (json.x || défaut) ne sont pas flaguées.
+"""
+from __future__ import annotations
+
+import re
+
+# Nœuds dont la forme de sortie est INCONNUE (schéma externe / arbitraire).
+_OPAQUE = (".httprequest", ".googlesheets", ".gmail", ".hubspot", ".googledrive",
+           ".notion", ".airtable", ".slack", ".telegram", ".stripe", ".quickbooks",
+           ".googlegemini", ".openai", ".googlecalendar", ".googledocs",
+           ".rssfeedread", ".webhook", ".set", ".htmlextract", ".xml", ".spreadsheetfile",
+           ".executeworkflow", ".httprequesttool")
+# Nœuds qui ne changent PAS la forme : la sortie = l'union des entrées.
+_PASSTHROUGH = (".if", ".filter", ".merge", ".noop", ".switch", ".sort", ".limit")
+
+
+def _balanced(s: str, i: int) -> tuple[str, int]:
+    """Contenu entre l'accolade ouvrante à l'index i et sa fermante ; (contenu, index_fin)."""
+    depth = 0
+    j = i
+    n = len(s)
+    while j < n:
+        c = s[j]
+        if c in "{[(":
+            depth += 1
+        elif c in "}])":
+            depth -= 1
+            if depth == 0:
+                return s[i + 1:j], j
+        j += 1
+    return s[i + 1:], n
+
+
+def _json_blocks(code: str) -> list[tuple[str, int]]:
+    """(contenu, index de l'accolade ouvrante) des objets `json: { ... }`."""
+    out = []
+    for m in re.finditer(r"json\s*:\s*\{", code):
+        idx = m.end() - 1
+        block, _ = _balanced(code, idx)
+        out.append((block, idx))
+    return out
+
+
+def _top_keys(block: str) -> tuple[set, list, bool]:
+    """(clés littérales de 1er niveau, variables spreadées `...x`, dynamique?).
+    Dynamique = clé calculée `[x]:` ou construction non littérale -> forme incalculable."""
+    keys: set = set()
+    spreads: list = []
+    depth = 0
+    seg_start = 0
+    segs = []
+    for i, ch in enumerate(block):
+        if ch in "{[(":
+            depth += 1
+        elif ch in "}])":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            segs.append(block[seg_start:i])
+            seg_start = i + 1
+    segs.append(block[seg_start:])
+    for s in segs:
+        s = s.strip()
+        if not s:
+            continue
+        if s.startswith("..."):
+            spreads.append(s[3:].strip())
+            continue
+        mkey = re.match(r"""^['"]?([A-Za-z_$][\w$]*)['"]?\s*:""", s)
+        if mkey:
+            keys.add(mkey.group(1))
+            continue
+        if re.match(r"^\[", s):        # clé calculée [expr]: -> dynamique
+            return keys, spreads, True
+        msh = re.match(r"^([A-Za-z_$][\w$]*)$", s)   # raccourci { foo }
+        if msh:
+            keys.add(msh.group(1))
+    return keys, spreads, False
+
+
+def _read_expr_back(code: str, end: int) -> str:
+    """Lit une expression postfixe (identifiant + chaîne .x()/[..]/'..') se terminant juste
+    avant `end`, en remontant. Gère parenthèses/quotes équilibrées."""
+    j = end - 1
+    depth = 0
+    instr = None
+    while j >= 0:
+        c = code[j]
+        if instr:
+            if c == instr and (j == 0 or code[j - 1] != "\\"):
+                instr = None
+            j -= 1
+            continue
+        if c in "'\"`":
+            instr = c
+            j -= 1
+            continue
+        if c in ")]}":
+            depth += 1
+        elif c in "([{":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and not (c.isalnum() or c in "_$."):
+            break
+        j -= 1
+    return code[j + 1:end].strip()
+
+
+class _Resolver:
+    """Résout, dans le code d'UN nœud, les origines de variables -> ensembles de clés.
+    pred_keys = clés de l'item d'entrée ($input) ; node_out(name) = sortie d'un nœud nommé.
+    Toute résolution incertaine renvoie None (inconnu). Les variables de boucle/map sont
+    résolues PAR POSITION (portée locale) car un même nom (ex : `i`) peut coiffer plusieurs
+    tableaux différents."""
+
+    def __init__(self, code: str, pred_keys, node_out):
+        self.code = code
+        self.pred = pred_keys              # frozenset | None : clés de $input
+        self.node_out = node_out           # fn(name)->frozenset|None
+        # affectations simples  X = RHS ;  (une var initialisée `[]`/`{}` puis réassignée à
+        # une vraie source -> on garde la source non-triviale, pas l'init)
+        _trivial = re.compile(r"^(\[\s*\]|\{\s*\}|''|\"\"|``|0|null|undefined|"
+                              r"new\s+(Set|Map|Date)\(\))$")
+        self.assign: dict = {}
+        for m in re.finditer(r"(?:^|[;{]|\bconst\b|\blet\b|\bvar\b)\s*(\w+)\s*=\s*([^;]+)", code):
+            v, rhs = m.group(1), m.group(2).strip()
+            if v not in self.assign or (_trivial.match(self.assign[v]) and not _trivial.match(rhs)):
+                self.assign[v] = rhs
+        # tableaux construits par push  X.push(
+        self.push_arrays: dict = {}
+        for m in re.finditer(r"(\w+)\.push\s*\(", code):
+            self.push_arrays.setdefault(m.group(1), []).append(m.end())
+        # LIAISONS de boucle/map, avec position : (var, array_expr, start)
+        self.bindings: list = []
+        for m in re.finditer(r"for\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+", code):
+            arr = _read_expr_fwd(code, m.end())
+            self.bindings.append((m.group(1), arr, m.start()))
+        for m in re.finditer(r"\.(?:map|forEach|filter)\s*\(\s*\(?\s*(\w+)\b", code):
+            rcv = _read_expr_back(code, m.start())
+            self.bindings.append((m.group(1), rcv, m.start()))
+
+    def _local_array(self, var: str, pos: int):
+        """Tableau coiffant `var` le plus proche AVANT `pos` (portée locale)."""
+        best, best_start = None, -1
+        for v, arr, start in self.bindings:
+            if v == var and start < pos and start > best_start:
+                best, best_start = arr, start
+        return best
+
+    # -- clés de l'item d'un tableau (array expr) -> frozenset|None
+    def elem_keys(self, expr: str, pos: int, depth=0):
+        if depth > 10:
+            return None
+        expr = expr.strip()
+        if re.match(r"^\$input\b", expr):
+            return self.pred
+        mnode = re.match(r"^\$\(\s*['\"]([^'\"]+)['\"]\s*\)", expr)
+        if mnode:
+            return self.node_out(mnode.group(1))
+        mvar = re.match(r"^(\w+)$", expr)
+        if mvar:
+            v = mvar.group(1)
+            if v in self.push_arrays:
+                return self._push_keys(v, depth)
+            if v in self.assign:
+                return self.elem_keys(self.assign[v], pos, depth + 1)
+            return None
+        mchain = re.match(r"^(.+?)\.(?:filter|slice|concat|sort|reverse)\s*\(", expr)
+        if mchain:
+            return self.elem_keys(mchain.group(1), pos, depth + 1)
+        return None
+
+    def _push_keys(self, arrvar: str, depth: int):
+        total: set = set()
+        for pos in self.push_arrays.get(arrvar, []):
+            seg = self.code[pos:pos + 600]
+            jm = re.search(r"json\s*:\s*\{", seg)
+            if not jm:
+                return None
+            block, _ = _balanced(seg, jm.end() - 1)
+            keys, spreads, dyn = _top_keys(block)
+            if dyn:
+                return None
+            total |= keys
+            for sv in spreads:
+                sk = self.obj_keys(sv, pos + jm.end(), depth + 1)
+                if sk is None:
+                    return None
+                total |= sk
+        return frozenset(total)
+
+    # -- clés d'un OBJET json (expr) au point `pos` -> frozenset|None
+    def obj_keys(self, expr: str, pos: int, depth=0):
+        if depth > 10:
+            return None
+        expr = expr.strip().rstrip(";")
+        # V.json  ->  élément du tableau qui coiffe V à cette position
+        m = re.match(r"^(\w+)\??\.json$", expr)
+        if m:
+            v = m.group(1)
+            arr = self._local_array(v, pos)
+            if arr is not None:
+                return self.elem_keys(arr, pos, depth + 1)
+            if v in self.assign:
+                rhs = self.assign[v]
+                base = rhs if rhs.endswith(".json") else rhs + ".json"
+                return self.obj_keys(base, pos, depth + 1)
+            return None
+        # X[idx].json  ->  élément de X
+        m = re.match(r"^([\w$]+)\s*\[[^\]]*\]\??\.json$", expr)
+        if m:
+            return self.elem_keys(m.group(1), pos, depth + 1)
+        # $('X').first()/.last()/.item.json
+        m = re.match(r"^\$\(\s*['\"]([^'\"]+)['\"]\s*\)(?:\.(?:first|last|item)\(?\)?)?\.json$",
+                     expr)
+        if m:
+            return self.node_out(m.group(1))
+        if re.match(r"^\$input(?:\.(?:first|last|item)\(?\)?)?\.json$", expr):
+            return self.pred
+        if re.match(r"^\$json$", expr):
+            return self.pred
+        # littéral { ... }
+        if expr.startswith("{"):
+            block, _ = _balanced(expr, 0)
+            keys, spreads, dyn = _top_keys(block)
+            if dyn:
+                return None
+            total = set(keys)
+            for sv in spreads:
+                sk = self.obj_keys(sv, pos, depth + 1)
+                if sk is None:
+                    return None
+                total |= sk
+            return frozenset(total)
+        # variable simple  ->  boucle locale, sinon affectation
+        m = re.match(r"^(\w+)$", expr)
+        if m:
+            v = m.group(1)
+            arr = self._local_array(v, pos)
+            if arr is not None:
+                return self.elem_keys(arr, pos, depth + 1)
+            if v in self.assign:
+                rhs = re.sub(r"\?\?\s*\{\s*\}\s*$", "", self.assign[v]).strip()
+                if rhs and rhs != expr:
+                    return self.obj_keys(rhs, pos, depth + 1)
+            return None
+        return None
+
+
+def _read_expr_fwd(code: str, i: int) -> str:
+    """Lit une expression postfixe à partir de l'index i (parenthèses/quotes équilibrées)."""
+    n = len(code)
+    j = i
+    while j < n and code[j].isspace():
+        j += 1
+    start = j
+    depth = 0
+    instr = None
+    while j < n:
+        c = code[j]
+        if instr:
+            if c == instr and code[j - 1] != "\\":
+                instr = None
+            j += 1
+            continue
+        if c in "'\"`":
+            instr = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and c in " \t\n,;=>&|?":
+            break
+        j += 1
+    return code[start:j].strip()
+
+
+def _code_out(code: str, pred_keys, node_out):
+    """Sortie d'un nœud Code : frozenset des clés de 1er niveau, ou None si incalculable."""
+    if re.search(r"Object\.assign|Object\.fromEntries|\[[^\]]+\]\s*:", code):
+        return None
+    blocks = _json_blocks(code)
+    if not blocks:
+        return pred_keys           # passe l'entrée telle quelle (return $input.all(), etc.)
+    r = _Resolver(code, pred_keys, node_out)
+    total: set = set()
+    for block, idx in blocks:
+        keys, spreads, dyn = _top_keys(block)
+        if dyn:
+            return None
+        total |= keys
+        for sv in spreads:
+            sk = r.obj_keys(sv, idx)
+            if sk is None:
+                return None
+            total |= sk
+    return frozenset(total)
+
+
+def _preds(wf: dict, target: str) -> list:
+    out = []
+    for src, cc in (wf.get("connections") or {}).items():
+        for o in (cc.get("main") or []):
+            for link in (o or []):
+                if link and link.get("node") == target:
+                    out.append(src)
+    return out
+
+
+def output_keys(wf: dict) -> dict:
+    """Pour chaque nœud : frozenset des clés de sortie de 1er niveau, ou None (inconnu)."""
+    nodes = {n.get("name"): n for n in wf.get("nodes") or []}
+    memo: dict = {}
+    stack: set = set()
+
+    def out(name):
+        if name in memo:
+            return memo[name]
+        if name in stack:
+            return None                 # cycle -> inconnu
+        stack.add(name)
+        res = _compute(name)
+        stack.discard(name)
+        memo[name] = res
+        return res
+
+    def _pred_union(name):
+        ps = _preds(wf, name)
+        if not ps:
+            return frozenset()
+        acc: set = set()
+        for p in ps:
+            k = out(p)
+            if k is None:
+                return None
+            acc |= k
+        return frozenset(acc)
+
+    def _compute(name):
+        n = nodes.get(name)
+        if not n:
+            return None
+        t = (n.get("type") or "").lower()
+        if any(t.endswith(s) for s in _OPAQUE):
+            return None
+        if t.endswith("trigger") or t.endswith(".cron"):
+            return None
+        if any(t.endswith(s) for s in _PASSTHROUGH):
+            return _pred_union(name)
+        if t.endswith(".code"):
+            code = str((n.get("parameters") or {}).get("jsCode")
+                       or (n.get("parameters") or {}).get("code") or "")
+            return _code_out(code, _pred_union(name), out)
+        return None
+
+    return {nm: out(nm) for nm in nodes}
+
+
+def dead_reads(wf: dict) -> list[dict]:
+    """Défauts 'clé morte' : un nœud Code teste hasOwnProperty('K') sur son item d'entrée
+    alors qu'AUCUN nœud amont ne produit K (entrée prouvée complète) -> branche morte."""
+    out: list[dict] = []
+    outs = output_keys(wf)
+    nodes = {n.get("name"): n for n in wf.get("nodes") or []}
+    for name, n in nodes.items():
+        t = (n.get("type") or "").lower()
+        if not t.endswith(".code"):
+            continue
+        code = str((n.get("parameters") or {}).get("jsCode")
+                   or (n.get("parameters") or {}).get("code") or "")
+        ps = _preds(wf, name)
+        if not ps:
+            continue
+        inkeys: set = set()
+        complete = True
+        for p in ps:
+            k = outs.get(p)
+            if k is None:
+                complete = False
+                break
+            inkeys |= k
+        if not complete:
+            continue
+        # variables reliées à l'ITEM D'ENTRÉE (on ne teste hasOwnProperty que sur elles)
+        r = _Resolver(code, frozenset(inkeys), lambda _n: None)
+        input_vars = {"$json"}
+        for v, rhs in r.assign.items():
+            rr = re.sub(r"\?\?.*$", "", rhs).strip()
+            if re.match(r"^\$json$", rr) or re.match(
+                    r"^\$input(\.(first|last|item)\(?\)?)?\.json$", rr):
+                input_vars.add(v)
+            m = re.match(r"^(\w+)\??\.json$", rr)         # json = <loopvar>.json
+            if m:
+                arr = r._local_array(m.group(1), len(code))
+                if arr and (re.match(r"^\$input\b", arr) or (
+                        re.match(r"^\w+$", arr) and re.match(
+                            r"^\$input\b", r.assign.get(arr, "")))):
+                    input_vars.add(v)
+        seen: set = set()
+        for m in re.finditer(
+                r"(\w+|\$json)\s*(?:\?\.)?\.?\s*hasOwnProperty\s*\(\s*['\"](\w+)['\"]", code):
+            var, key = m.group(1), m.group(2)
+            if var not in input_vars:
+                continue
+            if key in inkeys or key in seen:
+                continue
+            seen.add(key)
+            out.append({"sev": "haut", "cls": "dataflow", "node": name,
+                        "msg": f"teste la clé '{key}' qu'AUCUN nœud amont ne produit "
+                               "-> branche morte (jamais exécutée, récap/dédup vide)"})
+    return out
+
+
+if __name__ == "__main__":
+    import glob
+    import json
+    import pathlib
+    import sys
+    if len(sys.argv) > 1:
+        wf = json.load(open(sys.argv[1]))
+        for d in dead_reads(wf):
+            print(f"[{d['sev']}] {d['node']} :: {d['msg']}")
+        print("--- sorties par nœud ---")
+        for nm, k in output_keys(wf).items():
+            print(f"  {nm}: {'INCONNU' if k is None else sorted(k)}")
+    else:
+        HERE = pathlib.Path(__file__).parent
+        for f in glob.glob(str(HERE / "outputs" / "**" / "*.json"), recursive=True):
+            try:
+                d = json.load(open(f))
+            except Exception:  # noqa: BLE001
+                continue
+            wf = d.get("workflow") if isinstance(d, dict) and "nodes" not in d else d
+            if isinstance(wf, dict) and "nodes" in wf:
+                for x in dead_reads(wf):
+                    print(f"{pathlib.Path(f).name}: {x['node']} :: {x['msg'][:70]}")
