@@ -3836,6 +3836,49 @@ def _live_gate(wf: dict, log) -> dict | None:
         return None
 
 
+def _storage_create_nodes(wf: dict) -> list:
+    """Noms des nœuds qui CRÉENT une ressource de stockage (classeur Sheets, dossier
+    Drive) — ceux dont l'idempotence doit être prouvée sur deux exécutions."""
+    out = []
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        p = n.get("parameters") or {}
+        if t.endswith(".googlesheets") and str(p.get("resource")) == "spreadsheet":
+            out.append(n.get("name"))
+        if (t.endswith(".googledrive") and str(p.get("resource")) == "folder"
+                and str(p.get("operation") or "create") == "create"):
+            out.append(n.get("name"))
+    return out
+
+
+def _needs_idem_proof(wf: dict) -> bool:
+    """Deux exécutions nécessaires : déclencheur récurrent + création de stockage."""
+    types = [(n.get("type") or "").lower() for n in wf.get("nodes") or []]
+    _ONESHOT = (".manualtrigger", ".errortrigger", ".executeworkflowtrigger", ".formtrigger")
+    recurring = any(t.endswith("trigger") and not any(t.endswith(x) for x in _ONESHOT)
+                    or t.endswith(".cron") for t in types)
+    return recurring and bool(_storage_create_nodes(wf))
+
+
+def _idem_violations(wf: dict, lvr2: dict | None) -> list:
+    """Verdict de la SECONDE exécution : (a) toute erreur réelle ; (b) tout nœud de
+    création de stockage qui a TOURNÉ au run 2 (la ressource existait déjà : il aurait
+    dû être sauté par le motif trouver-ou-créer) -> la mémoire d'état ne tient pas,
+    doublons garantis en production."""
+    if not lvr2 or not lvr2.get("ran"):
+        return []          # preuve indisponible : on ne bloque pas, on l'a dit au log
+    by = {nd.get("node"): nd for nd in lvr2.get("nodes") or []}
+    out = [nd for nd in lvr2.get("nodes") or [] if nd.get("status") == "error"]
+    for cname in _storage_create_nodes(wf):
+        nd = by.get(cname)
+        if nd and nd.get("status") == "ok":
+            out.append({"node": cname, "status": "error",
+                        "msg": "NON IDEMPOTENT : a recréé la ressource à la 2e "
+                               "exécution (la recherche trouver-ou-créer n'a pas "
+                               "trouvé l'existante) -> doublons chaque jour"})
+    return out
+
+
 def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None = None) -> None:
     """Build FIABLE : boucle fermée générer -> exécuter sur vraies données -> si un échec
     n'est PAS une clé manquante, régénérer en ciblant l'erreur, jusqu'au TOUT-VERT. On ne
@@ -3955,8 +3998,39 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                      + (lvr.get("msg") or "raison inconnue")[:120])
                     log("Exécution réelle non concluante (déploiement) : signalé, "
                         "on livre le build vérifié.")
+                # PREUVE D'IDEMPOTENCE : workflow récurrent qui crée du stockage ->
+                # SECONDE exécution réelle. La ressource existe désormais : le nœud de
+                # création doit être SAUTÉ. S'il retourne, la mémoire d'état ne tient
+                # pas (la classe de bugs n°1 mesurée sur le corpus, prouvée au lieu
+                # d'être supposée). Une seule trajectoire ne peut pas voir ça.
+                if not live_bad and lvr and lvr.get("ran") and _needs_idem_proof(wf):
+                    log("Preuve d'idempotence : seconde exécution réelle (la mémoire "
+                        "d'état doit tenir d'un run à l'autre)...")
+                    lvr2 = _live_gate(wf, log)
+                    idem_bad = _idem_violations(wf, lvr2)
+                    if idem_bad:
+                        live_bad = idem_bad
+                        # les violations du 2e run entrent dans le rapport du candidat :
+                        # si on doit livrer celui-ci (essais épuisés), elles seront
+                        # écrites noir sur blanc dans le résultat, pas perdues.
+                        lvr = {**(lvr or {}),
+                               "nodes": (lvr.get("nodes") or []) + idem_bad}
+                        log(f"Seconde exécution : {len(idem_bad)} problème(s) "
+                            "d'idempotence/erreur — on corrige avant de livrer.")
+                    elif lvr2 and lvr2.get("ran"):
+                        skipped = [c for c in _storage_create_nodes(wf)
+                                   if any(nd.get("node") == c
+                                          and nd.get("status") == "not_run"
+                                          for nd in lvr2.get("nodes") or [])]
+                        log("Idempotence PROUVÉE : 2e exécution sans erreur"
+                            + (f", création sautée ({', '.join(skipped[:2])})."
+                               if skipped else ", rien recréé."))
+                    else:
+                        log("Preuve d'idempotence indisponible (2e déploiement non "
+                            "concluant) : signalé, on livre la 1re exécution vérifiée.")
                 # parmi les candidats verts au build, on retient celui qui a le MOINS
-                # d'échecs en exécution réelle (c'est lui qui sera livré)
+                # d'échecs en exécution réelle — preuve d'idempotence INCLUSE (un
+                # candidat non idempotent ne peut pas gagner face à un candidat prouvé)
                 if _gold is None or len(live_bad) < _gold[4]:
                     _gold = (wf, report, fixes, lvr, len(live_bad))
                 if not live_bad:
