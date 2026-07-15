@@ -20,6 +20,7 @@ aiguillage de branche). Les lectures défensives (json.x || défaut) ne sont pas
 """
 from __future__ import annotations
 
+import json
 import re
 
 # Nœuds dont la forme de sortie est INCONNUE (schéma externe / arbitraire).
@@ -296,8 +297,20 @@ def _read_expr_fwd(code: str, i: int) -> str:
 
 
 def _code_out(code: str, pred_keys, node_out):
-    """Sortie d'un nœud Code : frozenset des clés de 1er niveau, ou None si incalculable."""
+    """Sortie d'un nœud Code : frozenset des clés de 1er niveau, ou None si incalculable.
+
+    INVARIANT DUR 'connu = COMPLET' : si UN seul chemin de sortie n'est pas introspectable,
+    on renvoie None (inconnu) plutôt qu'un ensemble partiel. Sinon un aval croirait à tort
+    qu'une clé est absente (faux positif). Cas forcés à None :
+      - Object.assign / clé calculée [x]: (forme dynamique) ;
+      - `json:` suivi d'autre chose qu'un littéral `{` (ex: `json: obj` variable) -> on ne
+        voit pas les clés de cet objet ;
+      - un `return` qui ne construit pas explicitement d'objet json littéral (ex:
+        `return maVar;` d'une variable qu'on n'a pas tracée) alors que le nœud EST censé
+        remodeler (présence d'au moins un `json: {`)."""
     if re.search(r"Object\.assign|Object\.fromEntries|\[[^\]]+\]\s*:", code):
+        return None
+    if re.search(r"json\s*:\s*(?!\{)\S", code):     # json: <non-littéral> -> clés invisibles
         return None
     blocks = _json_blocks(code)
     if not blocks:
@@ -545,6 +558,96 @@ def dead_aggregates(wf: dict) -> list[dict]:
                         "msg": "sort la/les clé(s) " + ", ".join(uniq[:6]) + " figée(s) à "
                         "vide/0 (jamais calculée(s) alors que le nœud lit tous les items) "
                         "-> agrégat / récap toujours vide"})
+    return out
+
+
+_REF_NODE = re.compile(r"\$\(\s*['\"]([^'\"]+)['\"]\s*\)"
+                       r"(?:\.(?:item|first\(\)|last\(\)|all\(\)\[\d+\]))?"
+                       r"\.json(?:\[['\"]|\.)(\w+)")
+_REF_SELF = re.compile(r"\$json(?:\[['\"]|\.)(\w+)")
+
+
+# Paramètres CRITIQUES : une expression qui s'y résout à '' fait PLANTER le nœud (pas juste
+# une colonne vide). Ce sont exactement les échecs vus dans les leçons (sheet '', email
+# invalide, canal introuvable, id de doc vide). On scope le verrou à eux -> précision.
+_CRITICAL_PARAMS = {
+    "documentid", "spreadsheetid", "sheetname", "fileid", "folderid", "driveid",
+    "sendto", "to", "toemail", "recipient", "channel", "channelid", "chatid",
+    "calendarid", "baseid", "tableid", "phonenumber", "phone", "conversationid",
+}
+
+
+def _critical_strings(obj, crit=False):
+    """Chaînes situées sous un paramètre CRITIQUE (contexte hérité dans les sous-objets,
+    ex: documentId -> {value: '={{...}}'})."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _critical_strings(v, crit or str(k).lower() in _CRITICAL_PARAMS)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _critical_strings(v, crit)
+    elif isinstance(obj, str) and crit:
+        yield obj
+
+
+def dead_param_refs(wf: dict) -> list[dict]:
+    """Défauts 'paramètre CRITIQUE vide au runtime' : un paramètre fatal (sheetName,
+    documentId, destinataire email, canal...) lit $json.KEY ou $('Nœud').json.KEY dont la
+    clé KEY n'est JAMAIS produite en amont (entrée prouvée complète) -> se résout à '' à
+    l'exécution et fait PLANTER le nœud ('Can not get sheet with a value of', 'Invalid
+    email', 'channel_not_found'). Même moteur que dead_reads ; s'abstient si l'amont est
+    inconnu (opaque). Scopé aux paramètres critiques pour rester à ~0 faux positif."""
+    outs = output_keys(wf)
+    nodes = wf.get("nodes") or []
+
+    def _pred_union(name):
+        ps = _preds(wf, name)
+        if not ps:
+            return None
+        acc = set()
+        for p in ps:
+            k = outs.get(p)
+            if k is None:
+                return None
+            acc |= k
+        return acc
+
+    out = []
+    for n in nodes:
+        t = (n.get("type") or "").lower()
+        if t.endswith(".code"):          # les nœuds Code sont couverts par dead_reads
+            continue
+        seen = set()
+        pu = None
+        pu_done = False
+        for val in _critical_strings(n.get("parameters") or {}):
+            if "$(" not in val and "$json" not in val:
+                continue
+            for m in _REF_NODE.finditer(val):
+                src, key = m.group(1), m.group(2)
+                ok = outs.get(src)
+                # sortie connue ET NON VIDE : un ensemble vide est presque toujours un
+                # artefact de passthrough sous-résolu (ex: items.push({ json })), pas un
+                # vrai « ne produit rien » -> on s'abstient pour rester à ~0 faux positif.
+                if ok and key not in ok and (src, key) not in seen:
+                    seen.add((src, key))
+                    out.append({"sev": "haut", "cls": "dataflow", "node": n.get("name"),
+                                "msg": f"paramètre critique : lit $('{src}').json.{key} — clé "
+                                       f"jamais produite par « {src} » -> VIDE au runtime, "
+                                       "le nœud plante"})
+            if "$json" in val:
+                if not pu_done:
+                    pu, pu_done = _pred_union(n.get("name")), True
+                if pu:                       # connu ET non vide (cf. garde ci-dessus)
+                    for m in _REF_SELF.finditer(val):
+                        key = m.group(1)
+                        if key not in pu and ("$json", key) not in seen:
+                            seen.add(("$json", key))
+                            out.append({"sev": "haut", "cls": "dataflow",
+                                        "node": n.get("name"),
+                                        "msg": f"paramètre critique : lit $json.{key} — clé "
+                                               "jamais produite par l'étape précédente -> "
+                                               "VIDE au runtime, le nœud plante"})
     return out
 
 
