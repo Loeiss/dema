@@ -29,7 +29,7 @@ os.environ.setdefault("OPENROUTER_API_KEY",
                       (SITE.parent / ".env").read_text()
                       .split("OPENROUTER_API_KEY=")[1].split()[0])
 
-from harness import extract_json, gen_openrouter  # noqa: E402
+from harness import extract_json, gen_openrouter, json_error  # noqa: E402
 from intake import (CONNECT_JSON_PROMPT, MODIFY_Q_PROMPT, PLAN_PROMPT,  # noqa: E402
                     PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT, SOURCE_PROMPT)
 from setup_guide import guide as build_guide  # noqa: E402
@@ -3644,6 +3644,9 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
         wf = extract_json(raw)
         if wf and wf.get("nodes"):
             break
+        if raw:   # réponse reçue mais inexploitable : DIRE POURQUOI (fini la boîte noire)
+            log(f"Réponse reçue ({len(raw)} car.) mais JSON invalide — "
+                f"{json_error(raw)[:160]} — nouvelle tentative.")
     if not wf or not wf.get("nodes"):
         return {}, [], 0
     wf, fixes = repair(wf, validate(wf, _catalog()))

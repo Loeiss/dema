@@ -130,19 +130,83 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None) -> 
 # --------------------------------------------------------------------------- #
 # Grading
 # --------------------------------------------------------------------------- #
+def _fix_json_strings(t: str) -> str:
+    """Répare les malformations LLM courantes À L'INTÉRIEUR des chaînes JSON :
+    retours à la ligne/tabs littéraux (invalides en JSON) et guillemets de contenu
+    non échappés (heuristique : un « " » dans une chaîne qui n'est PAS suivi de
+    , : } ] ou fin de ligne est du contenu, pas une fin de chaîne)."""
+    out = []
+    ins = False
+    i, n = 0, len(t)
+    while i < n:
+        c = t[i]
+        if ins:
+            if c == "\\" and i + 1 < n:
+                out.append(c); out.append(t[i + 1]); i += 2
+                continue
+            if c == '"':
+                j = i + 1
+                while j < n and t[j] in " \t":
+                    j += 1
+                if j >= n or t[j] in ",:}]\n":
+                    ins = False
+                    out.append(c)
+                else:
+                    out.append('\\"')          # guillemet de CONTENU non échappé
+            elif c == "\n":
+                out.append("\\n")
+            elif c == "\t":
+                out.append("\\t")
+            else:
+                out.append(c)
+        else:
+            if c == '"':
+                ins = True
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def json_error(text: str) -> str:
+    """Diagnostic lisible de la PREMIÈRE erreur JSON (position + contexte) —
+    pour que « Génération incomplète » ne soit plus une boîte noire."""
+    text = (text or "").strip()
+    m = re.search(r"```(?:json)?\s*(.*)```", text, re.S)
+    if m:
+        text = m.group(1).strip()
+    start = text.find("{")
+    if start < 0:
+        return "aucun '{' dans la réponse"
+    try:
+        json.JSONDecoder().raw_decode(text[start:])
+        return "?"
+    except json.JSONDecodeError as e:
+        ctx = text[start:][max(0, e.pos - 40):e.pos + 40].replace("\n", " ")
+        return f"{e.msg} (pos {e.pos}) ...{ctx}..."
+
+
 def extract_json(text: str) -> dict | None:
-    text = text.strip()
-    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    text = (text or "").strip()
+    # bloc ``` : match GLOUTON jusqu'à la DERNIÈRE clôture — un workflow dont une
+    # chaîne contient ``` (email markdown) était coupé au milieu par le match court.
+    m = re.search(r"```(?:json)?\s*(.*)```", text, re.S)
     if m:
         text = m.group(1).strip()
     start = text.find("{")
     if start < 0:
         return None
-    try:
-        obj, _ = json.JSONDecoder().raw_decode(text[start:])
-        return obj if isinstance(obj, dict) else None
-    except json.JSONDecodeError:
-        return None
+    body = text[start:]
+    # échelle de réparations : brut -> virgules terminales -> chaînes malformées
+    # (guillemets de contenu, retours à la ligne littéraux). Le premier qui parse gagne.
+    no_trailing = re.sub(r",\s*([}\]])", r"\1", body)
+    for cand in (body, no_trailing, _fix_json_strings(no_trailing)):
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(cand)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+    return None
 
 
 def grade(wf: dict | None, catalog: set[str]) -> dict:
