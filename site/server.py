@@ -3754,6 +3754,22 @@ def _fix_sheets_append(wf: dict) -> int:
         return 0
 
 
+def _deterministic_reheal(wf: dict) -> int:
+    """Applique TOUTES les réparations déterministes structurelles au workflow et renvoie
+    le nombre de corrections. Utilisé quand l'EXÉCUTION RÉELLE échoue : on tente de
+    guérir sans IA AVANT de régénérer — les réparations sont fiables, la régénération non.
+    Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
+    n = 0
+    for fx in (_fix_filter_options, _fix_drive_defaults, _fix_missing_sibling_credential,
+               _fix_flaky_http_retry, _fix_idempotent_storage, _fix_merge_recombine,
+               _fix_sheets_append, _fix_stale_year, _fix_expression_prefix):
+        try:
+            n += fx(wf) or 0
+        except Exception:  # noqa: BLE001
+            pass
+    return n
+
+
 def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                 sources: list, feedback: str, log, model: str = FLASH,
                 on_wf=None, meter=None, deadline: float | None = None,
@@ -4103,6 +4119,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         best = None       # (wf, report, fixes, n_bad)
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
         _critic_used = False   # une seule régénération pilotée par la relecture (anti-boucle)
+        _reheal_tried = False   # une seule auto-guérison déterministe sur échec réel
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
         meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
@@ -4222,6 +4239,24 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     else:
                         log("Preuve d'idempotence indisponible (2e déploiement non "
                             "concluant) : signalé, on livre la 1re exécution vérifiée.")
+                # AUTO-GUÉRISON DÉTERMINISTE : avant de régénérer (lent, incertain, le
+                # modèle refait souvent la même erreur), on applique les réparations
+                # déterministes à CE workflow et on re-teste EN RÉEL. Fiable, gratuit —
+                # et chaque classe déterministe se met à guérir, pas seulement détecter.
+                if live_bad and not _reheal_tried:
+                    _reheal_tried = True
+                    healwf = json.loads(json.dumps(wf))
+                    if _deterministic_reheal(healwf):
+                        log("Échec réel : réparations déterministes appliquées, "
+                            "re-test en réel sans régénérer...")
+                        lvr_h = _live_gate(healwf, log)
+                        heal_err = ([e for e in (lvr_h.get("nodes") or [])
+                                     if e.get("status") == "error"]
+                                    if lvr_h and lvr_h.get("ran") else None)
+                        if lvr_h and lvr_h.get("ran") and not heal_err:
+                            log("Auto-guérison réussie : exécution réelle propre après "
+                                "réparation déterministe, aucune régénération nécessaire.")
+                            wf, lvr, live_bad, report = healwf, lvr_h, [], report
                 # parmi les candidats verts au build, on retient celui qui a le MOINS
                 # d'échecs en exécution réelle — preuve d'idempotence INCLUSE (un
                 # candidat non idempotent ne peut pas gagner face à un candidat prouvé)
