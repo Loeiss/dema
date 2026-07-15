@@ -84,7 +84,8 @@ def fix_idempotent_storage(wf: dict) -> int:
             "parameters": {"jsCode":
                 _carry
                 + "const f = $input.all().map(i => i.json).find(j => j && j.id);\n"
-                  "return [{ json: { ...src, spreadsheetId: f ? f.id : '' } }];"},
+                  "return [{ json: { ...src, spreadsheetId: f ? f.id : '',\n"
+                  "  spreadsheetUrl: f ? ('https://docs.google.com/spreadsheets/d/' + f.id) : '' } }];"},
         }
         ifx = {
             "id": f"idem-if-{nfix}", "name": if_name,
