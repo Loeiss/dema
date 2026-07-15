@@ -695,6 +695,7 @@ function addBubbleHTML(kind, html){
 }
 
 async function build(){
+  const seq = (window._buildSeq = (window._buildSeq||0) + 1);   // identifiant de CE build
   window._isModify=false; window._buildResult=null; _creditsBefore=credits;
   show(5); resetBuildStudio(true); startTimer();
   window._runName=cleanName(runName());
@@ -703,8 +704,9 @@ async function build(){
   saveEmailFrom($('ask').value+' '+answers);
   if(!/@/.test(answers) && localStorage.fluxo_email) answers += ' | email: '+localStorage.fluxo_email;
   const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, sources:window._sources||[]});
+  if(seq !== window._buildSeq) return;   // un build plus récent a démarré pendant l'attente -> on abandonne celui-ci
   window._job=d.job;
-  poll(d.job);
+  poll(d.job, seq);
 }
 // crée les credentials à CLÉ API dans n8n et les rattache aux étapes du workflow
 async function attachApiKeys(url,key,wf,box){
@@ -791,15 +793,16 @@ async function deploy(){
   }
 }
 let _pollFails=0;
-async function poll(job){
+async function poll(job, seq){
+  if(seq!==undefined && seq!==window._buildSeq) return;   // boucle périmée (un build plus récent l'a remplacée) -> on s'arrête, sinon l'écran oscille entre deux builds
   let d;
   try{ d=await api('status',{job}); }
   catch(e){ _pollFails++;                     // hoquet réseau / serveur qui redémarre : on NE FIGE PAS
     if(_pollFails>20){ stopTimer(false); $('buildSpin').style.display='none';
       addBubble('ai','La construction a été interrompue (connexion perdue). Vous pouvez relancer.'); return; }
-    setTimeout(()=>poll(job), 2000); return; }
+    setTimeout(()=>poll(job, seq), 2000); return; }
   _pollFails=0;
-  if(!d || d.error===undefined && !('log' in d)){ setTimeout(()=>poll(job),2000); return; }
+  if(!d || d.error===undefined && !('log' in d)){ setTimeout(()=>poll(job, seq),2000); return; }
   try{
   renderProgress(d.log||'');
   // APERÇU EN TEMPS RÉEL : dès que la structure est prête (avant la vérification), on la
@@ -831,8 +834,8 @@ async function poll(job){
     if(!window._keysAsked){ window._keysAsked=true; askKeysInChat(d.workflow); }  // (déjà demandées en aperçu ? on ne redouble pas)
     if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>{ $('modifyText').value=q; applyModify(); }, 400); }
   }
-  else setTimeout(()=>poll(job),1500);
-  }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job),1500); }   // une erreur de rendu ne fige plus
+  else setTimeout(()=>poll(job, seq),1500);
+  }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job, seq),1500); }   // une erreur de rendu ne fige plus
 }
 function saveRun(d, opts){
   opts = opts || {};
@@ -1405,12 +1408,14 @@ async function runModifyNow(){
     answers=Object.entries(r).map(([k,v])=>k+' : '+v).join(' ; ');
   }
   const base=(window._result && window._result.workflow);
+  const seq = (window._buildSeq = (window._buildSeq||0) + 1);   // même compteur que build : une opération plus récente supersède
   window._isModify=true;
   $('buildTitle').textContent='Modification en cours';
   $('buildDesc').textContent='On applique votre changement et on vérifie la structure (connexions, champs, code). Cela ne prend que quelques secondes.';
   show(5); resetBuildStudio(false); startTimer();
   const d=await api('modify',{workflow:base, instruction:instr, answers});
-  window._job=d.job; poll(d.job);
+  if(seq !== window._buildSeq) return;
+  window._job=d.job; poll(d.job, seq);
 }
 
 // reprise d'un run (depuis "Mes automatisations" ou la bannière), pas de tokens gâchés
