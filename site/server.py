@@ -4522,6 +4522,20 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     }, ensure_ascii=False) + "\n")
         except Exception:  # noqa: BLE001
             pass
+        # BOUCLE DE FEEDBACK (diagnostic) : après chaque build imparfait, le système
+        # se ré-auto-diagnostique tout seul -> data/coverage_report.md reste à jour et
+        # la prochaine lacune la plus coûteuse est toujours visible, sans qu'un humain
+        # lance quoi que ce soit. Déterministe, sans LLM, ne modifie rien de vivant.
+        if bad:
+            try:
+                from coverage import refresh, top_gap  # noqa: E402
+                _cov = refresh()
+                _g = top_gap(_cov)
+                if _g:
+                    log(f"Auto-diagnostic : lacune la plus coûteuse = « {_g['label']} » "
+                        f"({_g['count']} échecs cumulés). Voir data/coverage_report.md.")
+            except Exception:  # noqa: BLE001
+                pass
         # crédits VÉRIFICATION = exécution réelle de chaque nœud sur vraie donnée
         meter.verif_nodes(len(wf.get("nodes") or []))
         meter.mark("verif"); meter.mark("fix")

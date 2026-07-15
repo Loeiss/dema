@@ -133,15 +133,27 @@ def analyze_lessons() -> int:
     sys.path.insert(0, str(HERE))
     sys.path.insert(0, str(HERE.parent / "site"))
     import server  # noqa: E402
-    corpus = json.dumps(cases[-40:], ensure_ascii=False)[:12000]
+    # CARTE COMPLÈTE d'abord (déterministe, toutes les leçons) : les propositions ciblent
+    # les vraies LACUNES classées par fréquence, plus une fenêtre arbitraire des 40 dernières.
+    cov_map = ""
+    try:
+        import coverage as _cov  # noqa: E402
+        res = _cov.analyze()
+        gaps = [r for r in res["classes"] if r["gap"] and r["count"] >= 5]
+        cov_map = ("=== CARTE DE COUVERTURE (toutes les leçons) ===\n"
+                   + _cov.report_md(res) + "\n\nLACUNES à combler en priorité : "
+                   + ", ".join(f"{g['label']} ({g['count']})" for g in gaps) + "\n\n")
+    except Exception:  # noqa: BLE001
+        cov_map = ""
+    corpus = json.dumps(cases[-40:], ensure_ascii=False)[:9000]
     prompt = (
-        "Voici des échecs RÉCURRENTS d'un générateur de workflows n8n (chaque entrée : "
-        "la demande, les nœuds fautifs, le message). Regroupe-les par CLASSE GÉNÉRALE "
-        "de problème (pas par cas individuel), et pour chaque classe propose UNE règle "
-        "de génération courte et générale (style consigne système), ou UNE vérification "
-        "déterministe. N'invente pas de classe non présente dans les données. Réponds "
-        "en français, format markdown : ## Classe -> cause -> règle proposée.\n\n"
-        f"=== ÉCHECS ===\n{corpus}")
+        "Voici la CARTE des échecs récurrents d'un générateur de workflows n8n, puis un "
+        "échantillon détaillé. Concentre-toi sur les LACUNES signalées (classes fréquentes "
+        "SANS mécanisme de convergence). Pour chacune, propose UNE règle de génération "
+        "courte et générale (consigne système) OU UNE vérification déterministe. N'invente "
+        "pas de classe absente des données. Réponds en français, markdown : "
+        "## Classe -> cause -> règle/vérif proposée.\n\n"
+        f"{cov_map}=== ÉCHANTILLON DÉTAILLÉ ===\n{corpus}")
     out = server._gen_capped(prompt, server.SONNET, cap=120)
     if not out:
         print("Analyse indisponible (modèle muet).")
