@@ -3773,7 +3773,7 @@ def _deterministic_reheal(wf: dict) -> int:
 def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                 sources: list, feedback: str, log, model: str = FLASH,
                 on_wf=None, meter=None, deadline: float | None = None,
-                avail: str = "") -> tuple[dict, list, int]:
+                avail: str = "", skeleton: str = "") -> tuple[dict, list, int]:
     """UN cycle génération -> réparation déterministe -> exécution/réparation sur vraies
     données. Renvoie (workflow, exec_report, nb_fixes). wf={} si la génération échoue.
     `model` : modèle de génération (Flash par défaut, escaladé par la cascade si besoin).
@@ -3781,8 +3781,9 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     `on_wf(wf)` : appelé DÈS que la structure est prête (avant la vérification, la partie
     longue) -> l'aperçu se dessine en temps réel côté client pendant qu'on vérifie."""
     prompt = (f"{_BUILD_SYS}\n\n{_KNOW_FULL}\n\n=== EXEMPLES VÉRIFIÉS ===\n{recipes}"
-              f"{shape}{avail}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n=== DEMANDE + RÉPONSES ===\n"
-              f"{ask}\n{answers}{feedback}\n\nUNIQUEMENT le JSON du workflow.")
+              f"{shape}{avail}{skeleton}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n"
+              f"=== DEMANDE + RÉPONSES ===\n{ask}\n{answers}{feedback}\n\n"
+              "UNIQUEMENT le JSON du workflow.")
     wf = None
     for _att in range(2):
         if _att and deadline and time.time() > deadline:
@@ -4096,6 +4097,20 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             recipes = as_prompt(retrieve(f"{ask} {answers}", 3))
         except Exception:  # noqa: BLE001
             recipes = "(aucun exemple)"
+        # ASSEMBLER PLUTÔT QU'ÉCRIRE : squelette PROUVÉ pour l'intention -> on part d'un
+        # graphe qui tourne, le modèle ne fait qu'adapter (taux « premier coup » ↑).
+        skeleton = ""
+        try:
+            import sys as _s
+            _s.path.insert(0, str(EVAL))
+            from skeleton_lib import retrieve_skeleton, as_skeleton_block
+            _sk = retrieve_skeleton(ask, answers)
+            if _sk:
+                skeleton = as_skeleton_block(_sk)
+                log(f"Squelette prouvé trouvé « {_sk.get('name')} » : on part d'un graphe "
+                    "qui s'exécute déjà, on l'adapte à votre demande.")
+        except Exception:  # noqa: BLE001
+            skeleton = ""
         shape = _shape_block(sources or [])
         if shape:
             log("Forme réelle des données récupérée, le traitement sera écrit dessus.")
@@ -4176,7 +4191,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 j["preview"] = True
             wf, report, fixes = _build_once(ask, answers, plan, recipes, shape,
                                             sources or [], feedback, log, model, _publish,
-                                            meter=meter, deadline=deadline, avail=avail)
+                                            meter=meter, deadline=deadline, avail=avail,
+                                            skeleton=skeleton)
             if not wf:
                 log("Génération incomplète, nouvelle tentative...")
                 continue
