@@ -152,6 +152,24 @@ def lint(wf: dict) -> list[dict]:
                         "msg": "le nom promet une LECTURE mais l'opération est 'create' "
                                "-> la donnée attendue n'est jamais lue"})
 
+        # 4bis-Drive) NOM vs CONFIG (Drive) : un nœud googleDrive dont le nom promet une
+        # RECHERCHE/lecture (trouver, chercher, lire...) mais dont l'opération CRÉE un
+        # fichier (createFromText, upload, création de dossier). Vu en réel : « Trouver
+        # feuille » en createFromText -> crée un fichier.txt à chaque run ET son id de
+        # FICHIER part comme id de Sheet -> Bad request. C'est la variante Drive du motif
+        # trouver-ou-créer cassé (le nœud de recherche fait en fait une création).
+        # Restreint aux créations de FICHIER (createFromText/upload) : c'est le cas où l'id
+        # du fichier créé part comme id de Sheet -> Bad request. La création de DOSSIER a son
+        # propre traitement (idempotence) et un id de dossier est souvent un usage légitime.
+        if (t.endswith(".googledrive")
+                and re.search(r"\b(trouver|trouve|chercher|cherche|recherch|find|"
+                              r"search|lire|read)\b", name, re.I)
+                and str(p.get("operation")) in ("createFromText", "upload")):
+            out.append({"sev": "haut", "cls": "config", "node": name,
+                        "msg": "le nom promet une RECHERCHE mais l'opération CRÉE/téléverse "
+                               "un fichier -> crée à chaque run, et son id de fichier part "
+                               "comme id de Sheet -> « Bad request » au runtime"})
+
         # 4bis) SHEETNAME LITTÉRALEMENT VIDE sur une opération Sheets qui lit/écrit une
         # feuille -> « Can not get sheet with a value of '' » au runtime (vu en réel). Le cas
         # sheetName = expression qui se résout à vide est couvert par dataflow (dead_param_refs).
