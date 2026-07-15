@@ -3764,7 +3764,7 @@ def _prod_high(wf: dict) -> list:
         import sys as _s
         _s.path.insert(0, str(EVAL))
         from prod_lint import lint as _pl
-        return [{"node": d.get("node"), "status": "error",
+        return [{"node": d.get("node"), "status": "error", "cls": d.get("cls"),
                  "msg": "contrôle prêt-pour-prod : " + (d.get("msg") or "")[:120]}
                 for d in _pl(wf) if d.get("sev") == "haut"]
     except Exception:  # noqa: BLE001
@@ -4152,6 +4152,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
         _critic_used = False   # une seule régénération pilotée par la relecture (anti-boucle)
         _reheal_tried = False   # une seule auto-guérison déterministe sur échec réel
+        _struct_regen = False   # une seule régénération pilotée par la structure invalide
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
         meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
@@ -4217,6 +4218,23 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             if best is None or len(bad) < best[3]:
                 best = (wf, report, fixes, len(bad))
             if not bad:
+                # VERROU STRUCTUREL AVANT DÉPLOIEMENT : un workflow structurellement cassé
+                # (nœuds/ids en double, auto-boucle, réf $('X') fantôme) ne doit PAS être
+                # déployé sur n8n (run gaspillé, n8n peut mal réagir). On tente la guérison
+                # déterministe, sinon on régénère AVANT de toucher n8n.
+                _struct = [d for d in _prod_high(wf) if d.get("cls") == "structure"]
+                if _struct:
+                    _deterministic_reheal(wf)
+                    _struct = [d for d in _prod_high(wf) if d.get("cls") == "structure"]
+                if _struct and not _struct_regen:
+                    _struct_regen = True
+                    log(f"Structure invalide ({len(_struct)} défaut) — on corrige AVANT "
+                        "de déployer, pas de run gaspillé.")
+                    feedback = ("\n\n=== STRUCTURE INVALIDE (ce workflow ne peut PAS être "
+                                "déployé tel quel) ===\nCorrige EXACTEMENT, garde le reste :\n"
+                                + "\n".join(f"- {d.get('node')} : {d.get('msg')}"
+                                            for d in _struct[:6]))
+                    continue
                 # BARRIÈRE DE LIVRAISON : le build est vert -> exécution POUR DE VRAI
                 # avant de livrer. Un échec réel relance la boucle (régénération ciblée).
                 lvr = _live_gate(wf, log)
@@ -4448,6 +4466,17 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 learn(ask, wf)
                 log("Recette vérifiée mémorisée : les prochains builds similaires "
                     "en profitent.")
+                # PROMOTION AUTO EN SQUELETTE : seulement si RÉELLEMENT exécuté tout-vert
+                # (barrière active, pas un build livré sans exécution). Fait grossir la
+                # bibliothèque « assembler plutôt qu'écrire », dédupliquée par structure.
+                if not j.get("gate_off"):
+                    try:
+                        from skeleton_lib import store_skeleton_auto  # noqa: E402
+                        if store_skeleton_auto(ask, wf):
+                            log("Nouveau squelette prouvé ajouté : une demande de même "
+                                "structure partira d'un graphe qui tourne déjà.")
+                    except Exception:  # noqa: BLE001
+                        pass
             else:
                 with open(EVAL / "lessons_queue.jsonl", "a") as _lf:
                     _lf.write(json.dumps({

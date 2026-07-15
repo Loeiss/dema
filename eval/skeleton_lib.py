@@ -59,6 +59,58 @@ def store_skeleton(intent: str, keywords: list, wf: dict, name: str = "") -> Non
     STORE.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in existing) + "\n")
 
 
+def _signature(wf: dict) -> list:
+    """Signature STRUCTURELLE d'un workflow : l'ensemble trié de ses types de nœuds.
+    Deux builds de même signature résolvent la même forme de problème -> un seul
+    squelette suffit (on évite les quasi-doublons dans la bibliothèque)."""
+    return sorted({(n.get("type") or "").lower()
+                   for n in (wf.get("nodes") or []) if n.get("type")})
+
+
+def store_skeleton_auto(ask: str, wf: dict, max_lib: int = 40) -> bool:
+    """PROMOTION AUTOMATIQUE : un build livré RÉELLEMENT tout-vert (exécuté, idempotent,
+    structure saine) devient un squelette réutilisable, sans intervention. La bibliothèque
+    « assembler plutôt qu'écrire » grossit toute seule au fil des livraisons.
+
+    Garde-fous (ne jamais polluer) :
+    - déduplication par SIGNATURE structurelle : une seule entrée par forme de graphe ;
+    - ne JAMAIS écraser ni dupliquer un squelette curé à la main ;
+    - à structure égale entre deux builds auto, on garde le PLUS SIMPLE (moins de nœuds) ;
+    - graphe trop trivial (< 3 types de nœuds) ignoré ;
+    - bibliothèque plafonnée (retire le plus gros squelette auto, moins réutilisable).
+
+    Retourne True si un squelette a été ajouté/remplacé."""
+    sig = _signature(wf)
+    if len(sig) < 3:
+        return False
+    STORE.parent.mkdir(exist_ok=True)
+    existing = []
+    if STORE.exists():
+        existing = [json.loads(l) for l in STORE.read_text().splitlines() if l.strip()]
+    n_new = len(wf.get("nodes") or [])
+    kept = []
+    for e in existing:
+        e_sig = e.get("signature") or _signature(e.get("workflow") or {})
+        if e_sig == sig:
+            if not e.get("auto"):
+                return False  # squelette manuel de même forme -> on ne touche à rien
+            if n_new >= (e.get("n_nodes") or 999):
+                return False  # un auto déjà là, pas plus simple -> on garde l'ancien
+            continue          # nouveau plus simple -> on remplace (on saute l'ancien)
+        kept.append(e)
+    entry = {"intent": "auto:" + "+".join(t.split(".")[-1] for t in sig)[:80],
+             "keywords": sorted(_tokens(ask)), "name": (ask or "auto")[:60],
+             "n_nodes": n_new, "auto": True, "signature": sig,
+             "workflow": genericize(wf)}
+    kept.append(entry)
+    autos = [e for e in kept if e.get("auto")]
+    if len(kept) > max_lib and autos:
+        drop = max(autos, key=lambda e: e.get("n_nodes") or 0)
+        kept = [e for e in kept if e is not drop]
+    STORE.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in kept) + "\n")
+    return True
+
+
 def retrieve_skeleton(ask: str, answers: str = "") -> dict | None:
     """Meilleur squelette pour la demande, ou None si aucun ne colle assez (>= 2 mots-clés)."""
     if not STORE.exists():
