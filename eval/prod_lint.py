@@ -206,6 +206,40 @@ def lint(wf: dict) -> list[dict]:
                             "msg": "Code référence un autre nœud via $('..') sans try/catch "
                                    "-> plante si ce nœud n'a pas tourné (branche vide)"})
 
+    out.extend(_structural_defects(wf))
+    return out
+
+
+def _structural_defects(wf: dict) -> list:
+    """Défauts de STRUCTURE catastrophiques (import n8n cassé ou boucle infinie),
+    invisibles à l'exécution seedée : noms de nœuds en DOUBLE (n8n référence par nom),
+    nœud connecté à LUI-MÊME (auto-boucle), référence $('X') vers un nœud INEXISTANT.
+    Vus en réel (squelette + réparation idempotence dupliqués, refs hallucinées)."""
+    out = []
+    nodes = wf.get("nodes") or []
+    conns = wf.get("connections") or {}
+    names = [n.get("name") for n in nodes]
+    valid = {nm for nm in names if nm}
+    for nm in {n for n in names if n and names.count(n) > 1}:
+        out.append({"sev": "haut", "cls": "structure", "node": nm,
+                    "msg": "nom de nœud EN DOUBLE -> les $('...') et l'exécution cassent"})
+    ids = [n.get("id") for n in nodes if n.get("id")]
+    for i in {x for x in ids if ids.count(x) > 1}:
+        out.append({"sev": "haut", "cls": "structure", "node": i,
+                    "msg": "id de nœud EN DOUBLE -> import n8n cassé"})
+    for nm, cc in conns.items():
+        for o in (cc.get("main") or []):
+            for link in (o or []):
+                if link and link.get("node") == nm:
+                    out.append({"sev": "haut", "cls": "structure", "node": nm,
+                                "msg": "nœud connecté à LUI-MÊME -> boucle infinie"})
+    for n in nodes:
+        refs = set(re.findall(r"\$\(['\"]([^'\"]+)['\"]\)",
+                              json.dumps(n.get("parameters") or {}, ensure_ascii=False)))
+        for r in refs:
+            if r not in valid:
+                out.append({"sev": "haut", "cls": "structure", "node": n.get("name"),
+                            "msg": f"référence $('{r}') vers un nœud qui N'EXISTE PAS"})
     return out
 
 

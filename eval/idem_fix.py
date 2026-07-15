@@ -35,6 +35,14 @@ def fix_idempotent_storage(wf: dict) -> int:
     types = [(n.get("type") or "").lower() for n in nodes]
     if not _is_recurring(types):
         return 0
+    # NE PAS DOUBLER : si le motif trouver-ou-créer est DÉJÀ présent (squelette prouvé, ou
+    # généré par le modèle -> nœuds à id 'idem-' ou une recherche Drive fileFolder), on ne
+    # ré-applique pas (sinon nœuds/ids dupliqués, auto-boucles — vu en réel). Idempotent.
+    if any(str(n.get("id", "")).startswith("idem-") for n in nodes) or any(
+            (n.get("type") or "").lower().endswith(".googledrive")
+            and str((n.get("parameters") or {}).get("operation")) == "search"
+            for n in nodes):
+        return 0
     nfix = 0
     for C in list(nodes):
         t = (C.get("type") or "").lower()
