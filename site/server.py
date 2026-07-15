@@ -3742,6 +3742,18 @@ def _fix_merge_recombine(wf: dict) -> int:
         return 0
 
 
+def _fix_sheets_append(wf: dict) -> int:
+    """googleSheets append/update en defineBelow -> autoMapInputData (évite « Could not
+    get parameter » et « Column names updated »). Prouvé en exécution réelle."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_sheets_append_schema as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                 sources: list, feedback: str, log, model: str = FLASH,
                 on_wf=None, meter=None, deadline: float | None = None,
@@ -3801,6 +3813,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
             "(la feuille n'est plus recréée à chaque run, la mémoire d'état est préservée).")
     if _fix_merge_recombine(wf):
         log("Merge recombinant corrigé (append au lieu de chooseBranch qui jetait une branche).")
+    if _fix_sheets_append(wf):
+        log("Écriture Sheets fiabilisée (auto-mapping des colonnes, lecture des en-têtes en direct).")
     if _fix_stale_year(wf):
         log("Année en dur remplacée par l'année courante dynamique (ne périme jamais).")
     nexpr = _fix_expression_prefix(wf)
@@ -4516,6 +4530,7 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_flaky_http_retry(wf)
     _fix_idempotent_storage(wf)
     _fix_merge_recombine(wf)
+    _fix_sheets_append(wf)
     _fix_stale_year(wf)
     if _fix_expression_prefix(wf):
         log("Expression(s) préfixée(s) '=' (correction n8n).")

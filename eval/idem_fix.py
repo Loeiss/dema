@@ -232,3 +232,26 @@ if __name__ == "__main__":
     n = fix_idempotent_storage(wf)
     json.dump(wf, open(sys.argv[2], "w"), ensure_ascii=False, indent=1)
     print(f"{n} nœud(s) create rendu(s) idempotent(s) -> {sys.argv[2]}")
+
+
+def fix_sheets_append_schema(wf: dict) -> int:
+    """googleSheets append/update en mode 'defineBelow' SANS schema -> n8n leve
+    « Could not get parameter » ; et un schema figE peut desynchroniser (« Column names
+    were updated »). Bascule en 'autoMapInputData' : n8n lit les en-tetes en direct et
+    mappe les champs de l'item par nom (l'item porte deja exactement les bonnes cles).
+    Deterministe."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".googlesheets"):
+            continue
+        p = n.get("parameters") or {}
+        if str(p.get("operation")) not in ("append", "update", "appendOrUpdate"):
+            continue
+        cols = p.get("columns")
+        if not isinstance(cols, dict):
+            continue
+        if cols.get("mappingMode") == "defineBelow":
+            p["columns"] = {"mappingMode": "autoMapInputData",
+                            "matchingColumns": cols.get("matchingColumns") or []}
+            nfix += 1
+    return nfix
