@@ -40,6 +40,11 @@ def lint(wf: dict) -> list[dict]:
     out: list[dict] = []
     nodes = wf.get("nodes") or []
     types = [(n.get("type") or "").lower() for n in nodes]
+    # types dont AU MOINS un nœud porte déjà un credential : dans ce workflow, un autre
+    # nœud du même type SANS credential est une vraie omission du générateur (ex : deux
+    # Gemini, un seul relié). Sur un build pré-déploiement où AUCUN nœud d'un type n'a de
+    # compte, c'est normal (les comptes se branchent au déploiement) -> on ne flague pas.
+    _typed_with_cred = {n.get("type") for n in nodes if n.get("credentials")}
     scheduled = any(t.endswith(_TRIGGERS_SCHEDULED[i]) for t in types
                     for i in range(len(_TRIGGERS_SCHEDULED))
                     if t.endswith(_TRIGGERS_SCHEDULED[i]))
@@ -65,11 +70,14 @@ def lint(wf: dict) -> list[dict]:
                         "msg": "appel HTTP externe sans retryOnFail -> plante au premier "
                                "429/5xx/timeout (fréquent sur API gratuites)"})
 
-        # 3) CREDENTIAL : nœud d'un type authentifié sans compte et non désactivé.
-        if any(t.endswith(s) for s in _NEEDS_CRED) and not n.get("credentials") and not n.get("disabled"):
+        # 3) CREDENTIAL : nœud d'un type authentifié sans compte, ALORS QU'un frère du
+        # même type en a un (vraie omission). Un build où AUCUN nœud du type n'a de compte
+        # est un pré-déploiement légitime (comptes branchés au déploiement) -> pas flagué.
+        if (any(t.endswith(s) for s in _NEEDS_CRED) and not n.get("credentials")
+                and not n.get("disabled") and n.get("type") in _typed_with_cred):
             out.append({"sev": "haut", "cls": "credential", "node": name,
-                        "msg": "nœud à compte SANS credential attaché -> échec certain "
-                               "à l'exécution chez l'utilisateur"})
+                        "msg": "un nœud frère du même type a un compte, pas celui-ci "
+                               "-> omission du générateur, échec certain à l'exécution"})
 
         # 4) MERGE : chooseBranch qui recombine plusieurs entrées -> jette les autres.
         if t.endswith(".merge") and str(p.get("mode")) == "chooseBranch":
