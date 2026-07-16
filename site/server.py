@@ -4464,6 +4464,25 @@ def _live_gate(wf: dict, log) -> dict | None:
         return None
 
 
+def _adversarial_gate(wf: dict, log, happy: dict | None = None) -> dict | None:
+    """BRANCHES FORCÉES : second run réel avec données INVALIDES (champs vides) pour
+    exercer les branches rejet / cas-limite que le run heureux ne voit jamais. Classe
+    p17 mesurée : un build « tout-vert » portait un crash dormant dans un fallback
+    jamais exécuté. Renvoie le rapport (errors + couverture) ou None si indisponible."""
+    if not os.environ.get("N8N_API_KEY"):
+        return None
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from live_verify import live_verify_adversarial as _lva
+        with _LIVE_LOCK:
+            return _lva(wf, happy)
+    except Exception as e:  # noqa: BLE001
+        log(f"Branches forcées indisponibles ({str(e)[:60]}) : couverture du run "
+            "heureux seule.")
+        return None
+
+
 def _storage_create_nodes(wf: dict) -> list:
     """Noms des nœuds qui CRÉENT une ressource de stockage (classeur Sheets, dossier
     Drive) — ceux dont l'idempotence doit être prouvée sur deux exécutions."""
@@ -4734,6 +4753,33 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     else:
                         log("Preuve d'idempotence indisponible (2e déploiement non "
                             "concluant) : signalé, on livre la 1re exécution vérifiée.")
+                # BRANCHES FORCÉES : le run heureux n'exerce qu'UN chemin. Second run
+                # avec données invalides -> les branches rejet/cas-limite s'exécutent
+                # pour de vrai. Un crash sur ce chemin est un défaut de livraison au
+                # même titre que les autres (classe p17 : bug dormant sous le vert).
+                if not live_bad and lvr and lvr.get("ran"):
+                    _adv = _adversarial_gate(wf, log, lvr)
+                    if _adv and _adv.get("ran"):
+                        _aerr = _adv.get("errors") or []
+                        if _aerr:
+                            live_bad = [{"node": e["node"], "status": "error",
+                                         "msg": "branche forcée (données invalides) : "
+                                                + (e.get("msg") or "")[:100]}
+                                        for e in _aerr]
+                            lvr = {**(lvr or {}),
+                                   "nodes": (lvr.get("nodes") or []) + live_bad}
+                            log(f"Branches forcées : {len(_aerr)} défaut(s) sur le "
+                                "chemin rejet/cas-limite — on corrige avant de livrer.")
+                        else:
+                            _cov = _adv.get("coverage") or {}
+                            log("Branches forcées : chemin rejet/cas-limite exécuté "
+                                "sans erreur"
+                                + (f" (couverture {_cov.get('exercised')}/"
+                                   f"{_cov.get('total')} nœuds"
+                                   + (", non exercés : "
+                                      + ", ".join((_cov.get('never_run') or [])[:3])
+                                      + " — contrôlés statiquement" if _cov.get("never_run") else "")
+                                   + ")." if _cov else "."))
                 # VERROU STATIQUE : le contrôleur prêt-pour-prod voit les bugs SILENCIEUX
                 # que l'exécution ne voit pas (create-au-lieu-de-lecture, merge qui
                 # mélange...). Ses défauts hauts comptent comme des échecs de livraison.

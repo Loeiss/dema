@@ -98,7 +98,11 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
         # on le DÉSACTIVE pour le test (n8n saute les nœuds désactivés et fait suivre
         # les données) au lieu de laisser l'activation refuser TOUT le workflow. En
         # production c'est un « compte à connecter » légitime, pas un défaut.
-        if ctypes and not attached and not n.get("credentials"):
+        _cred_required = bool(sc.get("credentials_required", ctypes and
+                              not t.endswith((".webhook", ".respondtowebhook",
+                                              ".if", ".merge", ".code", ".set",
+                                              ".httprequest", ".wait", ".noop"))))
+        if _cred_required and not attached and not n.get("credentials"):
             n["disabled"] = True
             needs_account.add(n.get("name", ""))
         # type de nœud absent du catalogue vérifié (quickBooks...) : l'instance le
@@ -126,10 +130,8 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
     return n_att
 
 
-def _seed_payload(wf: dict) -> dict:
-    """Déduit les champs que le workflow ATTEND de son déclencheur (en scannant les
-    références $json.champ / $json.body.champ) et fabrique un payload de test réaliste
-    -> les workflows qui valident leurs entrées deviennent exécutables en test."""
+def _trigger_fields(wf: dict) -> set:
+    """Champs que le workflow ATTEND de son déclencheur (références $json.champ)."""
     import re
     fields: set = set()
     for n in wf.get("nodes") or []:
@@ -137,6 +139,20 @@ def _seed_payload(wf: dict) -> dict:
         fields.update(re.findall(r"\$json(?:\.body)?\.([A-Za-z_][A-Za-z0-9_]*)", blob))
         fields.update(re.findall(
             r"\$\(\s*'[^']+'\s*\)(?:\.item)?\.json\.([A-Za-z_][A-Za-z0-9_]*)", blob))
+    return fields
+
+
+def _seed_payload_invalid(wf: dict) -> dict:
+    """Payload ADVERSARIAL : tous les champs attendus, mais VIDES. Force les branches
+    rejet / cas-limite que le run heureux n'exerce jamais (classe p17 : bug dormant
+    dans un fallback jamais exécuté au run vert)."""
+    return {f: "" for f in sorted(_trigger_fields(wf))[:40]}
+
+
+def _seed_payload(wf: dict) -> dict:
+    """Fabrique un payload de test réaliste depuis les champs attendus
+    -> les workflows qui valident leurs entrées deviennent exécutables en test."""
+    fields = _trigger_fields(wf)
     em = (GOLDEN.get("resources") or {}).get("testEmail", "test@example.com")
     seed = {}
     for f in sorted(fields)[:40]:
@@ -178,7 +194,7 @@ def _seed_payload(wf: dict) -> dict:
     return seed
 
 
-def _webhookify(wf: dict) -> str:
+def _webhookify(wf: dict, seed: dict | None = None) -> str:
     """Remplace le(s) déclencheur(s) par UN webhook GET ; renvoie le path."""
     nodes = wf.get("nodes") or []
     conns = wf.setdefault("connections", {})
@@ -198,13 +214,20 @@ def _webhookify(wf: dict) -> str:
                        for arr in (c.get("main") or []) for l in (arr or [])}
         roots = [n["name"] for n in wf["nodes"] if n["name"] not in with_parent]
     path = f"fluxo-live-{uuid.uuid4().hex[:10]}"
+    # même classe que fix_webhook_response_mode, côté BANC : s'il reste des nœuds
+    # respondToWebhook, le webhook de test DOIT être en responseNode — sinon n8n lève
+    # « Unused Respond to Webhook node » et RIEN ne s'exécute (vu en réel : tous les
+    # workflows webhook+réponse passaient la barrière sans avoir tourné).
+    _has_respond = any((n.get("type") or "").endswith(".respondToWebhook")
+                       for n in wf["nodes"])
     wf["nodes"].insert(0, {
         "id": "fluxo-live-wh", "name": "Fluxo Live Webhook",
         "type": "n8n-nodes-base.webhook", "typeVersion": 2,
         "position": [-200, 0], "webhookId": str(uuid.uuid4()),
         "parameters": {"httpMethod": "GET", "path": path,
-                       "responseMode": "lastNode", "options": {}}})
-    seed = _seed_payload(wf)
+                       "responseMode": "responseNode" if _has_respond else "lastNode",
+                       "options": {}}})
+    seed = _seed_payload(wf) if seed is None else seed
     wf["nodes"].insert(1, {
         "id": "fluxo-live-seed", "name": "Fluxo Seed",
         "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [-100, 0],
@@ -219,13 +242,13 @@ def _webhookify(wf: dict) -> str:
     return path
 
 
-def live_verify(wf: dict, timeout_s: int = 150) -> dict:
+def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dict:
     """Déploie -> exécute réellement -> juge chaque nœud -> nettoie."""
     wf = json.loads(json.dumps(wf))          # copie
     prod_defects = _prod_lint(wf)            # défauts prêt-pour-prod, sur le fichier LIVRÉ
     needs_account: set = set()
     n_att = _attach_golden(wf, needs_account)
-    path = _webhookify(wf)
+    path = _webhookify(wf, seed)
     # l'API publique n8n refuse toute propriété de nœud hors schéma (« must NOT have
     # additional properties ») — la génération en ajoute parfois (notes...). Les champs
     # de RÉSILIENCE (retry, onError, executeOnce) sont ACCEPTÉS par l'API (prouvé par
@@ -260,16 +283,43 @@ def live_verify(wf: dict, timeout_s: int = 150) -> dict:
             return {"ran": False, "activation_refused": True,
                     "msg": msg, "nodes": nodes_report, "attached": n_att}
         time.sleep(4)
-        try:
-            urllib.request.urlopen(GOLDEN["n8n_url"].rstrip("/") + "/webhook/" + path,
-                                   timeout=timeout_s, context=CTX).read()
-        except Exception:  # noqa: BLE001  (500 = un nœud a échoué : on lit quand même)
-            pass
-        time.sleep(3)
-        ex, _ = _api("GET", f"/executions?workflowId={wid}&includeData=true&limit=1")
-        e0 = (ex.get("data") or [{}])[0]
+        # l'enregistrement du webhook n'est pas instantané : un 404 immédiat est un
+        # faux négatif de BANC (vu en réel : run adversarial entier « not_run » sans
+        # exécution enregistrée), pas un défaut du workflow -> bref réessai.
+        import urllib.error
+        _wh = GOLDEN["n8n_url"].rstrip("/") + "/webhook/" + path
+        for _try in range(3):
+            try:
+                urllib.request.urlopen(_wh, timeout=timeout_s, context=CTX).read()
+                break
+            except urllib.error.HTTPError as he:
+                if he.code == 404 and _try < 2:
+                    time.sleep(3)
+                    continue
+                break   # 500 = un nœud a échoué : on lit l'exécution quand même
+            except Exception:  # noqa: BLE001
+                break
+        # l'exécution peut mettre quelques secondes à s'écrire : on attend qu'elle
+        # existe ET qu'elle soit terminée avant de juger (sinon tout paraît not_run)
+        e0 = {}
+        for _ in range(7):
+            time.sleep(3)
+            ex, _st = _api("GET", f"/executions?workflowId={wid}"
+                                  f"&includeData=true&limit=1")
+            e0 = (ex.get("data") or [{}])[0]
+            if e0.get("status") not in (None, "running", "waiting"):
+                break
         run = ((e0.get("data") or {}).get("resultData") or {})
         nodes_report = []
+        _gerr = run.get("error") or {}
+        if _gerr:
+            # erreur de NIVEAU WORKFLOW (configuration, nœud fautif inconnu) : elle doit
+            # compter comme un échec de barrière, jamais finir en « not_run » silencieux
+            nodes_report.append({
+                "node": run.get("lastNodeExecuted") or "(workflow)",
+                "status": "error",
+                "msg": "erreur globale d'exécution : "
+                       + str(_gerr.get("message") or _gerr)[:160]})
         for name, runs in (run.get("runData") or {}).items():
             if name == "Fluxo Live Webhook":
                 continue
@@ -301,6 +351,31 @@ def live_verify(wf: dict, timeout_s: int = 150) -> dict:
     finally:
         _api("POST", f"/workflows/{wid}/deactivate", {})
         _api("DELETE", f"/workflows/{wid}")
+
+
+def live_verify_adversarial(wf: dict, happy_report: dict | None = None) -> dict:
+    """SECOND run avec données INVALIDES (champs vides) : force les branches rejet /
+    cas-limite. Seuls les ERREURS comptent ici — les nœuds du chemin heureux non
+    atteints sont NORMAUX sur ce run. Renvoie aussi la COUVERTURE cumulée des deux
+    runs (nœuds réellement exercés / total) : ce que la vérification n'a pas exercé
+    n'est garanti que statiquement."""
+    if not any((n.get("type") or "").lower().endswith(".if")
+               for n in wf.get("nodes") or []):
+        return {"ran": False, "skipped": "aucune branche conditionnelle à forcer"}
+    rep = live_verify(wf, seed=_seed_payload_invalid(wf))
+    errors = [x for x in rep.get("nodes") or [] if x["status"] == "error"]
+    cov = None
+    if happy_report:
+        total = {n.get("name") for n in wf.get("nodes") or []}
+        exercised = set()
+        for r in (happy_report.get("nodes") or []) + (rep.get("nodes") or []):
+            if r.get("status") in ("ok", "empty", "error"):
+                exercised.add(r["node"])
+        never = sorted(total - exercised)
+        cov = {"exercised": len(exercised & total), "total": len(total),
+               "never_run": never}
+    return {"ran": rep.get("ran"), "errors": errors,
+            "nodes": rep.get("nodes") or [], "coverage": cov}
 
 
 if __name__ == "__main__":
