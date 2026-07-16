@@ -77,6 +77,19 @@ def lint(wf: dict) -> list[dict]:
     _has_find = any(_is_drive_search(n) for n in nodes)
     scheduled = _is_recurring(types)
 
+    # GARDÉ PAR NŒUD : une création est idempotente si un IF la garde DIRECTEMENT (branche
+    # « n'existe pas » du motif trouver-ou-créer). Le critère global _has_find était trop
+    # grossier : une recherche N'IMPORTE OÙ dans le graphe exemptait TOUTES les créations
+    # (vu en réel : un 'Lire = create' non gardé passait car un search de dossier existait
+    # ailleurs), et inversement un create correctement gardé par IF était flagué.
+    def _if_guarded(name):
+        for src, cc in (wf.get("connections") or {}).items():
+            for o in (cc.get("main") or []):
+                for l in (o or []):
+                    if l and l.get("node") == name and _type_of(wf, src).endswith(".if"):
+                        return True
+        return False
+
     for n in nodes:
         t = (n.get("type") or "").lower()
         p = n.get("parameters") or {}
@@ -85,7 +98,7 @@ def lint(wf: dict) -> list[dict]:
         # 1) IDEMPOTENCE : créer une ressource de STOCKAGE dans un workflow récurrent
         # -> recréée vide chaque run, la dédup / mémoire d'état est cassée.
         if (scheduled and t.endswith(".googlesheets")
-                and str(p.get("resource")) == "spreadsheet" and not _has_find):
+                and str(p.get("resource")) == "spreadsheet" and not _if_guarded(name)):
             out.append({"sev": "haut", "cls": "idempotence", "node": name,
                         "msg": "crée un NOUVEAU Sheet à chaque exécution du cron "
                                "-> aucune mémoire d'un run à l'autre (dédup cassée)"})
@@ -95,7 +108,8 @@ def lint(wf: dict) -> list[dict]:
         # DOSSIER Drive créé à chaque run (cas Cofrex) : encombre le Drive de dossiers vides.
         if (scheduled and t.endswith(".googledrive")
                 and str(p.get("resource")) == "folder"
-                and str(p.get("operation") or "create") == "create"):
+                and str(p.get("operation") or "create") == "create"
+                and not _if_guarded(name)):
             out.append({"sev": "haut", "cls": "idempotence", "node": name,
                         "msg": "crée un dossier Drive à chaque run du cron -> dossiers "
                                "vides qui s'accumulent"})
@@ -146,7 +160,12 @@ def lint(wf: dict) -> list[dict]:
 
         # 4bis) NOM vs CONFIG : un nœud Sheets dont le nom promet une LECTURE mais dont
         # l'opération est 'create' (vu 2x en réel : la dédup lisait un create cassé).
-        if (t.endswith(".googlesheets") and str(p.get("operation")) == "create"
+        # L'opération ABSENTE compte comme create (défaut n8n de resource:spreadsheet) —
+        # les builds #9/#10 passaient à travers avec l'opération omise.
+        if (t.endswith(".googlesheets")
+                and (str(p.get("operation")) == "create"                      # explicite
+                     or (str(p.get("resource")) == "spreadsheet"              # défaut du
+                         and p.get("operation") is None))                     # resource
                 and re.search(r"\b(lire|lecture|read|lis)\b", name, re.I)):
             out.append({"sev": "haut", "cls": "config", "node": name,
                         "msg": "le nom promet une LECTURE mais l'opération est 'create' "

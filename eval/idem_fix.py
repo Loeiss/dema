@@ -194,8 +194,12 @@ def fix_malformed_idem_search(wf: dict) -> int:
         is_search = (str(p.get("operation")) == "search"
                      or str(p.get("resource")).lower() == "filefolder"
                      or "queryString" in p or "searchMethod" in p)
-        is_folder_create = str(p.get("resource")).lower() == "folder"
-        if not (is_idem and is_folder_create and not is_search):
+        # deux formes cassées vues en réel : création de DOSSIER (resource folder, builds
+        # #4/#5/#8) et création de FICHIER texte (createFromText/upload, builds #7/#10) —
+        # dans les deux cas l'id créé part comme id de Sheet -> Bad request.
+        is_create = (str(p.get("resource")).lower() == "folder"
+                     or str(p.get("operation")) in ("createFromText", "upload"))
+        if not (is_idem and is_create and not is_search):
             continue
         n["parameters"] = {"resource": "fileFolder", "operation": "search",
                            "searchMethod": "query", "queryString": qs,
