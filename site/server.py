@@ -4479,6 +4479,27 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                    if x.get("status") == "ok")
                         log(f"Exécution réelle : {n_ok} étape(s) ont produit des "
                             "données, aucune erreur.")
+                    # JUGE DE SUBSTANCE : « vert » prouve l'exécution, pas la justesse.
+                    # On lit le LIVRABLE RÉEL que le run vient de produire (l'email reçu
+                    # dans la boîte de test, ciblé par le sujet du nœud d'envoi de CE
+                    # workflow) : motifs de creux déterministes + UN jugement sémantique
+                    # (ne bloque que sur un manque concret et explicite). Ferme l'angle
+                    # mort « récap vide-mais-vert » vu 3 builds d'affilée en réel.
+                    if lvr and lvr.get("ran"):
+                        try:
+                            from output_judge import judge_deliverable  # noqa: E402
+                            _sub = judge_deliverable(
+                                ask, wf,
+                                gen=lambda p, c: _gen_capped(
+                                    p, FLASH, on_usage=(meter.usage("verif")
+                                                        if meter else None), cap=c))
+                            if _sub:
+                                for _d in _sub:
+                                    log(f"Substance : « {_d['node']} » — {_d['msg']}")
+                                live_bad = _sub
+                        except Exception:  # noqa: BLE001
+                            pass
+                if not live_bad:
                     # RELECTURE DE COHÉRENCE : attrape ce que l'exécution ne peut pas
                     # voir (cadence des déclencheurs webhookifiés, champs perdus...).
                     log("Relecture de cohérence (déclencheurs, références, coûts)...")

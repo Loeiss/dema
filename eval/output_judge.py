@@ -99,6 +99,55 @@ def fetch_recent_emails(limit: int = 15) -> list[dict]:
         _api("DELETE", f"/workflows/{wid}")
 
 
+def judge_deliverable(ask: str, wf: dict, limit: int = 6,
+                      gen=None) -> list[dict]:
+    """JUGE DE SUBSTANCE EN LIVRAISON : lit le VRAI livrable que le run réel vient de
+    produire (l'email reçu dans la boîte de test, ciblé par le SUJET du nœud d'envoi de
+    CE workflow) et le juge sur deux étages :
+    1. déterministe (HOLLOW_PATTERNS : champs vides, undefined, {{ }} non résolu...) ;
+    2. sémantique (UN appel au modèle rapide via `gen`, optionnel) : le livrable
+       tient-il la promesse de la demande ? Ne bloque que sur un verdict CREUX explicite
+       assorti d'un manque concret (discipline anti-faux-positif).
+    Renvoie une liste de défauts [{node, status:'substance', msg}] — vide si sain ou si
+    le workflow n'envoie rien / la boîte est illisible (on ne bloque jamais sur un
+    problème du JUGE lui-même)."""
+    try:
+        # nœud d'envoi et fragment STATIQUE de son sujet (pour cibler le bon email)
+        send = next((n for n in wf.get("nodes") or []
+                     if (n.get("type") or "").lower().endswith(".gmail")
+                     and (n.get("parameters") or {}).get("sendTo")), None)
+        if not send:
+            return []
+        subj = str((send.get("parameters") or {}).get("subject") or "")
+        frag = re.sub(r"\{\{[^}]*\}\}", " ", subj.lstrip("=")).strip()[:60]
+        emails = fetch_recent_emails(limit)
+        if frag:
+            emails = [e for e in emails if frag.lower() in (e.get("subject") or "").lower()]
+        if not emails:
+            return []
+        e = emails[0]     # le plus récent = celui du run qui vient de tourner
+        text = f"{e.get('subject','')}\n{e.get('snippet','')}"
+        out = []
+        hits = [label for rx, label in HOLLOW_PATTERNS if rx.search(text)]
+        if hits:
+            out.append({"node": send.get("name", "livrable"), "status": "substance",
+                        "msg": ("livrable réel CREUX : " + "; ".join(hits))[:180]})
+        if gen and not hits:
+            verdict = gen(
+                "Demande du client :\n" + (ask or "")[:500] + "\n\nLivrable RÉEL produit "
+                "par le workflow (sujet + début du contenu) :\n" + text[:700] + "\n\n"
+                "Ce livrable tient-il la promesse de la demande ? Réponds sur UNE ligne, "
+                "format exact : COMPLET  ou  CREUX: <l'élément promis qui manque>. "
+                "En cas de doute, réponds COMPLET.", 40)
+            v = (verdict or "").strip()
+            if v.upper().startswith("CREUX:") and len(v) > 8:
+                out.append({"node": send.get("name", "livrable"), "status": "substance",
+                            "msg": ("livrable réel jugé creux — " + v[6:].strip())[:180]})
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def judge(limit: int = 15, semantic: bool = True) -> None:
     emails = fetch_recent_emails(limit)
     print(f"{len(emails)} email(s) réels lus dans la boîte de test.\n")
