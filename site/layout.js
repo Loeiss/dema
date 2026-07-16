@@ -122,25 +122,41 @@ window.fluxoAttachVoice = function(btn, target){
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if(!SR){ btn.style.display = 'none'; return; }   // navigateur sans reconnaissance
   btn._voiceWired = true;
-  let rec = null, listening = false;
-  btn.setAttribute('title', 'Dicter à la voix');
-  btn.addEventListener('click', function(e){
-    e.preventDefault();
-    if(listening){ try{ rec.stop(); }catch(_){} return; }
+  let rec = null, listening = false, wantStop = false;
+  btn.setAttribute('title', 'Dicter à la voix (re-cliquez pour arrêter)');
+  function start(){
     rec = new SR();
-    rec.lang = 'fr-FR'; rec.interimResults = true; rec.continuous = false;
+    rec.lang = 'fr-FR'; rec.interimResults = true; rec.continuous = true;
     const base = target.value ? target.value.replace(/\s+$/,'') + ' ' : '';
     rec.onstart = ()=>{ listening = true; btn.classList.add('listening'); };
-    rec.onend   = ()=>{ listening = false; btn.classList.remove('listening'); };
-    rec.onerror = (ev)=>{ listening = false; btn.classList.remove('listening');
-      if(ev && ev.error === 'not-allowed') window.toast && window.toast('Autorisez le micro pour dicter.'); };
+    // le navigateur coupe la reconnaissance de lui-même après un court silence :
+    // tant que l'utilisateur n'a pas re-cliqué le micro, on RELANCE — la dictée
+    // dure aussi longtemps qu'on veut, pauses comprises.
+    rec.onend = ()=>{
+      if(wantStop){ listening = false; btn.classList.remove('listening'); return; }
+      setTimeout(()=>{ if(!wantStop){ try{ start(); }catch(_){ listening = false; btn.classList.remove('listening'); } } }, 120);
+    };
+    rec.onerror = (ev)=>{
+      const e = ev && ev.error;
+      if(e === 'not-allowed' || e === 'service-not-allowed'){
+        wantStop = true; listening = false; btn.classList.remove('listening');
+        window.toast && window.toast('Autorisez le micro pour dicter.');
+      }
+      // 'no-speech' / 'aborted' / 'network' -> onend suit et relance tout seul
+    };
     rec.onresult = (ev)=>{
       let txt = '';
       for(let i = 0; i < ev.results.length; i++) txt += ev.results[i][0].transcript;
       target.value = base + txt;
       target.dispatchEvent(new Event('input', {bubbles:true}));   // déclenche autoGrow / oninput
     };
-    try{ rec.start(); }catch(_){}
+    rec.start();
+  }
+  btn.addEventListener('click', function(e){
+    e.preventDefault();
+    if(listening){ wantStop = true; try{ rec.stop(); }catch(_){} return; }
+    wantStop = false;
+    try{ start(); }catch(_){}
   });
 };
 

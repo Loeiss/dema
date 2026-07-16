@@ -568,10 +568,68 @@ function buildChatSend(){
     _queuedChange=(_queuedChange?_queuedChange+' ; ':'')+t;
     addBubble('ai','Note. Je l\'applique des la fin de la construction.');
   } else {
-    $('modifyText').value=t; applyModify();
+    chatModify(t);
   }
 }
 function finishToStudio(){ if(window._buildResult) showResult(window._buildResult, {modified:window._isModify}); }
+
+// ── CONVERSATION CONTINUE ────────────────────────────────────────────────────
+// Après la livraison (et même après le déploiement), le chat reste vivant : chaque
+// message est une modification appliquée puis re-vérifiée, SANS quitter l'écran et
+// SANS effacer l'historique. Les précisions se posent ICI, dans une bulle — avant,
+// elles partaient dans le panneau « Modifier » d'un autre écran, invisible : on
+// écrivait et rien ne répondait.
+let _chatQSeq=0;
+function chatModify(instr){
+  const base=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
+  if(!base||!base.nodes||!base.nodes.length){ addBubble('ai','Je n\'ai pas encore d\'automatisation sous la main. Construisez-la d\'abord, ensuite on discute des changements ici.'); return; }
+  if(instr.trim().length<5){ addBubble('ai','Dites-m\'en un peu plus : que faut-il changer ?'); return; }
+  window._chatModifyInstr=instr;
+  addBubble('ai','Je regarde ce que ça touche...');
+  api('modify-questions',{workflow:base, instruction:instr}).then(q=>{
+    if(q && q.questions && q.questions.length){
+      modQDefs=q.questions;
+      const qid='chatQ'+(++_chatQSeq);
+      addBubbleHTML('ai','<p class="small" style="margin-bottom:6px">Quelques précisions pour bien faire :</p>'
+        +'<div id="'+qid+'">'+q.questions.map((qq,i)=>optionBlock(qq,i,true)).join('')+'</div>'
+        +'<button class="primary" style="margin-top:6px" onclick="chatModifyGo(this,\''+qid+'\')">Appliquer et re-vérifier</button>');
+    } else { modQDefs=[]; runChatModify(instr,''); }
+  }).catch(()=>{ modQDefs=[]; runChatModify(instr,''); });
+}
+function chatModifyGo(btn, qid){
+  let answers='';
+  if(modQDefs.length){
+    const r=collect('#'+qid, modQDefs);
+    answers=Object.entries(r).map(([k,v])=>k+' : '+v).join(' ; ');
+  }
+  // on fige cette bulle de questions (les cases d'une bulle passée ne doivent plus bouger)
+  const box=document.getElementById(qid); if(box){ box.querySelectorAll('input').forEach(x=>x.disabled=true); }
+  if(btn) btn.disabled=true;
+  runChatModify(window._chatModifyInstr||'', answers);
+}
+// relance la progression SANS toucher au chat ni au bouton déploiement
+function resetBuildProgress(title){
+  _logLines=[]; _buildDone=false; window._previewShown=false; window._realCosts=false;
+  $('buildSpin').style.display=''; $('buildTitle').textContent=title||'Modification en cours';
+  $('buildlog').innerHTML='';
+  ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
+  ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
+  if($('cMeta')) $('cMeta').textContent='';
+  pvTab('progress');
+}
+async function runChatModify(instr, answers){
+  const base=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
+  if(!base){ addBubble('ai','Je n\'ai plus l\'automatisation sous la main, rouvrez-la depuis « Mes automatisations ».'); return; }
+  const seq=(window._buildSeq=(window._buildSeq||0)+1);
+  window._isModify=true; window._chatFromBuild=true;
+  resetBuildProgress(); startTimer();
+  let d;
+  try{ d=await api('modify',{workflow:base, instruction:instr, answers:answers||''}); }
+  catch(e){ if(seq===window._buildSeq){ stopTimer(false); _buildDone=true; window._isModify=false; window._chatFromBuild=false;
+    $('buildSpin').style.display='none'; addBubble('ai','Le serveur n\'a pas répondu, réessayez dans un instant.'); } return; }
+  if(seq!==window._buildSeq) return;
+  window._job=d.job; poll(d.job, seq);
+}
 
 // ── IMPORT D'UN WORKFLOW EXISTANT : fichier JSON ou directement depuis votre n8n.
 // Le workflow importé entre dans le studio comme un résultat : « Vérifier et
@@ -783,6 +841,10 @@ async function deploy(){
   if(src && src.id){ d=await api('n8n-update',{n8n_url:url, api_key:key, id:src.id, workflow:wf}); }
   else { d=await api('deploy',{job:window._job, workflow:wf, n8n_url:url, api_key:key}); }
   if(d.ok){
+    // les prochains déploiements METTENT À JOUR ce workflow (un doublon volerait le webhook)
+    if(d.id && !(src&&src.id)) window._source={n8n_url:url, api_key:key, id:d.id};
+    window._deployedOnce=true;
+    try{ if($('buildChat')) addBubble('ai','Installée dans votre n8n. La conversation reste ouverte : dites-moi un changement, je l\'applique, je re-vérifie, et vous redéployez — ça mettra à jour le même workflow.'); }catch(_){}
     const recon=(d.reconciled||[]);
     box.innerHTML='<b class="ok">✓ '+((src&&src.id)?'Mise à jour effectuée':'Installé'+(d.active?' et activé':''))+' dans votre n8n.</b>'
       +(recon.length?'<div class="ok small" style="margin-top:6px">'+recon.length+' compte(s) déjà présent(s) dans votre n8n rattaché(s) automatiquement : '+recon.map(r=>esc(r.node)).join(', ')+'.</div>':'')
@@ -822,7 +884,25 @@ async function poll(job, seq){
   if(d.done){ stopTimer(true); _buildDone=true; $('buildSpin').style.display='none';
     if(d.costs){ const c=d.costs; const tot=(c.total!=null)?c.total:((c.plan||20)+(c.gen||0)+(c.verif||0)+(c.fix||0)); spend(tot); } refreshCredits();
     const isMod=window._isModify;
-    // MODIFICATION : on retourne directement au studio de résultat
+    // MODIFICATION lancée DEPUIS LA CONVERSATION : on RESTE dans le chat (historique
+    // conservé, déploiement accessible) et on répond ici — conversation continue.
+    if(isMod && window._chatFromBuild){
+      window._isModify=false; window._chatFromBuild=false; _buildDone=true;
+      if(d.error){ $('buildTitle').textContent='À revoir';
+        addBubble('ai','La modification n\'est pas passée : '+d.error+' Reformulez ou demandez autre chose.'); }
+      else {
+        saveRun(d,{update:true}); window._buildResult=window._result;
+        $('buildTitle').textContent='Prête';
+        if(d.workflow && d.workflow.nodes){ pvTab('preview'); const wfm=d.workflow;
+          setTimeout(()=>renderGraph(wfm, d.exec||[], d.modules||[], 'buildGraph'),40); }
+        $('buildDeploy').hidden=false;
+        addBubble('ai','C\'est appliqué et re-vérifié. On continue ? Dites-moi le prochain changement'
+          +(window._deployedOnce?', et redéployez quand vous voulez pousser la mise à jour dans votre n8n.':' ou ouvrez le déploiement.'));
+      }
+      if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>chatModify(q), 400); }
+      return;
+    }
+    // MODIFICATION depuis le studio : on retourne directement au studio de résultat
     if(isMod){ if(d.error){ showResult(d,{modified:true, failed:true}); } else { saveRun(d,{update:true}); showResult(d,{modified:true}); } window._isModify=false; return; }
     // CONSTRUCTION : on RESTE sur l'écran, l'aperçu se remplit, le déploiement s'ouvre au clic
     if(d.error){ addBubble('ai', d.error); $('buildTitle').textContent='À revoir'; return; }
@@ -836,7 +916,7 @@ async function poll(job, seq){
     $('buildDeploy').hidden=false;
     addBubble('ai','C\'est prêt et vérifié. Ouvrez le déploiement quand vous voulez, ou dites-moi un changement.');
     if(!window._keysAsked){ window._keysAsked=true; askKeysInChat(d.workflow); }  // (déjà demandées en aperçu ? on ne redouble pas)
-    if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>{ $('modifyText').value=q; applyModify(); }, 400); }
+    if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>chatModify(q), 400); }
   }
   else setTimeout(()=>poll(job, seq),1500);
   }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job, seq),1500); }   // une erreur de rendu ne fige plus
