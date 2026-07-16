@@ -3602,6 +3602,10 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                 "RÈGLE : lis l'entrée avec $input.all() et traite CHAQUE source (détecte-la "
                 "par ses champs présents) pour produire des sections séparées ; renvoie "
                 "[{json:{...}}] rempli. Aucun réseau.\n"
+                "PIÈGE n8n : une API qui répond un TABLEAU arrive en UN SEUL item "
+                "(item.json = le tableau entier) — commence par l'éclater : "
+                "if (Array.isArray(j)) { for (const e of j) ... } sinon les items sont "
+                "silencieusement ignorés.\n"
                 f"Nodes amont reliés : {ups or '(aucun)'}\n"
                 f"But du workflow : {ask[:600]}\n\n=== CODE ACTUEL ===\n{js}\n\n"
                 "=== CODE CORRIGÉ (UNIQUEMENT le JS) ===")
@@ -3834,6 +3838,32 @@ def _fix_js_apostrophes(wf: dict) -> int:
         return 0
 
 
+def _fix_source_resilience(wf: dict) -> int:
+    """Sources réseau (GET/RSS) : retry ×3, et continue-sur-erreur quand elles alimentent
+    un Merge multi-entrées — une source morte ne tue plus la fiche du jour (vu en réel :
+    timeout hnrss -> aucun email). Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_source_resilience as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _fix_idem_batch_carry(wf: dict) -> int:
+    """Motif trouver-ou-créer en flux batch (cron) : seule la 1re ligne survivait au
+    transport de l'id (vu en réel : fiche emploi à 1 offre au lieu de N). Recombinaison
+    post-merge + executeOnce sur le create. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_idem_batch_carry as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_notion_database_page(wf: dict) -> int:
     """Notion « créer page de base » à la forme inventée (refus d'activation, campagne
     p06) -> forme réelle du node (resourceLocator + propertiesUi). Voir eval/idem_fix.py."""
@@ -3977,7 +4007,9 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
                _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
-               _fix_malformed_idem_search, _fix_read_masquerade, _fix_broken_aggregator,
+               _fix_source_resilience,
+               _fix_malformed_idem_search, _fix_idem_batch_carry,
+               _fix_read_masquerade, _fix_broken_aggregator,
                _fix_input_item_mode, _fix_return_shape, _fix_idempotent_storage,
                _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
                _fix_expression_prefix):

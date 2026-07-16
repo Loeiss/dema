@@ -721,6 +721,10 @@ def fix_sheets_append_schema(wf: dict) -> int:
             continue
         cols = p.get("columns")
         if not isinstance(cols, dict):
+            # columns ABSENT -> n8n lève « Could not get parameter » à l'exécution
+            # (vu en réel, fiche emploi). Même remède : mappage automatique.
+            p["columns"] = {"mappingMode": "autoMapInputData", "matchingColumns": []}
+            nfix += 1
             continue
         if cols.get("mappingMode") == "defineBelow":
             p["columns"] = {"mappingMode": "autoMapInputData",
@@ -830,3 +834,146 @@ def fix_gmail_get(wf: dict) -> int:
             p["options"] = opts
             nfix += 1
     return nfix
+
+
+def fix_source_resilience(wf: dict) -> int:
+    """Sources réseau (httpRequest GET, flux RSS) : vu en réel (fiche emploi), UNE source
+    externe en timeout un matin -> le Merge attend son entrée -> AUCUN email ce jour-là.
+    Durcissement : retry ×3/5s sur toute source GET ; et pour une source qui alimente un
+    Merge multi-entrées, onError='continueRegularOutput' — la fiche part avec les sources
+    disponibles au lieu de mourir avec la source morte. Additif : ne change jamais le
+    chemin heureux. Idempotent (pose uniquement si absent)."""
+    conns = wf.get("connections") or {}
+    merge_names = {n.get("name") for n in wf.get("nodes") or []
+                   if (n.get("type") or "").lower().endswith(".merge")}
+    into_merge: dict = {}
+    for s, cc in conns.items():
+        for outs in (cc.get("main") or []):
+            for l in (outs or []):
+                if l and l.get("node") in merge_names:
+                    into_merge.setdefault(l["node"], set()).add(s)
+    multi = {m for m, srcs in into_merge.items() if len(srcs) >= 2}
+    feeds_multi = {s for s, cc in conns.items()
+                   for outs in (cc.get("main") or []) for l in (outs or [])
+                   if l and l.get("node") in multi}
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if not (t.endswith(".httprequest") or t.endswith(".rssfeedread")):
+            continue
+        p = n.get("parameters") or {}
+        if t.endswith(".httprequest") and \
+                str(p.get("method") or "GET").upper() != "GET":
+            continue    # jamais de retry aveugle sur un POST (double-création)
+        touched = False
+        if not n.get("retryOnFail"):
+            n["retryOnFail"] = True
+            n["maxTries"] = 3
+            n["waitBetweenTries"] = 5000
+            touched = True
+        if n.get("name") in feeds_multi and not n.get("onError"):
+            n["onError"] = "continueRegularOutput"
+            touched = True
+        nfix += touched
+    return nfix
+
+
+def fix_idem_batch_carry(wf: dict) -> int:
+    """Motif trouver-ou-créer sur un FLUX MULTI-ITEMS : le nœud « Id feuille » du motif
+    ne transporte que le PREMIER item source (.first()) -> toutes les autres lignes sont
+    perdues (vu en réel : fiche emploi, 1 offre écrite au lieu de N). On insère après le
+    merge du motif un nœud de RECOMBINAISON qui ré-émet TOUS les items source avec l'id
+    de feuille, et on borne le create à UNE exécution (executeOnce) pour que la branche
+    « créer » ne fabrique pas N feuilles.
+
+    Périmètre : flux à déclencheur programmé/cron (batch par nature). Les flux webhook
+    (un item par appel, motif prouvé tel quel) ne sont pas touchés. Idempotent
+    (signature idem-recombine)."""
+    import re as _re
+    nodes = wf.get("nodes") or []
+    conns = wf.get("connections") or {}
+    types = [(n.get("type") or "").lower() for n in nodes]
+    if any(t.endswith(".webhook") for t in types) or \
+            not any("scheduletrigger" in t or "crontrigger" in t for t in types):
+        return 0
+    byname = {n.get("name"): n for n in nodes}
+
+    def _succs(name):
+        return [l["node"] for outs in (conns.get(name, {}).get("main") or [])
+                for l in (outs or []) if l]
+
+    nfix = 0
+    for R in list(nodes):
+        if not (R.get("type") or "").lower().endswith(".code"):
+            continue
+        code = str((R.get("parameters") or {}).get("jsCode") or "")
+        if "spreadsheetId: f ? f.id" not in code:
+            continue    # pas la signature du motif
+        m = _re.search(r"\$\('([^']+)'\)\.first\(\)\.json", code)
+        pred = m.group(1) if m else None
+        if not pred or pred not in byname:
+            continue    # pas de source amont à recombiner
+        ifn = next((s for s in _succs(R["name"])
+                    if (byname.get(s, {}).get("type") or "").lower().endswith(".if")), None)
+        if not ifn:
+            continue
+        outs = conns.get(ifn, {}).get("main") or []
+        t_true = [l["node"] for l in (outs[0] or [])] if len(outs) > 0 else []
+        t_false = [l["node"] for l in (outs[1] or [])] if len(outs) > 1 else []
+        mergen = next((x for x in t_true
+                       if (byname.get(x, {}).get("type") or "").lower().endswith(".merge")), None)
+        create = next((x for x in t_false
+                       if (byname.get(x, {}).get("type") or "").lower().endswith(".googlesheets")), None)
+        if not mergen:
+            continue
+        _rc_done = [s for s in _succs(mergen)
+                    if str(byname.get(s, {}).get("id", "")).startswith("idem-recombine")]
+        if _rc_done:
+            # déjà recombiné : on s'assure seulement que les références aval sont
+            # reciblées (artefact guéri par une version antérieure du réparateur)
+            _retarget_merge_refs(nodes, mergen, _rc_done[0])
+            continue
+        if create and not byname[create].get("executeOnce"):
+            byname[create]["executeOnce"] = True
+        names = {n.get("name") for n in nodes}
+        k = 1
+        while f"Recombiner items {k}" in names:
+            k += 1
+        rc_name = f"Recombiner items {k}"
+        pos = byname[mergen].get("position") or [0, 0]
+        rc = {"id": f"idem-recombine-{k}", "name": rc_name,
+              "type": "n8n-nodes-base.code", "typeVersion": 2,
+              "position": [pos[0] + 200, pos[1]],
+              "parameters": {"jsCode":
+                  "const idj = $input.all().map(i => i.json)"
+                  ".find(j => j && (j.spreadsheetId || j.id)) || {};\n"
+                  "const sid = idj.spreadsheetId || idj.id || '';\n"
+                  "const surl = sid ? ('https://docs.google.com/spreadsheets/d/' + sid) : '';\n"
+                  f"let srcs = [];\ntry {{ srcs = $('{pred}').all()"
+                  ".map(i => i.json); } catch(e) {}\n"
+                  "if (!srcs.length) srcs = [{}];\n"
+                  "return srcs.map(s => ({ json: { ...s, spreadsheetId: sid, "
+                  "spreadsheetUrl: surl } }));"}}
+        old_out = conns.get(mergen, {}).get("main") or [[]]
+        conns[mergen] = {"main": [[{"node": rc_name, "type": "main", "index": 0}]]}
+        conns[rc_name] = {"main": old_out}
+        nodes.insert(nodes.index(byname[mergen]) + 1, rc)
+        byname[rc_name] = rc
+        _retarget_merge_refs(nodes, mergen, rc_name)
+        nfix += 1
+    return nfix
+
+
+def _retarget_merge_refs(nodes: list, mergen: str, rc_name: str) -> None:
+    """Les références aval $('merge du motif') peuvent tomber sur l'item SANS id (branche
+    create : le merge émet l'item fantôme puis l'item créé — vu en réel : « Can not get
+    sheet with a value of 'undefined' »). Le nœud Recombiner garantit l'id sur CHAQUE
+    item -> on recible les références dessus. Remplacement de chaîne : idempotent."""
+    for n in nodes:
+        if n.get("name") == rc_name:
+            continue
+        blob = json.dumps(n.get("parameters") or {}, ensure_ascii=False)
+        if f"$('{mergen}')" in blob or f'$("{mergen}")' in blob:
+            blob = blob.replace(f"$('{mergen}')", f"$('{rc_name}')").replace(
+                f'$("{mergen}")', f"$('{rc_name}')")
+            n["parameters"] = json.loads(blob)

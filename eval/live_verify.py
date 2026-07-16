@@ -227,9 +227,15 @@ def live_verify(wf: dict, timeout_s: int = 150) -> dict:
     n_att = _attach_golden(wf, needs_account)
     path = _webhookify(wf)
     # l'API publique n8n refuse toute propriété de nœud hors schéma (« must NOT have
-    # additional properties ») — la génération en ajoute parfois (notes, executeOnce...)
+    # additional properties ») — la génération en ajoute parfois (notes...). Les champs
+    # de RÉSILIENCE (retry, onError, executeOnce) sont ACCEPTÉS par l'API (prouvé par
+    # PUT réel) et doivent survivre : les jeter faisait vérifier un artefact PLUS FAIBLE
+    # que celui livré (vu en réel : 429 tuait le run au banc alors que le workflow
+    # livré aurait continué).
     _ALLOWED = {"id", "name", "type", "typeVersion", "position", "parameters",
-                "credentials", "webhookId", "disabled", "alwaysOutputData"}
+                "credentials", "webhookId", "disabled", "alwaysOutputData",
+                "retryOnFail", "maxTries", "waitBetweenTries", "onError",
+                "executeOnce"}
     clean_nodes = [{k: v for k, v in n.items() if k in _ALLOWED} for n in wf["nodes"]]
     body = {"name": f"Fluxo LIVE {path[-6:]}",
             "nodes": clean_nodes, "connections": wf["connections"],
