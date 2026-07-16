@@ -2521,6 +2521,18 @@ def reconcile_credentials(url: str, key: str, wf: dict) -> list:
 
 def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
     """Pousse le workflow vérifié dans le n8n du client, l'active, renvoie le lien."""
+    # LE DÉTERMINISTE A LE DERNIER MOT — AUSSI AU DÉPLOIEMENT. L'artefact arrive du
+    # NAVIGATEUR (le front garde le workflow d'un build antérieur et le poste tel quel) :
+    # un artefact généré AVANT une réparation corrective peut être redéployé périmé (vu en
+    # réel : build #15 = redéploiement d'un artefact d'avant le fix $input.item, 10 min
+    # après le déploiement du fix). Toutes les réparations sont idempotentes -> sans effet
+    # sur un artefact déjà propre.
+    try:
+        if _deterministic_reheal(wf):
+            pass   # réparations appliquées silencieusement (le résultat reste identique
+                   # pour un artefact propre ; un artefact périmé est mis à niveau)
+    except Exception:  # noqa: BLE001
+        pass
     reconciled = reconcile_credentials(url, key, wf)   # branche les comptes du client
     payload = sanitize_wf(wf)
     st, d = n8n_api(url, key, "POST", "/workflows", payload)
