@@ -19,9 +19,16 @@ HERE = pathlib.Path(__file__).parent
 STORE = HERE.parent / "data" / "skeletons.jsonl"
 
 
+_STOP = set("les des une aux ces son ses mes tes nos vos leur leurs est sont être "
+            "avec dans pour sur par que qui quoi dont mon ton notre votre the and "
+            "tous tout toute toutes chaque quand alors aussi comme plus très bien "
+            "fait faire veux veut want jour jours matin soir heure heures fois "
+            "puis ensuite après avant depuis moi toi lui elle nous vous ils elles".split())
+
+
 def _tokens(t: str) -> set:
     return {w for w in re.findall(r"[a-zàâäéèêëïîôöùûüç0-9]+", (t or "").lower())
-            if len(w) > 2}
+            if len(w) > 2 and w not in _STOP}
 
 
 def genericize(wf: dict) -> dict:
@@ -125,7 +132,10 @@ def retrieve_skeleton(ask: str, answers: str = "") -> dict | None:
         score = len(kw & q)
         if score > best_score:
             best, best_score = e, score
-    return best if best_score >= 2 else None
+    # seuil : >= 3 mots-clés SIGNIFIANTS (les stopwords sont déjà exclus). Vu en réel :
+    # avec 2 et les stopwords, une demande de veille CRYPTO recevait le squelette CRM
+    # immobilier — le mauvais PRODUIT livré proprement.
+    return best if best_score >= 3 else None
 
 
 def as_skeleton_block(sk: dict) -> str:

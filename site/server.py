@@ -4008,14 +4008,19 @@ def _fill_slots(wf: dict, ask: str, answers: str, log, meter,
         v = (v[:160] + "…") if len(v) > 160 else v
         lines.append(f"{i}. [{s['nname']} · {s['path'][-1]}] = {json.dumps(v, ensure_ascii=False)}")
     prompt = (
-        "Un graphe d'automatisation PROUVÉ va être réutilisé tel quel. Tu ne peux changer "
-        "QUE les cases ci-dessous (valeurs métier). Compare-les à la DEMANDE et renvoie "
-        "UNIQUEMENT un objet JSON {\"<numéro>\": nouvelle_valeur} pour les cases à adapter "
-        "(horaires, destinataires, titres, seuils, textes de prompt...). Ne renvoie RIEN "
-        "pour les cases déjà correctes. {} si tout est déjà bon.\n\n"
+        "Un graphe d'automatisation PROUVÉ va être réutilisé tel quel. D'ABORD : si ce "
+        "graphe ne correspond PAS au BUT de la demande (autre métier, autre finalité), "
+        "réponds exactement INADAPTE et rien d'autre. Sinon, tu ne peux changer QUE les "
+        "cases ci-dessous (valeurs métier) : renvoie UNIQUEMENT un objet JSON "
+        "{\"<numéro>\": nouvelle_valeur} pour les cases à adapter (horaires, "
+        "destinataires, titres, seuils, textes de prompt...). {} si tout est déjà bon.\n\n"
         f"=== DEMANDE ===\n{ask}\n{answers}\n\n=== CASES ===\n" + "\n".join(lines))
     raw = _gen_capped(prompt, model, on_usage=(meter.usage("gen") if meter else None),
                       cap=120)
+    if raw and "INADAPTE" in raw.upper()[:40]:
+        log("Le graphe prouvé ne correspond pas au but de la demande — on n'assemble "
+            "pas, on génère.")
+        return None
     obj = extract_json(raw) if raw else None
     if not isinstance(obj, dict):
         obj = {}
