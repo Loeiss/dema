@@ -3939,6 +3939,14 @@ def _assemble_from_skeleton(sk: dict, ask: str, answers: str, log, meter,
     recherche supprimée, return d'objet nu, motif dupliqué...) ; ici c'est impossible,
     la structure et le code ne passent jamais par le modèle."""
     wf = json.loads(json.dumps(sk["workflow"]))
+    return _fill_slots(wf, ask, answers, log, meter, model)
+
+
+def _fill_slots(wf: dict, ask: str, answers: str, log, meter,
+                model: str) -> dict | None:
+    """Remplit les cases métier d'un graphe (prouvé ou composé) : le modèle renvoie
+    {numéro: nouvelle_valeur}, appliqué déterministiquement. Partagé par le mode
+    assemblage (squelette entier) et le COMPOSEUR (fragments)."""
     slots = _slot_inventory(wf)
     if not slots:
         return None
@@ -3970,6 +3978,41 @@ def _assemble_from_skeleton(sk: dict, ask: str, answers: str, log, meter,
     log(f"Mode assemblage : graphe prouvé réutilisé tel quel, {applied} valeur(s) "
         "métier adaptée(s) — le modèle n'a réécrit ni structure ni code.")
     return wf
+
+
+def _compose_from_chain(ask: str, answers: str, log, meter,
+                        model: str) -> dict | None:
+    """COMPOSEUR (v0) : quand aucun squelette entier ne matche, le modèle choisit une
+    CHAÎNE dans le menu des chaînes connues (fragments prouvés) — ou AUCUNE. Si une
+    chaîne colle, le graphe est composé déterministiquement (structure, code et câblage
+    ne passent jamais par le modèle) puis les cases métier sont remplies. Sinon None ->
+    génération classique (fallback intact)."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from composer import CHAINES, FRAGMENTS, compose
+    except Exception:  # noqa: BLE001
+        return None
+    menu = []
+    for k, frags in CHAINES.items():
+        desc = " -> ".join(FRAGMENTS[f]["desc"].split("(")[0].strip() for f in frags)
+        menu.append(f"- {k} : {desc}")
+    raw = _gen_capped(
+        "Choisis la chaîne de modules PROUVÉS qui réalise cette demande, ou réponds "
+        "AUCUNE si aucune ne convient VRAIMENT (dans le doute : AUCUNE).\n\n"
+        f"=== DEMANDE ===\n{ask}\n{answers}\n\n=== CHAÎNES DISPONIBLES ===\n"
+        + "\n".join(menu) + "\n\nRéponds UNIQUEMENT le nom exact de la chaîne, ou AUCUNE.",
+        model, on_usage=(meter.usage("gen") if meter else None), cap=20)
+    choice = (raw or "").strip().split()[0].strip(".,;:") if raw else ""
+    if choice not in CHAINES:
+        return None
+    log(f"Composeur : chaîne « {choice} » assemblée depuis les fragments prouvés "
+        "(structure et code certifiés, le modèle ne remplit que les valeurs métier).")
+    try:
+        wf = compose(CHAINES[choice])
+    except Exception:  # noqa: BLE001
+        return None
+    return _fill_slots(wf, ask, answers, log, meter, model) or wf
 
 
 def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
@@ -4430,6 +4473,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             if loop == 0 and _sk:
                 try:
                     _pre = _assemble_from_skeleton(_sk, ask, answers, log, meter, model)
+                except Exception:  # noqa: BLE001
+                    _pre = None
+            # pas de squelette entier -> le COMPOSEUR tente l'assemblage par fragments
+            if loop == 0 and _pre is None and not _sk:
+                try:
+                    _pre = _compose_from_chain(ask, answers, log, meter, model)
                 except Exception:  # noqa: BLE001
                     _pre = None
             wf, report, fixes = _build_once(ask, answers, plan, recipes, shape,
