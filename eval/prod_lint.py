@@ -203,6 +203,17 @@ def lint(wf: dict) -> list[dict]:
                                    "feuille -> « Can not get sheet with a value of '' » au "
                                    "runtime (mets un nom de feuille ou gid=0)"})
 
+        # 4sexies) WEBHOOK sans responseMode='responseNode' alors que le workflow a des
+        # nœuds respondToWebhook -> n8n refuse à l'exécution (« Unused Respond to
+        # Webhook node », vu en réel). Invisible à la barrière (webhook remplacé).
+        if t.endswith(".webhook") and str(p.get("responseMode")) != "responseNode" \
+                and any((x.get("type") or "").lower().endswith(".respondtowebhook")
+                        for x in nodes):
+            out.append({"sev": "haut", "cls": "config", "node": name,
+                        "msg": "webhook sans responseMode='responseNode' alors que des "
+                               "nœuds de réponse existent -> « Unused Respond to "
+                               "Webhook node », HTTP 500 à l'exécution"})
+
         # 4bis) AUTO-RÉFÉRENCE : un nœud qui référence SON PROPRE nom dans ses
         # expressions ($('lui-même')) -> « Invalid expression » garanti à l'exécution.
         # Classe attrapée par la barrière de livraison sur son premier build.

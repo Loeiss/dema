@@ -3801,6 +3801,30 @@ def _fix_input_item_mode(wf: dict) -> int:
         return 0
 
 
+def _fix_agent_prompt_type(wf: dict) -> int:
+    """Agent avec text rempli mais promptType!=define -> « No prompt specified » ;
+    corrigé en place. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_agent_prompt_type as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _fix_webhook_response_mode(wf: dict) -> int:
+    """Webhook sans responseMode:'responseNode' avec des nœuds de réponse présents ->
+    500 garanti à l'exécution ; corrigé en place. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_webhook_response_mode as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_service_substitution(wf: dict, cred_index: dict | None = None) -> int:
     """Le service demandé n'a PAS de compte chez l'utilisateur mais un ÉQUIVALENT en a
     un -> le nœud est substitué (Gemini à la place d'OpenAI...). L'analyse des
@@ -3892,7 +3916,8 @@ def _deterministic_reheal(wf: dict) -> int:
     guérir sans IA AVANT de régénérer — les réparations sont fiables, la régénération non.
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
-    for fx in (_fix_structural_dedup, _fix_service_substitution, _fix_filter_options,
+    for fx in (_fix_structural_dedup, _fix_service_substitution,
+               _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_filter_options,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_malformed_idem_search, _fix_read_masquerade, _fix_broken_aggregator,
                _fix_input_item_mode, _fix_return_shape, _fix_idempotent_storage,
@@ -4115,6 +4140,9 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     if _fix_service_substitution(wf):
         log("Service substitué selon vos comptes : le modèle IA demandé n'a pas de "
             "compte connecté, l'équivalent connecté est utilisé à la place.")
+    if _fix_webhook_response_mode(wf):
+        log("Webhook configuré pour répondre via les nœuds de réponse (sinon n8n "
+            "refuse à l'exécution).")
     if _fix_malformed_idem_search(wf):
         log("Recherche « trouver-ou-créer » corrigée : création de dossier Drive convertie "
             "en vraie recherche du Sheet par nom (plus d'id de dossier utilisé comme Sheet).")

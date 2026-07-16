@@ -13,8 +13,8 @@ def _is_recurring(types) -> bool:
     """Récurrent = un déclencheur qui peut se redéclencher (schedule, cron, gmailTrigger,
     tout *Trigger de polling, webhook), tout sauf manuel/erreur -> l'idempotence s'applique."""
     for t in types:
-        if t.endswith(".cron"):
-            return True
+        if t.endswith(".cron") or t.endswith(".webhook"):
+            return True   # un webhook se redéclenche à CHAQUE appel -> récurrent
         if t.endswith("trigger") and not any(t.endswith(x) for x in _ONESHOT):
             return True
     return False
@@ -92,6 +92,14 @@ def fix_idempotent_storage(wf: dict) -> int:
                            "searchMethod": "query", "queryString": _qs,
                            "returnAll": False, "limit": 1, "filter": {}, "options": {}},
         }
+        # COMPTE DRIVE : sans credential, n8n REFUSE L'ACTIVATION (« Missing required
+        # credential », vu en réel). On copie celui d'un nœud Drive existant ; sinon la
+        # réconciliation au déploiement l'attachera depuis l'inventaire du client.
+        for _other in nodes:
+            if ((_other.get("type") or "").lower().endswith(".googledrive")
+                    and _other.get("credentials")):
+                search["credentials"] = json.loads(json.dumps(_other["credentials"]))
+                break
         # RÉDUIT la recherche à UN SEUL item (sinon l'item fantôme d'alwaysOutputData
         # fait passer le IF dans les deux branches -> le create tourne quand même).
         # TRANSPORTE aussi les champs d'ORIGINE (l'entrée du create avant recâblage) :
@@ -381,6 +389,43 @@ def fix_service_substitution(wf: dict, available: dict) -> int:
         acc = available[cred_type]
         n["credentials"] = {cred_type: {"id": acc.get("id"), "name": acc.get("name")}}
         nfix += 1
+    return nfix
+
+
+def fix_agent_prompt_type(wf: dict) -> int:
+    """Nœud Agent/Chain langchain avec un `text` REMPLI mais promptType != 'define' ->
+    en mode auto (défaut), l'agent ignore text et cherche $json.chatInput -> « No prompt
+    specified » à l'exécution (vu en réel, branche succès d'un workflow livré). Si text
+    est rempli, l'intention est évidente : promptType='define'. 0 FP par construction."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if not (t.endswith(".agent") or t.endswith(".chainllm")):
+            continue
+        p = n.setdefault("parameters", {})
+        if str(p.get("text") or "").strip() and p.get("promptType") != "define":
+            p["promptType"] = "define"
+            nfix += 1
+    return nfix
+
+
+def fix_webhook_response_mode(wf: dict) -> int:
+    """Webhook déclencheur SANS responseMode:'responseNode' alors que le workflow
+    contient des nœuds respondToWebhook -> n8n refuse à l'exécution (« Unused Respond
+    to Webhook node », HTTP 500, vu en réel sur les deux branches d'un workflow livré).
+    Invisible à la barrière live (elle remplace le webhook par le sien). Réparation :
+    poser responseMode='responseNode'. 0 FP par construction (n8n erre sinon)."""
+    has_respond = any((n.get("type") or "").lower().endswith(".respondtowebhook")
+                      for n in wf.get("nodes") or [])
+    if not has_respond:
+        return 0
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if (n.get("type") or "").lower().endswith(".webhook"):
+            p = n.setdefault("parameters", {})
+            if p.get("responseMode") != "responseNode":
+                p["responseMode"] = "responseNode"
+                nfix += 1
     return nfix
 
 
