@@ -5061,11 +5061,21 @@ class H(BaseHTTPRequestHandler):
                     body.get("sources") or [], n8n), daemon=True).start()
                 self._send({"job": job})
             elif p == "/api/status":
-                j = JOBS.get(body["job"], {})
-                self._send({k: j.get(k) for k in
-                            ("log", "done", "costs", "workflow", "modules",
-                             "guide", "changes", "error", "exec", "live",
-                             "escalated", "preview")})
+                j = JOBS.get(body["job"])
+                if j is None:
+                    # JOB INCONNU = le serveur a redémarré pendant la construction (les
+                    # jobs vivent en mémoire). Sans ça, le front tourne À L'INFINI sur un
+                    # job mort (vu en réel : « en cours » depuis 8 min). Échec bruyant.
+                    self._send({"done": True, "error": "interrompu",
+                                "log": "⚠️ Construction interrompue par un redémarrage du "
+                                       "serveur. Rien n'est perdu côté crédits de "
+                                       "vérification : relancez simplement la construction "
+                                       "(bouton Envoyer)."})
+                else:
+                    self._send({k: j.get(k) for k in
+                                ("log", "done", "costs", "workflow", "modules",
+                                 "guide", "changes", "error", "exec", "live",
+                                 "escalated", "preview")})
             elif p == "/api/diagnose":
                 self._send({"issues": diagnose(body.get("workflow") or {})})
             elif p == "/api/source-check":
