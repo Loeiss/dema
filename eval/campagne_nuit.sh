@@ -22,19 +22,22 @@ if [ "${ACT}" != "0" ]; then
   exit 0
 fi
 
-# cycle terminé -> on repart de zéro (mesure fraîche du moteur amélioré)
+# le plafond de campaign.py se compare à la dépense CUMULÉE du state -> on remet le
+# compteur à zéro chaque nuit (le plafond devient PAR NUIT), en gardant la liste des
+# prompts déjà passés. Cycle complet -> on repart de zéro (mesure fraîche du moteur).
 python3 - <<'PY' >> "$LOG" 2>&1
 import json
 try:
     s = json.load(open("/opt/fluxo/eval/campaign_state.json"))
-    corpus = {json.loads(l)["id"] for l in open("/opt/fluxo/eval/corpus_market.jsonl")
-              if l.strip()}
-    if corpus and set(s.get("done", [])) >= corpus:
-        json.dump({"done": [], "spent_eur": 0},
-                  open("/opt/fluxo/eval/campaign_state.json", "w"))
-        print("cycle complet -> nouveau cycle (mesure fraîche du moteur)")
 except FileNotFoundError:
-    pass
+    s = {"done": [], "spent_eur": 0}
+corpus = {json.loads(l)["id"] for l in open("/opt/fluxo/eval/corpus_market.jsonl")
+          if l.strip()}
+if corpus and set(s.get("done", [])) >= corpus:
+    s = {"done": [], "spent_eur": 0}
+    print("cycle complet -> nouveau cycle (mesure fraîche du moteur)")
+s["spent_eur"] = 0
+json.dump(s, open("/opt/fluxo/eval/campaign_state.json", "w"))
 PY
 
 LECONS_AVANT=$(wc -l < /opt/fluxo/eval/lessons_queue.jsonl 2>/dev/null || echo 0)
