@@ -157,8 +157,15 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
             STATE.write_text(json.dumps({"done": sorted(state["done"]),
                                          "spent_eur": state["spent"]}))
-            verdict = "VERT" if (row["cfg"] + row["bad"] + row.get("prod", 0)) == 0 else \
-                f"{row['cfg']}cfg/{row['bad']}err/{row.get('prod', 0)}prod"
+            # un livrable SANS workflow (0 nœud) n'a rien à se reprocher mais n'a rien
+            # livré non plus : c'est un échec, jamais un VERT (vu en réel : p03 « VERT »
+            # avec 0 nœud gonflait le taux).
+            if not row["nodes"]:
+                verdict = "VIDE"
+            elif (row["cfg"] + row["bad"] + row.get("prod", 0)) == 0:
+                verdict = "VERT"
+            else:
+                verdict = f"{row['cfg']}cfg/{row['bad']}err/{row.get('prod', 0)}prod"
             print(f"[{c['id']}] {row['secs']}s {credits}cr {row['nodes']}n -> "
                   f"{verdict} (cumul {state['spent']:.2f} €)", flush=True)
 
@@ -189,8 +196,9 @@ def report() -> None:
     for r in rows:                       # dernier passage de chaque prompt
         latest[r["id"]] = r
     rs = list(latest.values())
-    green = [r for r in rs if r["cfg"] + r["bad"] + r.get("prod", 0) == 0]
-    green_old = [r for r in rs if r["cfg"] + r["bad"] == 0]
+    # 0 nœud = rien livré -> jamais tout-vert (même règle que le verdict par prompt)
+    green = [r for r in rs if r.get("nodes") and r["cfg"] + r["bad"] + r.get("prod", 0) == 0]
+    green_old = [r for r in rs if r.get("nodes") and r["cfg"] + r["bad"] == 0]
     spent = sum(r.get("credits") or 0 for r in rs) * EUR_PER_CREDIT
     print(f"\n===== CAMPAGNE : {len(rs)} prompts, {len(green)} tout-vert "
           f"({100 * len(green) // max(1, len(rs))} %), ~{spent:.2f} € =====")
