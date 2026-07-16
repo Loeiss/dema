@@ -4,6 +4,7 @@ Testé contre le vrai n8n avant intégration. Aucune IA."""
 from __future__ import annotations
 
 import json
+import re
 
 _ONESHOT = (".manualtrigger", ".errortrigger", ".executeworkflowtrigger", ".formtrigger")
 
@@ -205,6 +206,111 @@ def fix_malformed_idem_search(wf: dict) -> int:
                            "searchMethod": "query", "queryString": qs,
                            "returnAll": False, "limit": 1, "filter": {}, "options": {}}
         n["alwaysOutputData"] = True
+        nfix += 1
+    return nfix
+
+
+def fix_read_masquerade(wf: dict) -> int:
+    """'Lire X' qui est en réalité une CRÉATION de spreadsheet (resource:spreadsheet,
+    operation absente = create par défaut) -> la dédup lit les MÉTADONNÉES du Sheet créé
+    au lieu des lignes : dédup morte, et un Sheet neuf s'accumule à chaque run. Le bug le
+    plus récurrent du corpus (4 recettes RAG en quarantaine, builds #4-#11).
+
+    Pourquoi le modèle le refait : une LECTURE exige un documentId qu'il n'a pas ; un
+    create en renvoie un. La réparation lui donne la bonne réponse : une recherche Drive
+    par NOM alimente une vraie lecture — le pendant lecture de fix_idempotent_storage.
+
+    Chirurgie : prédécesseurs -> [recherche fileFolder par titre] -> [résolution id] ->
+    le nœud devient une VRAIE lecture (documentId = id trouvé). Il GARDE son nom (les
+    références $('...') des nœuds de dédup restent valides). continueOnFail +
+    alwaysOutputData : au premier run (feuille pas encore créée) la lecture sort vide
+    sans planter, la dédup saute proprement, la feuille naît en aval (motif gardé).
+    Ne touche PAS un create gardé par IF (le « créer si absent » légitime du motif)."""
+    nodes = wf["nodes"]
+    conns = wf.setdefault("connections", {})
+    names = {n.get("name") for n in nodes}
+
+    def _if_guarded(name):
+        for src, cc in conns.items():
+            for o in (cc.get("main") or []):
+                for l in (o or []):
+                    if l and l.get("node") == name:
+                        st = next((x for x in nodes if x.get("name") == src), {})
+                        if (st.get("type") or "").lower().endswith(".if"):
+                            return True
+        return False
+
+    nfix = 0
+    for C in list(nodes):
+        t = (C.get("type") or "").lower()
+        p = C.get("parameters") or {}
+        cname = C.get("name", "")
+        if not (t.endswith(".googlesheets") and str(p.get("resource")) == "spreadsheet"
+                and str(p.get("operation") or "create") == "create"
+                and re.search(r"\b(lire|lecture|read|lis)\b", cname, re.I)):
+            continue
+        if _if_guarded(cname):
+            continue
+        title = str(p.get("title") or "").strip()
+        if not title:
+            continue
+        _dyn = "{{" in title or title.startswith("=")
+        _inner = title[1:] if title.startswith("=") else title
+        qs = (f"=name = '{_inner}' and mimeType = "
+              "'application/vnd.google-apps.spreadsheet' and trashed = false") if _dyn else (
+              f"name = '{title}' and mimeType = "
+              "'application/vnd.google-apps.spreadsheet' and trashed = false")
+        k = nfix + 1
+        s_name = f"Trouver feuille (lecture) {k}"
+        r_name = f"Id feuille (lecture) {k}"
+        while s_name in names or r_name in names:
+            k += 1
+            s_name = f"Trouver feuille (lecture) {k}"
+            r_name = f"Id feuille (lecture) {k}"
+        names.update({s_name, r_name})
+        pos = C.get("position") or [0, 0]
+        search = {
+            "id": f"read-search-{nfix}", "name": s_name,
+            "type": "n8n-nodes-base.googleDrive", "typeVersion": 3,
+            "position": [pos[0] - 360, pos[1]], "alwaysOutputData": True,
+            "parameters": {"resource": "fileFolder", "operation": "search",
+                           "searchMethod": "query", "queryString": qs,
+                           "returnAll": False, "limit": 1, "filter": {}, "options": {}},
+        }
+        # même compte Drive que les autres nœuds Drive du workflow, s'il y en a un
+        for other in nodes:
+            if ((other.get("type") or "").lower().endswith(".googledrive")
+                    and other.get("credentials")):
+                search["credentials"] = json.loads(json.dumps(other["credentials"]))
+                break
+        resolve = {
+            "id": f"read-resolve-{nfix}", "name": r_name,
+            "type": "n8n-nodes-base.code", "typeVersion": 2,
+            "position": [pos[0] - 180, pos[1]],
+            "parameters": {"jsCode":
+                "const f = $input.all().map(i => i.json).find(j => j && j.id);\n"
+                "return [{ json: { spreadsheetId: f ? f.id : '' } }];"},
+        }
+        # prédécesseurs de C -> recherche
+        for pr, cc in conns.items():
+            for o in (cc.get("main") or []):
+                for l in (o or []):
+                    if l and l.get("node") == cname:
+                        l["node"] = s_name
+        conns[s_name] = {"main": [[{"node": r_name, "type": "main", "index": 0}]]}
+        # resolve -> C (qui garde ses connexions sortantes existantes)
+        conns[r_name] = {"main": [[{"node": cname, "type": "main", "index": 0}]]}
+        # C devient une VRAIE lecture (defaults n8n : resource sheet / operation read)
+        C["parameters"] = {
+            "documentId": {"__rl": True, "mode": "id",
+                           "value": "={{ $json.spreadsheetId }}"},
+            "sheetName": {"__rl": True, "mode": "id", "value": "gid=0"},
+            "options": {},
+        }
+        C["alwaysOutputData"] = True
+        C["continueOnFail"] = True
+        idx = nodes.index(C)
+        nodes[idx:idx] = [search, resolve]
         nfix += 1
     return nfix
 

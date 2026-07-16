@@ -3746,6 +3746,18 @@ def _fix_malformed_idem_search(wf: dict) -> int:
         return 0
 
 
+def _fix_read_masquerade(wf: dict) -> int:
+    """'Lire X' qui CRÉE un spreadsheet (dédup morte, Sheets qui s'accumulent) -> vraie
+    lecture alimentée par une recherche Drive par nom. Déterministe. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_read_masquerade as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_merge_recombine(wf: dict) -> int:
     """Merge 'chooseBranch' avec >=2 entrées (jette une branche) -> 'append'. Déterministe."""
     try:
@@ -3793,9 +3805,9 @@ def _deterministic_reheal(wf: dict) -> int:
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
     for fx in (_fix_filter_options, _fix_drive_defaults, _fix_missing_sibling_credential,
-               _fix_flaky_http_retry, _fix_malformed_idem_search, _fix_idempotent_storage,
-               _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
-               _fix_expression_prefix):
+               _fix_flaky_http_retry, _fix_malformed_idem_search, _fix_read_masquerade,
+               _fix_idempotent_storage, _fix_merge_recombine, _fix_sheets_append,
+               _fix_stale_year, _fix_expression_prefix):
         try:
             n += fx(wf) or 0
         except Exception:  # noqa: BLE001
@@ -3870,6 +3882,10 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     if _fix_malformed_idem_search(wf):
         log("Recherche « trouver-ou-créer » corrigée : création de dossier Drive convertie "
             "en vraie recherche du Sheet par nom (plus d'id de dossier utilisé comme Sheet).")
+    if _fix_read_masquerade(wf):
+        log("Lecture rétablie : le nœud « Lire » créait un Sheet au lieu de le lire — "
+            "converti en vraie lecture alimentée par une recherche du Sheet par nom "
+            "(la déduplication fonctionne, plus de Sheets qui s'accumulent).")
     if _fix_idempotent_storage(wf):
         log("Idempotence : création de feuille convertie en « trouver-ou-créer » "
             "(la feuille n'est plus recréée à chaque run, la mémoire d'état est préservée).")
@@ -4728,6 +4744,7 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_missing_sibling_credential(wf)
     _fix_flaky_http_retry(wf)
     _fix_malformed_idem_search(wf)
+    _fix_read_masquerade(wf)
     _fix_idempotent_storage(wf)
     _fix_merge_recombine(wf)
     _fix_sheets_append(wf)
