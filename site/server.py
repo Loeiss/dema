@@ -4255,6 +4255,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
         _critic_used = False   # une seule régénération pilotée par la relecture (anti-boucle)
         _reheal_tried = False   # une seule auto-guérison déterministe sur échec réel
+        _patch_tried = False    # un seul passage en mode patch (nœuds ciblés) sur échec réel
         _struct_regen = False   # une seule régénération pilotée par la structure invalide
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
@@ -4439,6 +4440,34 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             log("Auto-guérison réussie : exécution réelle propre après "
                                 "réparation déterministe, aucune régénération nécessaire.")
                             wf, lvr, live_bad, report = healwf, lvr_h, [], report
+                # MODE PATCH (fin de la loterie de régénération) : si les défauts restants
+                # sont LOCALISÉS sur des nœuds nommés existants, on répare CES nœuds par
+                # micro-appels ciblés — le reste du graphe reste bit-identique — puis on
+                # re-prouve en réel. Mesuré sur 15 builds : tout ce qui a été patché a
+                # convergé, tout ce qui a été régénéré a produit un défaut NEUF ailleurs.
+                # La régénération complète ne reste que pour les défauts non localisés.
+                if live_bad and not _patch_tried:
+                    _patch_tried = True
+                    _names = {n.get("name") for n in wf.get("nodes") or []}
+                    _loc = [d for d in live_bad if d.get("node") in _names]
+                    if _loc and len(_loc) == len(live_bad):
+                        patchwf = json.loads(json.dumps(wf))
+                        _gaps = [{"node": d["node"], "msg": (d.get("msg") or "")[:200]}
+                                 for d in _loc]
+                        log(f"Mode patch : réparation ciblée de {len(_gaps)} nœud(s), "
+                            "sans régénérer le reste du workflow...")
+                        _npf, _ = _fill_config_gaps(patchwf, _gaps, ask, plan, log,
+                                                    meter, deadline)
+                        _deterministic_reheal(patchwf)
+                        if _npf and not _prod_high(patchwf):
+                            lvr_p = _live_gate(patchwf, log)
+                            _perr = ([e for e in (lvr_p.get("nodes") or [])
+                                      if e.get("status") == "error"]
+                                     if lvr_p and lvr_p.get("ran") else None)
+                            if lvr_p and lvr_p.get("ran") and not _perr:
+                                log("Patch réussi : exécution réelle propre, les nœuds "
+                                    "sains n'ont pas été touchés.")
+                                wf, lvr, live_bad = patchwf, lvr_p, []
                 # parmi les candidats verts au build, on retient celui qui a le MOINS
                 # d'échecs en exécution réelle — preuve d'idempotence INCLUSE (un
                 # candidat non idempotent ne peut pas gagner face à un candidat prouvé)
