@@ -392,6 +392,23 @@ def fix_service_substitution(wf: dict, available: dict) -> int:
     return nfix
 
 
+def fix_ia_retry(wf: dict) -> int:
+    """Les nœuds IA (agent, modèles chat, Gemini/OpenAI) subissent des 503/quota
+    TRANSITOIRES (vu en réel : « Service unavailable » pendant une campagne). Sans
+    retry, tout le workflow échoue pour un hoquet d'API. retryOnFail x3, 5 s."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if (("lmchat" in t or t.endswith(".agent") or t.endswith(".chainllm")
+             or t.endswith(".googlegemini") or t.endswith(".openai"))
+                and not n.get("retryOnFail")):
+            n["retryOnFail"] = True
+            n["maxTries"] = 3
+            n["waitBetweenTries"] = 5000
+            nfix += 1
+    return nfix
+
+
 def fix_agent_prompt_type(wf: dict) -> int:
     """Nœud Agent/Chain langchain avec un `text` REMPLI mais promptType != 'define' ->
     en mode auto (défaut), l'agent ignore text et cherche $json.chatInput -> « No prompt

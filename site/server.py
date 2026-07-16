@@ -3801,6 +3801,17 @@ def _fix_input_item_mode(wf: dict) -> int:
         return 0
 
 
+def _fix_ia_retry(wf: dict) -> int:
+    """Retry automatique sur les nœuds IA (503/quota transitoires). Voir idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_ia_retry as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_agent_prompt_type(wf: dict) -> int:
     """Agent avec text rempli mais promptType!=define -> « No prompt specified » ;
     corrigé en place. Voir eval/idem_fix.py."""
@@ -3917,7 +3928,7 @@ def _deterministic_reheal(wf: dict) -> int:
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
     for fx in (_fix_structural_dedup, _fix_service_substitution,
-               _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_filter_options,
+               _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_malformed_idem_search, _fix_read_masquerade, _fix_broken_aggregator,
                _fix_input_item_mode, _fix_return_shape, _fix_idempotent_storage,
