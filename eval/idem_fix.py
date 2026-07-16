@@ -210,6 +210,38 @@ def fix_malformed_idem_search(wf: dict) -> int:
     return nfix
 
 
+def fix_input_item_mode(wf: dict) -> int:
+    """Mismatch MODE/MÉTHODE dans un nœud Code -> crash n8n garanti, invisible en statique
+    jusqu'ici (vu build #14 : '$input.item' en mode par-défaut « tous les items » -> le
+    workflow s'arrête net à ce nœud ; et dans les leçons : « Can't use .first() here » =
+    l'inverse). Zéro faux positif PAR CONSTRUCTION : chaque combinaison est invalide dans
+    tous les cas.
+    - mode tous-les-items (défaut) : $input.item n'existe pas -> $input.first() ;
+    - mode par-item (runOnceForEachItem) : $input.all()/.first()/.last() n'existent pas ;
+      un code qui les appelle est écrit pour tous-les-items -> on retire le mode."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".code"):
+            continue
+        p = n.get("parameters") or {}
+        code = str(p.get("jsCode") or p.get("code") or "")
+        if not code:
+            continue
+        mode = str(p.get("mode") or "runOnceForAllItems")
+        if mode == "runOnceForAllItems" and re.search(r"\$input\.item\b", code):
+            new = re.sub(r"\$input\.item\b", "$input.first()", code)
+            if "jsCode" in p:
+                p["jsCode"] = new
+            else:
+                p["code"] = new
+            nfix += 1
+        elif mode == "runOnceForEachItem" and re.search(
+                r"\$input\.(all|first|last)\s*\(", code):
+            p.pop("mode", None)
+            nfix += 1
+    return nfix
+
+
 def fix_structural_dedup(wf: dict) -> int:
     """Réparation STRUCTURELLE déterministe (vu build #12 : le modèle émet le motif
     trouver-ou-créer en DOUBLE avec les mêmes noms -> n8n référence par nom : auto-boucle

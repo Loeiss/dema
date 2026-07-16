@@ -248,6 +248,23 @@ def lint(wf: dict) -> list[dict]:
                                        "référencez le nœud métier via $('Nom')"})
                     break
 
+        # 4quinquies) MISMATCH MODE/MÉTHODE Code : '$input.item' en mode tous-les-items
+        # (défaut) ou '.all()/.first()/.last()' en mode par-item -> crash n8n garanti,
+        # le workflow s'arrête net à ce nœud (vu builds réels). Invalide dans TOUS les
+        # cas -> zéro faux positif par construction. Réparé par fix_input_item_mode.
+        if t.endswith(".code"):
+            _c = str(p.get("jsCode") or p.get("code") or "")
+            _m = str(p.get("mode") or "runOnceForAllItems")
+            if _m == "runOnceForAllItems" and re.search(r"\$input\.item\b", _c):
+                out.append({"sev": "haut", "cls": "js_mode", "node": name,
+                            "msg": "$input.item en mode « tous les items » (défaut) -> "
+                                   "n'existe pas, le nœud plante (utiliser $input.first())"})
+            elif _m == "runOnceForEachItem" and re.search(
+                    r"\$input\.(all|first|last)\s*\(", _c):
+                out.append({"sev": "haut", "cls": "js_mode", "node": name,
+                            "msg": "$input.all()/.first() en mode « par item » -> "
+                                   "n'existe pas, le nœud plante"})
+
         # 5) RÉFÉRENCE NON GARDÉE : Code lisant $('X') sans try/catch -> lève
         # « hasn't been executed » si la branche X a produit 0 item.
         if t.endswith(".code"):
