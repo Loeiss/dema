@@ -36,13 +36,21 @@ def fix_idempotent_storage(wf: dict) -> int:
     types = [(n.get("type") or "").lower() for n in nodes]
     if not _is_recurring(types):
         return 0
-    # NE PAS DOUBLER : si le motif trouver-ou-créer est DÉJÀ présent (squelette prouvé, ou
-    # généré par le modèle -> nœuds à id 'idem-' ou une recherche Drive fileFolder), on ne
-    # ré-applique pas (sinon nœuds/ids dupliqués, auto-boucles — vu en réel). Idempotent.
-    if any(str(n.get("id", "")).startswith("idem-") for n in nodes) or any(
-            (n.get("type") or "").lower().endswith(".googledrive")
-            and str((n.get("parameters") or {}).get("operation")) == "search"
-            for n in nodes):
+    # NE PAS DOUBLER : si le motif trouver-ou-créer est DÉJÀ présent, on ne ré-applique
+    # pas (sinon nœuds/noms dupliqués, auto-boucles — vu en réel sur DEUX builds : le
+    # garde ne reconnaissait que operation=="search", or n8n SUPPRIME ce champ à l'export
+    # (défaut de resource fileFolder) -> notre propre réparation re-posait le motif
+    # par-dessus l'existant. Critère complet désormais : id idem-*/read-*, operation
+    # search, resource fileFolder, ou présence de queryString/searchMethod."""
+    def _is_search(n):
+        if not (n.get("type") or "").lower().endswith(".googledrive"):
+            return False
+        p0 = n.get("parameters") or {}
+        return (str(p0.get("operation")) == "search"
+                or str(p0.get("resource")).lower() == "filefolder"
+                or "queryString" in p0 or "searchMethod" in p0)
+    if any(str(n.get("id", "")).startswith(("idem-", "read-")) for n in nodes) \
+            or any(_is_search(n) for n in nodes):
         return 0
     nfix = 0
     for C in list(nodes):
@@ -63,8 +71,15 @@ def fix_idempotent_storage(wf: dict) -> int:
                "'application/vnd.google-apps.spreadsheet' and trashed = false")
         pos = C.get("position") or [0, 0]
         # NOMS SÛRS : jamais le titre dedans (un {{ }} dans un nom de nœud casse
-        # l'analyseur quand on écrit $('...')). Index pour l'unicité.
+        # l'analyseur quand on écrit $('...')). Index pour l'unicité — CONTRE LES NŒUDS
+        # EXISTANTS aussi (un motif partiel déjà présent porterait les mêmes noms ->
+        # doublons, la catastrophe structurelle vue en réel).
+        _names_set = {x.get("name") for x in nodes}
         k = nfix + 1
+        while (f"Trouver feuille {k}" in _names_set or f"Id feuille {k}" in _names_set
+               or f"Feuille {k} existe ?" in _names_set
+               or f"Feuille (id) {k}" in _names_set):
+            k += 1
         s_name = f"Trouver feuille {k}"
         r_name = f"Id feuille {k}"
         if_name = f"Feuille {k} existe ?"
@@ -188,10 +203,26 @@ def fix_malformed_idem_search(wf: dict) -> int:
         if not (n.get("type") or "").lower().endswith(".googledrive"):
             continue
         p = n.get("parameters") or {}
-        # SIGNATURE stricte du motif : l'id `idem-search-*` que le motif trouver-ou-créer
-        # produit. On NE se fie PAS au nom ('Search for ...' peut viser tout autre chose) —
-        # sinon on transforme un folder-create légitime (faux positif vu sur un vrai build).
-        is_idem = str(n.get("id", "")).startswith("idem-search")
+        # SIGNATURE du motif : l'id `idem-search-*`/`read-search-*` que nos motifs
+        # produisent, OU le CONTEXTE — le successeur direct est un nœud Code qui produit
+        # `spreadsheetId` (le resolver du motif). Le contexte attrape le cas réel du
+        # build #16 : le modèle régénère les ids (plus de préfixe idem-) tout en gardant
+        # la structure -> la recherche corrompue en folder-create échappait à l'id seul.
+        # On NE se fie toujours PAS au nom ('Search for ...' peut viser tout autre chose).
+        def _succ_makes_sheetid(name0):
+            for _o in (conns.get(name0, {}).get("main") or []):
+                for _l in (_o or []):
+                    if not _l:
+                        continue
+                    _sn = next((x for x in nodes if x.get("name") == _l.get("node")), {})
+                    if (_sn.get("type") or "").lower().endswith(".code") and \
+                            "spreadsheetId" in str((_sn.get("parameters") or {})
+                                                   .get("jsCode") or ""):
+                        return True
+            return False
+        conns = wf.get("connections") or {}
+        is_idem = (str(n.get("id", "")).startswith(("idem-search", "read-search"))
+                   or _succ_makes_sheetid(n.get("name", "")))
         is_search = (str(p.get("operation")) == "search"
                      or str(p.get("resource")).lower() == "filefolder"
                      or "queryString" in p or "searchMethod" in p)
