@@ -335,6 +335,55 @@ def fix_return_shape(wf: dict) -> int:
     return nfix
 
 
+# FAMILLES DE SERVICES ÉQUIVALENTS : si le compte du service demandé N'EXISTE PAS chez
+# l'utilisateur mais qu'un équivalent EST connecté, on substitue le nœud (l'analyse des
+# credentials décide de ce qu'on utilise — demande Loeis 16/07 : « Gemini à la place de
+# ChatGPT, Google Sheets à la place d'Excel »). v1 : famille des sous-nœuds LLM chat,
+# où la substitution est propre (mêmes options, seul le champ modèle diffère).
+_LLM_CHAT_FAMILY = {
+    "@n8n/n8n-nodes-langchain.lmChatOpenAi": "openAiApi",
+    "@n8n/n8n-nodes-langchain.lmChatGoogleGemini": "googlePalmApi",
+    "@n8n/n8n-nodes-langchain.lmChatAnthropic": "anthropicApi",
+    "@n8n/n8n-nodes-langchain.lmChatMistralCloud": "mistralCloudApi",
+}
+_LLM_CHAT_DEFAULTS = {
+    "@n8n/n8n-nodes-langchain.lmChatGoogleGemini": {"modelName": "models/gemini-flash-latest"},
+    "@n8n/n8n-nodes-langchain.lmChatOpenAi": {"model": {"__rl": True, "mode": "id",
+                                                        "value": "gpt-4o-mini"}},
+    "@n8n/n8n-nodes-langchain.lmChatAnthropic": {"model": {"__rl": True, "mode": "id",
+                                                           "value": "claude-haiku-4-5-20251001"}},
+}
+
+
+def fix_service_substitution(wf: dict, available: dict) -> int:
+    """Substitue les nœuds dont le CREDENTIAL n'existe pas chez l'utilisateur par le
+    service ÉQUIVALENT connecté. `available` = {cred_type: {"id":..., "name":...}}.
+    Déterministe ; ne touche à rien si le compte demandé existe."""
+    if not available:
+        return 0
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        t = n.get("type") or ""
+        need = _LLM_CHAT_FAMILY.get(t)
+        if not need or need in available:
+            continue
+        target = next((tt for tt, ct in _LLM_CHAT_FAMILY.items()
+                       if ct in available), None)
+        if not target or target == t:
+            continue
+        old_opts = (n.get("parameters") or {}).get("options") or {}
+        n["type"] = target
+        n["typeVersion"] = 1
+        n["parameters"] = dict(_LLM_CHAT_DEFAULTS.get(target) or {})
+        if old_opts:
+            n["parameters"]["options"] = old_opts
+        cred_type = _LLM_CHAT_FAMILY[target]
+        acc = available[cred_type]
+        n["credentials"] = {cred_type: {"id": acc.get("id"), "name": acc.get("name")}}
+        nfix += 1
+    return nfix
+
+
 def fix_structural_dedup(wf: dict) -> int:
     """Réparation STRUCTURELLE déterministe (vu build #12 : le modèle émet le motif
     trouver-ou-créer en DOUBLE avec les mêmes noms -> n8n référence par nom : auto-boucle
