@@ -301,6 +301,55 @@ def lint(wf: dict) -> list[dict]:
     out.extend(_structural_defects(wf))
     out.extend(_dead_reads_safe(wf))
     out.extend(_js_syntax_safe(wf))
+    out.extend(_substance_defects(wf))
+    return out
+
+
+# marqueur de nos données de TEST : s'il est écrit EN DUR dans un paramètre livré,
+# le modèle a recopié la donnée de banc au lieu de câbler la vraie donnée
+_SEED_MARKER = re.compile(r"valeur exemple", re.I)
+# {{ $json }} / {{ $('X').item.json }} SANS accès de champ, NOYÉ dans du texte ->
+# coercition chaîne -> « [object Object] » garanti dans le livrable
+_BARE_OBJ = re.compile(
+    r"\{\{\s*\$(?:json|\(\s*'[^']+'\s*\)(?:\.item|\.first\(\)|\.last\(\))?\.json)\s*\}\}")
+
+
+def _substance_defects(wf: dict) -> list:
+    """CREUX DÉTERMINISTE, détecté AVANT exécution sur le fichier livré (le juge de
+    substance lit le livrable réel, mais seulement quand un email de test existe) :
+    - syntaxe de template {% ... %} : n8n ne la rend JAMAIS -> texte brut chez le client
+      (vu en réel : « Rapport exécutions échouées » livré avec la boucle {% for %}) ;
+    - objet nu {{ $json }} noyé dans du texte -> « [object Object] » (vu en réel :
+      « Résumé tarifs concurrent ») ;
+    - « Valeur exemple » écrit en dur : la donnée de TEST recopiée dans le livrable
+      (vu en réel : code de parrainage = « Valeur exemple »). Zéro cas légitime."""
+    out = []
+    for n in wf.get("nodes") or []:
+        name = n.get("name", "?")
+        blob = json.dumps(n.get("parameters") or {}, ensure_ascii=False)
+        if "{%" in blob:
+            out.append({"sev": "haut", "cls": "substance", "node": name,
+                        "msg": "syntaxe de template {% %} : n8n ne la rend jamais, "
+                               "le client recevra le gabarit brut — construire le "
+                               "texte en JS ou en expressions {{ }}"})
+        if _SEED_MARKER.search(blob):
+            out.append({"sev": "haut", "cls": "substance", "node": name,
+                        "msg": "« Valeur exemple » écrit en dur : donnée de test "
+                               "recopiée — câbler la vraie donnée amont via "
+                               "{{ $json.champ }} ou $('Nœud').item.json.champ"})
+        for m in _BARE_OBJ.finditer(blob):
+            s, e = m.span()
+            # objet nu SEUL comme valeur entière (ex : responseBody JSON) : légitime.
+            # noyé dans du texte : coercition chaîne garantie.
+            before = blob[max(0, s - 40):s]
+            after = blob[e:e + 20]
+            if not (before.rstrip().endswith(('"=', '":"=')) or before.endswith('"=')) \
+                    or not after.startswith('"'):
+                out.append({"sev": "haut", "cls": "substance", "node": name,
+                            "msg": "objet entier {{ $json }} dans du texte -> "
+                                   "« [object Object] » chez le client — accéder à "
+                                   "un champ précis ({{ $json.champ }})"})
+                break
     return out
 
 

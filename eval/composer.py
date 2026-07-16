@@ -204,26 +204,122 @@ CHAINES: dict = {
 }
 
 
-def compose(chaine: list) -> dict:
+def catalogue() -> dict:
+    """Vocabulaire COMPLET : fragments manuels (curés) + fragments MINÉS automatiquement
+    dans chaque squelette prouvé de la bibliothèque. Les clés manuelles gagnent."""
+    out = {}
+    try:
+        from fragment_miner import mine_fragments
+        out.update(mine_fragments(_lib()))
+    except Exception:  # noqa: BLE001
+        pass
+    out.update(FRAGMENTS)
+    return out
+
+
+# grammaire des transitions minée sur les 9 156 templates du marché : une chaîne
+# libre n'est acceptée que si chaque transition de catégories y est courante
+_GRAM_CACHE: set | None = None
+
+
+def _grammaire() -> set:
+    global _GRAM_CACHE
+    if _GRAM_CACHE is None:
+        try:
+            a = json.load(open(HERE.parent / "data" / "chain_atlas.json"))
+            _GRAM_CACHE = {(t["from"], t["to"]) for t in a.get("transitions") or []
+                           if t.get("count", 0) >= 5}
+        except Exception:  # noqa: BLE001
+            _GRAM_CACHE = set()
+    return _GRAM_CACHE
+
+
+_GCAT = {"MEMOIRE": "TRANSFORM", "REPONSE": "REPONSE"}   # catégories locales -> atlas
+
+
+def valider_chaine(keys: list, cat_: dict | None = None) -> list:
+    """Problèmes d'une chaîne LIBRE (liste vide = valide) : clés connues, un seul
+    déclencheur en tête, transitions conformes à la grammaire du marché, et si un
+    fragment répond au webhook côté rejet, la chaîne doit finir par une réponse."""
+    cat_ = cat_ or catalogue()
+    probs = []
+    if not keys:
+        return ["chaîne vide"]
+    unknown = [k for k in keys if k not in cat_]
+    if unknown:
+        return [f"fragment(s) inconnu(s) : {', '.join(unknown[:4])}"]
+    frs = [cat_[k] for k in keys]
+    if frs[0]["categorie"] != "DECLENCHEUR":
+        probs.append("la chaîne doit commencer par un DECLENCHEUR")
+    if any(f["categorie"] == "DECLENCHEUR" for f in frs[1:]):
+        probs.append("un seul déclencheur, en tête")
+    g = _grammaire()
+    if g:
+        for a, b in zip(frs, frs[1:]):
+            ca = _GCAT.get(a["categorie"], a["categorie"])
+            cb = _GCAT.get(b["categorie"], b["categorie"])
+            if ca != cb and (ca, cb) not in g:
+                probs.append(f"transition inhabituelle {ca}->{cb} "
+                             "(jamais vue assez sur le marché)")
+    has_respond = any(f.get("has_respond") or
+                      k == "validation_champs" for k, f in zip(keys, frs))
+    is_webhook = "webhook" in json.dumps(frs[0].get("nodes") or []).lower() or \
+                 "webhook" in keys[0]
+    if is_webhook and has_respond and frs[-1]["categorie"] != "REPONSE" \
+            and not (frs[-1].get("has_respond")):
+        probs.append("un fragment répond au webhook (rejet) : la chaîne doit "
+                     "finir par une RÉPONSE succès")
+    return probs
+
+
+def compose(chaine: list, cat_: dict | None = None) -> dict:
     """Assemble un workflow depuis une liste de fragments prouvés. Structure et code
     sortent des graphes certifiés ; seul le câblage inter-fragments est construit ici —
-    et il est déterministe. Lève (KeyError/ValueError) si un squelette source a changé
-    ou si deux fragments partagent un nom de nœud : l'appelant retombe sur la
-    génération, jamais sur un graphe cassé."""
-    frags = [FRAGMENTS[k] for k in chaine]
+    et il est déterministe. Collision de noms entre fragments -> RENOMMAGE
+    déterministe (suffixe (2), (3)...) appliqué aux nœuds, aux connexions internes et
+    aux références $('...') du fragment — c'est ce qui permet les chaînes longues et
+    la réutilisation d'un même fragment. Lève KeyError si un squelette source a
+    changé : l'appelant retombe sur la génération, jamais sur un graphe cassé."""
+    cat_ = cat_ or catalogue()
+    frags_def = [cat_[k] for k in chaine]
     srcs: dict[str, dict] = {}
     nodes, conns = [], {}
     seen: set = set()
+    frags = []        # instances (entry/exit/extra renommés)
     trigger_name = None
-    for f in frags:
+    for f in frags_def:
         src = srcs.setdefault(f["src"], _src_wf(f["src"]))
         byname = {n["name"]: n for n in src["nodes"]}
         conns_src = src.get("connections") or {}
+        # RENOMMAGE anti-collision, déterministe
+        ren = {}
         for nm in f["nodes"]:
-            if nm in seen:
-                raise ValueError(f"collision de nom entre fragments : {nm}")
-            seen.add(nm)
-            nodes.append(json.loads(json.dumps(byname[nm])))
+            if nm not in byname:
+                raise KeyError(f"nœud absent du squelette source : {nm}")
+            new = nm
+            i = 2
+            while new in seen:
+                new = f"{nm} ({i})"
+                i += 1
+            ren[nm] = new
+            seen.add(new)
+        inst = {**f,
+                "entry": ren.get(f.get("entry")) if f.get("entry") else None,
+                "exit": ren[f["exit"]],
+                "placed": [ren[nm] for nm in f["nodes"]],
+                "extra_from_trigger": [ren[x] for x in
+                                       (f.get("extra_from_trigger") or [])
+                                       if x in ren]}
+        frags.append(inst)
+        for nm in f["nodes"]:
+            blob = json.dumps(byname[nm], ensure_ascii=False)
+            for old, new in ren.items():
+                if old != new:
+                    blob = blob.replace(f"$('{old}')", f"$('{new}')").replace(
+                        f'$("{old}")', f"$('{new}')")
+            node = json.loads(blob)
+            node["name"] = ren[nm]
+            nodes.append(node)
         # connexions INTERNES au fragment — TOUS les types (main, ai_languageModel...)
         inset = set(f["nodes"])
         for s, cc in conns_src.items():
@@ -231,16 +327,17 @@ def compose(chaine: list) -> dict:
                 continue
             kept_all = {}
             for ctype, outs in cc.items():
-                kept = [[l for l in (out or []) if l and l.get("node") in inset]
+                kept = [[{**l, "node": ren[l["node"]]}
+                         for l in (out or []) if l and l.get("node") in inset]
                         for out in (outs or [])]
                 if any(kept):
                     kept_all[ctype] = kept
             if kept_all:
-                cur = conns.setdefault(s, {})
+                cur = conns.setdefault(ren[s], {})
                 for ctype, kept in kept_all.items():
                     cur[ctype] = kept
         if f["categorie"] == "DECLENCHEUR":
-            trigger_name = f["exit"]
+            trigger_name = inst["exit"]
     # câblage INTER-fragments : sortie(k) -> entrée(k+1)
     for a, b in zip(frags, frags[1:]):
         if b["entry"] is None:
@@ -265,7 +362,7 @@ def compose(chaine: list) -> dict:
     valid = {n["name"] for n in nodes}
     upstream_exit = {}
     for a, b in zip(frags, frags[1:]):
-        for nm in b["nodes"]:
+        for nm in b["placed"]:
             upstream_exit[nm] = a["exit"]
     remapped = 0
     for n in nodes:

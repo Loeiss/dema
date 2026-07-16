@@ -4137,26 +4137,57 @@ def _compose_from_chain(ask: str, answers: str, log, meter,
     try:
         import sys as _s
         _s.path.insert(0, str(EVAL))
-        from composer import CHAINES, FRAGMENTS, compose
+        from composer import CHAINES, catalogue, compose, valider_chaine
     except Exception:  # noqa: BLE001
         return None
+    cat_ = catalogue()
     menu = []
     for k, frags in CHAINES.items():
-        desc = " -> ".join(FRAGMENTS[f]["desc"].split("(")[0].strip() for f in frags)
+        desc = " -> ".join(cat_[f]["desc"].split("(")[0].strip() for f in frags
+                           if f in cat_)
         menu.append(f"- {k} : {desc}")
+    # CHAÎNE LIBRE : au-delà du menu, le modèle peut ASSEMBLER depuis le catalogue
+    # complet (fragments minés des squelettes prouvés). L'assemblage est validé
+    # DÉTERMINISTIQUEMENT (grammaire des transitions minée sur 9 156 templates,
+    # règle réponse-webhook, collisions gérées par renommage) — le modèle propose,
+    # la grammaire dispose.
+    catalog_lines = [f"  {k} [{v['categorie']}] {v['desc'][:70]}"
+                     for k, v in sorted(cat_.items())]
     raw = _gen_capped(
-        "Choisis la chaîne de modules PROUVÉS qui réalise cette demande, ou réponds "
-        "AUCUNE si aucune ne convient VRAIMENT (dans le doute : AUCUNE).\n\n"
-        f"=== DEMANDE ===\n{ask}\n{answers}\n\n=== CHAÎNES DISPONIBLES ===\n"
-        + "\n".join(menu) + "\n\nRéponds UNIQUEMENT le nom exact de la chaîne, ou AUCUNE.",
-        model, on_usage=(meter.usage("gen") if meter else None), cap=20)
-    choice = (raw or "").strip().split()[0].strip(".,;:") if raw else ""
-    if choice not in CHAINES:
+        "Choisis la chaîne de modules PROUVÉS qui réalise cette demande.\n"
+        "Réponds UNE SEULE ligne, parmi :\n"
+        "- le nom exact d'une chaîne connue ;\n"
+        "- LIBRE: cle1 > cle2 > ... (assemble depuis le catalogue, commence par un "
+        "DECLENCHEUR, termine par une REPONSE si un fragment répond au webhook) ;\n"
+        "- AUCUNE si rien ne convient VRAIMENT (dans le doute : AUCUNE).\n\n"
+        f"=== DEMANDE ===\n{ask}\n{answers}\n\n=== CHAÎNES CONNUES ===\n"
+        + "\n".join(menu) + "\n\n=== CATALOGUE DE FRAGMENTS ===\n"
+        + "\n".join(catalog_lines),
+        model, on_usage=(meter.usage("gen") if meter else None), cap=80)
+    choice = (raw or "").strip().splitlines()[0].strip() if raw else ""
+    chaine = None
+    if choice.upper().startswith("LIBRE"):
+        keys = [k.strip() for k in choice.split(":", 1)[-1].replace(">", ",").split(",")
+                if k.strip()]
+        probs = valider_chaine(keys, cat_)
+        if not probs and 2 <= len(keys) <= 30:
+            chaine = keys
+            log(f"Composeur : chaîne LIBRE de {len(keys)} fragments validée par la "
+                "grammaire du marché — assemblage déterministe.")
+        else:
+            log("Composeur : assemblage libre refusé ("
+                + "; ".join(probs[:2] if probs else ["longueur"]) + ") — repli.")
+    else:
+        name = choice.split()[0].strip(".,;:") if choice else ""
+        if name in CHAINES:
+            chaine = CHAINES[name]
+            log(f"Composeur : chaîne « {name} » assemblée depuis les fragments prouvés "
+                "(structure et code certifiés, le modèle ne remplit que les valeurs "
+                "métier).")
+    if not chaine:
         return None
-    log(f"Composeur : chaîne « {choice} » assemblée depuis les fragments prouvés "
-        "(structure et code certifiés, le modèle ne remplit que les valeurs métier).")
     try:
-        wf = compose(CHAINES[choice])
+        wf = compose(chaine, cat_)
     except Exception:  # noqa: BLE001
         return None
     return _fill_slots(wf, ask, answers, log, meter, model) or wf
