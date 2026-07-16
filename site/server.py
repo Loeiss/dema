@@ -3878,10 +3878,105 @@ def _deterministic_reheal(wf: dict) -> int:
     return n
 
 
+def _slot_inventory(wf: dict) -> list:
+    """MODE ASSEMBLAGE : les « cases métier » modifiables d'un graphe prouvé — feuilles
+    string/nombre des parameters, HORS plomberie (expressions avec $(...) ou {{ }}, champs
+    __rl/mode/cache) et HORS nœuds Code (le code prouvé ne se touche jamais)."""
+    slots = []
+
+    def walk(obj, path, ni, nname):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in ("__rl", "mode", "cachedResultName", "cachedResultUrl"):
+                    continue
+                walk(v, path + [k], ni, nname)
+        elif isinstance(obj, list):
+            for i, v in enumerate(obj):
+                walk(v, path + [i], ni, nname)
+        elif isinstance(obj, str):
+            if 2 <= len(obj) <= 4000 and "$(" not in obj and "{{" not in obj:
+                slots.append({"node": ni, "nname": nname, "path": path, "value": obj})
+        elif isinstance(obj, (int, float)) and not isinstance(obj, bool):
+            slots.append({"node": ni, "nname": nname, "path": path, "value": obj})
+
+    for i, n in enumerate(wf.get("nodes") or []):
+        if (n.get("type") or "").lower().endswith(".code"):
+            continue
+        walk(n.get("parameters") or {}, [], i, n.get("name", "?"))
+    return slots
+
+
+def _apply_slot(wf: dict, slot: dict, val):
+    o = (wf["nodes"][slot["node"]]).get("parameters") or {}
+    *head, last = slot["path"]
+    for k in head:
+        o = o[k]
+    old = o[last]
+    if isinstance(old, bool):
+        return False
+    if isinstance(old, int) and not isinstance(old, bool):
+        try:
+            val = int(val)
+        except Exception:  # noqa: BLE001
+            return False
+    elif isinstance(old, float):
+        try:
+            val = float(val)
+        except Exception:  # noqa: BLE001
+            return False
+    elif not isinstance(val, str):
+        val = str(val)
+    o[last] = val
+    return True
+
+
+def _assemble_from_skeleton(sk: dict, ask: str, answers: str, log, meter,
+                            model: str) -> dict | None:
+    """FERME LE CANAL DE MUTATION : pour une intention couverte par un graphe PROUVÉ, le
+    modèle ne ré-émet RIEN — il remplit un FORMULAIRE (horaire, titres, destinataire,
+    seuils...) et le graphe prouvé est assemblé déterministiquement autour. Mesuré sur
+    17 builds : chaque ré-émission complète mutait quelque chose de prouvé (requête de
+    recherche supprimée, return d'objet nu, motif dupliqué...) ; ici c'est impossible,
+    la structure et le code ne passent jamais par le modèle."""
+    wf = json.loads(json.dumps(sk["workflow"]))
+    slots = _slot_inventory(wf)
+    if not slots:
+        return None
+    lines = []
+    for i, s in enumerate(slots):
+        v = str(s["value"])
+        v = (v[:160] + "…") if len(v) > 160 else v
+        lines.append(f"{i}. [{s['nname']} · {s['path'][-1]}] = {json.dumps(v, ensure_ascii=False)}")
+    prompt = (
+        "Un graphe d'automatisation PROUVÉ va être réutilisé tel quel. Tu ne peux changer "
+        "QUE les cases ci-dessous (valeurs métier). Compare-les à la DEMANDE et renvoie "
+        "UNIQUEMENT un objet JSON {\"<numéro>\": nouvelle_valeur} pour les cases à adapter "
+        "(horaires, destinataires, titres, seuils, textes de prompt...). Ne renvoie RIEN "
+        "pour les cases déjà correctes. {} si tout est déjà bon.\n\n"
+        f"=== DEMANDE ===\n{ask}\n{answers}\n\n=== CASES ===\n" + "\n".join(lines))
+    raw = _gen_capped(prompt, model, on_usage=(meter.usage("gen") if meter else None),
+                      cap=120)
+    obj = extract_json(raw) if raw else None
+    if not isinstance(obj, dict):
+        obj = {}
+    applied = 0
+    for k, v in obj.items():
+        try:
+            i = int(k)
+            if 0 <= i < len(slots) and _apply_slot(wf, slots[i], v):
+                applied += 1
+        except Exception:  # noqa: BLE001
+            continue
+    log(f"Mode assemblage : graphe prouvé réutilisé tel quel, {applied} valeur(s) "
+        "métier adaptée(s) — le modèle n'a réécrit ni structure ni code.")
+    return wf
+
+
 def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                 sources: list, feedback: str, log, model: str = FLASH,
                 on_wf=None, meter=None, deadline: float | None = None,
-                avail: str = "", skeleton: str = "") -> tuple[dict, list, int]:
+                avail: str = "", skeleton: str = "",
+                preassembled: dict | None = None) -> tuple[dict, list, int]:
     """UN cycle génération -> réparation déterministe -> exécution/réparation sur vraies
     données. Renvoie (workflow, exec_report, nb_fixes). wf={} si la génération échoue.
     `model` : modèle de génération (Flash par défaut, escaladé par la cascade si besoin).
@@ -3901,8 +3996,10 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
               f"{shape}{avail}{skeleton}{_blocks}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n"
               f"=== DEMANDE + RÉPONSES ===\n{ask}\n{answers}{feedback}\n\n"
               "UNIQUEMENT le JSON du workflow.")
-    wf = None
-    for _att in range(2):
+    # MODE ASSEMBLAGE : graphe prouvé déjà rempli -> AUCUNE génération (le canal de
+    # mutation est fermé) ; on passe directement aux réparations + vérification.
+    wf = preassembled
+    for _att in (range(0) if preassembled else range(2)):
         if _att and deadline and time.time() > deadline:
             break   # temps imparti : on ne relance pas une 2e génération
         # cap GÉNÉREUX (le streaming coupe l'inactivité, pas la longueur : un workflow
@@ -4233,6 +4330,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # ASSEMBLER PLUTÔT QU'ÉCRIRE : squelette PROUVÉ pour l'intention -> on part d'un
         # graphe qui tourne, le modèle ne fait qu'adapter (taux « premier coup » ↑).
         skeleton = ""
+        _sk = None
         try:
             import sys as _s
             _s.path.insert(0, str(EVAL))
@@ -4324,10 +4422,20 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 j["workflow"] = w
                 j["modules"] = describe_modules(w)
                 j["preview"] = True
+            # ESSAI 0 + SQUELETTE PROUVÉ -> MODE ASSEMBLAGE : le modèle remplit un
+            # formulaire de valeurs métier, le graphe prouvé est réutilisé tel quel
+            # (zéro réécriture = zéro mutation). Si l'assemblage échoue à la
+            # vérification, les essais suivants repassent en génération classique.
+            _pre = None
+            if loop == 0 and _sk:
+                try:
+                    _pre = _assemble_from_skeleton(_sk, ask, answers, log, meter, model)
+                except Exception:  # noqa: BLE001
+                    _pre = None
             wf, report, fixes = _build_once(ask, answers, plan, recipes, shape,
                                             sources or [], feedback, log, model, _publish,
                                             meter=meter, deadline=deadline, avail=avail,
-                                            skeleton=skeleton)
+                                            skeleton=skeleton, preassembled=_pre)
             if not wf:
                 log("Génération incomplète, nouvelle tentative...")
                 continue
