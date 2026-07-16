@@ -4452,6 +4452,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         "workflow COMPLET (garde ce qui marchait) :\n"
                         + "\n".join(f"- Étape « {r['node']} » : {r['msg']}{_hint(r)}"
                                     for r in bad))
+            # CONVERGENCE : si un échec correspond à une forme couverte par un BLOC PROUVÉ
+            # (agrégateur au récap vide...), on donne le code exact à coller. Vu en réel :
+            # 3 essais d'affilée sur le même agrégateur sans jamais recevoir le bloc.
+            try:
+                from code_blocks import feedback_for_defects  # noqa: E402
+                feedback += feedback_for_defects(bad)
+            except Exception:  # noqa: BLE001
+                pass
             log(f"{len(bad)} étape(s) encore sans donnée, on cible et on régénère.")
 
         if best is None:
@@ -4485,6 +4493,18 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         report.append({"node": _nd.get("node"), "status": "error",
                                        "msg": _msg})
         wf, report, fixes, n_bad = best
+        # LE DÉTERMINISTE A LE DERNIER MOT : réparations ré-appliquées au candidat FINAL,
+        # quel que soit le chemin. Deux contournements RÉELS fermés ici (build #9 livré
+        # avec un folder-create) : (a) un build jamais tout-vert en sandbox sautait TOUS
+        # les verrous/réparations du bloc « if not bad » ; (b) une étape LLM tardive
+        # (remplissage de config, réparation ciblée) peut DÉFAIRE une réparation posée en
+        # amont. Idempotent, sans LLM — aucune étape LLM ne s'exécute après cette ligne.
+        try:
+            if _deterministic_reheal(wf):
+                log("Invariants rétablis avant livraison (réparations déterministes "
+                    "ré-appliquées sur le candidat final).")
+        except Exception:  # noqa: BLE001
+            pass
         bad, keymiss = _exec_split(report)
         n_bad = len(bad)
         j["exec"] = report

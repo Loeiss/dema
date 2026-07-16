@@ -145,11 +145,19 @@ def as_prompt_block(blocks: list[dict]) -> str:
     return "\n".join(parts)
 
 
-def block_for_defect(msg: str) -> dict | None:
-    """Bloc à injecter en feedback quand un défaut dataflow bloque un build : on rend au
-    modèle le code EXACT à utiliser pour la forme fautive -> la régénération converge."""
+def block_for_defect(msg: str, node: str = "") -> dict | None:
+    """Bloc à injecter en feedback quand un défaut bloque un build : on rend au modèle le
+    code EXACT à utiliser pour la forme fautive -> la régénération converge."""
     m = (msg or "").lower()
+    n = (node or "").lower()
     if "agrégat" in m or "figé" in m or "hasownproperty" in m or "amont ne produit" in m:
+        return _BYKEY["agg_summary"]
+    # sortie d'agrégation VIDE en sandbox (« tableau vide : listeChauds ») : le nœud de
+    # récap perd des items (dispatch par présence de champs, branche non comptée...) ->
+    # même remède, le bloc d'agrégation prouvé. Vu 3 builds d'affilée sur le CRM réel.
+    if (("tableau vide" in m or "donnée non récupérée" in m or "0 élément" in m
+         or "renvoie 0" in m)
+            and re.search(r"agr[ée]g|r[ée]cap|synth|compt|total|somm|list", n + " " + m)):
         return _BYKEY["agg_summary"]
     if "n'en lit qu'une" in m or "sources" in m or "branche" in m:
         return _BYKEY["multi_source_union"]
@@ -170,7 +178,7 @@ def feedback_for_defects(defects: list[dict]) -> str:
     seen = set()
     lines = []
     for d in defects or []:
-        b = block_for_defect(d.get("msg") or "")
+        b = block_for_defect(d.get("msg") or "", d.get("node") or "")
         if not b or b["key"] in seen:
             continue
         seen.add(b["key"])
