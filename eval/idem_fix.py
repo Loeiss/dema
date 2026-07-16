@@ -210,6 +210,71 @@ def fix_malformed_idem_search(wf: dict) -> int:
     return nfix
 
 
+def fix_structural_dedup(wf: dict) -> int:
+    """Réparation STRUCTURELLE déterministe (vu build #12 : le modèle émet le motif
+    trouver-ou-créer en DOUBLE avec les mêmes noms -> n8n référence par nom : auto-boucle
+    (« Feuille (id) 1 » branché sur lui-même) + nœud terminal orphelin -> workflow cassé).
+
+    1. NOMS EN DOUBLE : on garde la PREMIÈRE occurrence (celle du flux principal, les
+       copies arrivent après) et on retire les suivantes. Les connexions étant par nom,
+       elles restent valides.
+    2. AUTO-BOUCLES : un lien source==cible est retiré (boucle infinie sinon).
+    3. ORPHELINS : un nœud sans AUCUNE entrée (hors déclencheurs) dont les paramètres
+       référencent $('X'), où X existe et n'a AUCUNE sortie -> on branche X -> nœud
+       (c'est le lien que la collision de noms a détruit). Conservateur : uniquement
+       quand la cible est libre.
+    Idempotent : sur un graphe sain, ne change rien."""
+    nodes = wf.get("nodes") or []
+    conns = wf.setdefault("connections", {})
+    nfix = 0
+    # 1) dédoublonnage par nom (garde la première occurrence)
+    seen: set = set()
+    kept = []
+    for n in nodes:
+        nm = n.get("name")
+        if nm in seen:
+            nfix += 1
+            continue
+        seen.add(nm)
+        kept.append(n)
+    if len(kept) != len(nodes):
+        wf["nodes"] = nodes = kept
+    # 2) auto-boucles
+    for src, cc in conns.items():
+        for o in (cc.get("main") or []):
+            before = len(o or [])
+            o[:] = [l for l in (o or []) if not (l and l.get("node") == src)]
+            nfix += before - len(o)
+    # 3) orphelins re-rattachés par référence $('X')
+    incoming: set = set()
+    for _src, cc in conns.items():
+        for o in (cc.get("main") or []):
+            for l in (o or []):
+                if l:
+                    incoming.add(l.get("node"))
+    def _has_out(name):
+        return any(l for o in (conns.get(name, {}).get("main") or [])
+                   for l in (o or []))
+    valid = {n.get("name") for n in nodes}
+    for n in nodes:
+        t = (n.get("type") or "").lower()
+        nm = n.get("name")
+        if nm in incoming or t.endswith("trigger") or t.endswith(".cron"):
+            continue
+        refs = re.findall(r"\$\(['\"]([^'\"]+)['\"]\)",
+                          json.dumps(n.get("parameters") or {}, ensure_ascii=False))
+        for r in refs:
+            if r in valid and r != nm and not _has_out(r):
+                conns.setdefault(r, {}).setdefault("main", [[]])
+                if not conns[r]["main"]:
+                    conns[r]["main"] = [[]]
+                conns[r]["main"][0].append({"node": nm, "type": "main", "index": 0})
+                incoming.add(nm)
+                nfix += 1
+                break
+    return nfix
+
+
 def fix_read_masquerade(wf: dict) -> int:
     """'Lire X' qui est en réalité une CRÉATION de spreadsheet (resource:spreadsheet,
     operation absente = create par défaut) -> la dédup lit les MÉTADONNÉES du Sheet créé

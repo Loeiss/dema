@@ -3746,6 +3746,18 @@ def _fix_malformed_idem_search(wf: dict) -> int:
         return 0
 
 
+def _fix_structural_dedup(wf: dict) -> int:
+    """Noms en double / auto-boucles / orphelins recâblés (motif émis en double par le
+    modèle -> graphe cassé). Déterministe, idempotent. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_structural_dedup as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_read_masquerade(wf: dict) -> int:
     """'Lire X' qui CRÉE un spreadsheet (dédup morte, Sheets qui s'accumulent) -> vraie
     lecture alimentée par une recherche Drive par nom. Déterministe. Voir eval/idem_fix.py."""
@@ -3804,10 +3816,11 @@ def _deterministic_reheal(wf: dict) -> int:
     guérir sans IA AVANT de régénérer — les réparations sont fiables, la régénération non.
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
-    for fx in (_fix_filter_options, _fix_drive_defaults, _fix_missing_sibling_credential,
-               _fix_flaky_http_retry, _fix_malformed_idem_search, _fix_read_masquerade,
-               _fix_idempotent_storage, _fix_merge_recombine, _fix_sheets_append,
-               _fix_stale_year, _fix_expression_prefix):
+    for fx in (_fix_structural_dedup, _fix_filter_options, _fix_drive_defaults,
+               _fix_missing_sibling_credential, _fix_flaky_http_retry,
+               _fix_malformed_idem_search, _fix_read_masquerade, _fix_idempotent_storage,
+               _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
+               _fix_expression_prefix):
         try:
             n += fx(wf) or 0
         except Exception:  # noqa: BLE001
@@ -3879,6 +3892,9 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
         log("Compte recopié sur le(s) node(s) du même type laissé(s) sans credential.")
     if _fix_flaky_http_retry(wf):
         log("Réessai automatique posé sur les API publiques instables (Overpass...).")
+    if _fix_structural_dedup(wf):
+        log("Structure réparée : nœuds en double retirés, auto-boucles supprimées, "
+            "nœuds orphelins recâblés.")
     if _fix_malformed_idem_search(wf):
         log("Recherche « trouver-ou-créer » corrigée : création de dossier Drive convertie "
             "en vraie recherche du Sheet par nom (plus d'id de dossier utilisé comme Sheet).")
@@ -4743,6 +4759,7 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_drive_defaults(wf)
     _fix_missing_sibling_credential(wf)
     _fix_flaky_http_retry(wf)
+    _fix_structural_dedup(wf)
     _fix_malformed_idem_search(wf)
     _fix_read_masquerade(wf)
     _fix_idempotent_storage(wf)
