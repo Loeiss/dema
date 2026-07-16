@@ -3771,6 +3771,18 @@ def _fix_broken_aggregator(wf: dict) -> int:
         return 0
 
 
+def _fix_return_shape(wf: dict) -> int:
+    """Dernier return = objet nu {json:...} au lieu d'un tableau d'items -> crash n8n ;
+    enveloppé dans [ ]. Déterministe, 0 FP par construction. Voir idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_return_shape as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_input_item_mode(wf: dict) -> int:
     """$input.item en mode tous-les-items (ou .all() en mode par-item) -> crash n8n
     garanti ; corrigé en place. Déterministe, 0 FP par construction. Voir idem_fix.py."""
@@ -3856,8 +3868,9 @@ def _deterministic_reheal(wf: dict) -> int:
     for fx in (_fix_structural_dedup, _fix_filter_options, _fix_drive_defaults,
                _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_malformed_idem_search, _fix_read_masquerade, _fix_broken_aggregator,
-               _fix_input_item_mode, _fix_idempotent_storage, _fix_merge_recombine,
-               _fix_sheets_append, _fix_stale_year, _fix_expression_prefix):
+               _fix_input_item_mode, _fix_return_shape, _fix_idempotent_storage,
+               _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
+               _fix_expression_prefix):
         try:
             n += fx(wf) or 0
         except Exception:  # noqa: BLE001
@@ -4857,6 +4870,7 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_read_masquerade(wf)
     _fix_broken_aggregator(wf)
     _fix_input_item_mode(wf)
+    _fix_return_shape(wf)
     _fix_idempotent_storage(wf)
     _fix_merge_recombine(wf)
     _fix_sheets_append(wf)

@@ -223,15 +223,18 @@ def fix_malformed_idem_search(wf: dict) -> int:
         conns = wf.get("connections") or {}
         is_idem = (str(n.get("id", "")).startswith(("idem-search", "read-search"))
                    or _succ_makes_sheetid(n.get("name", "")))
-        is_search = (str(p.get("operation")) == "search"
-                     or str(p.get("resource")).lower() == "filefolder"
-                     or "queryString" in p or "searchMethod" in p)
-        # deux formes cassées vues en réel : création de DOSSIER (resource folder, builds
-        # #4/#5/#8) et création de FICHIER texte (createFromText/upload, builds #7/#10) —
-        # dans les deux cas l'id créé part comme id de Sheet -> Bad request.
+        # trois formes cassées vues en réel : création de DOSSIER (resource folder,
+        # builds #4/#5/#8), création de FICHIER texte (createFromText/upload, #7/#10),
+        # et recherche SANS REQUÊTE (operation list / fileFolder sans queryString, #17 :
+        # elle renvoie des fichiers au hasard -> l'id d'un fichier quelconque part comme
+        # id de Sheet). Une recherche AVEC queryString est valide -> jamais retouchée.
+        _has_query = bool(p.get("queryString"))
         is_create = (str(p.get("resource")).lower() == "folder"
                      or str(p.get("operation")) in ("createFromText", "upload"))
-        if not (is_idem and is_create and not is_search):
+        is_queryless = ((str(p.get("resource")).lower() == "filefolder"
+                         or str(p.get("operation")) in ("search", "list"))
+                        and not _has_query)
+        if not (is_idem and (is_create or is_queryless)):
             continue
         n["parameters"] = {"resource": "fileFolder", "operation": "search",
                            "searchMethod": "query", "queryString": qs,
@@ -270,6 +273,65 @@ def fix_input_item_mode(wf: dict) -> int:
                 r"\$input\.(all|first|last)\s*\(", code):
             p.pop("mode", None)
             nfix += 1
+    return nfix
+
+
+def _balanced_end(s: str, i: int) -> int:
+    """Index de l'accolade fermante appariée à l'ouvrante en i (hors chaînes)."""
+    depth = 0
+    instr = None
+    j = i
+    while j < len(s):
+        c = s[j]
+        if instr:
+            if c == instr and s[j - 1] != "\\":
+                instr = None
+        elif c in "'\"`":
+            instr = c
+        elif c in "{[(":
+            depth += 1
+        elif c in "}])":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return -1
+
+
+def fix_return_shape(wf: dict) -> int:
+    """Nœud Code (mode tous-les-items) dont le DERNIER return renvoie un OBJET nu
+    `{ json: {...} }` au lieu d'un TABLEAU d'items -> n8n plante (« Code doesn't return
+    items properly », vu build #17 et dans les leçons). Réparation : envelopper dans
+    [ ... ]. Ne touche que le cas prouvé-invalide (objet littéral final à clé json,
+    rien d'autre après) -> zéro faux positif par construction."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".code"):
+            continue
+        p = n.get("parameters") or {}
+        code = str(p.get("jsCode") or p.get("code") or "")
+        if not code or str(p.get("mode") or "runOnceForAllItems") != "runOnceForAllItems":
+            continue
+        last = None
+        for m in re.finditer(r"return\s*(\{)", code):
+            last = m
+        if not last:
+            continue
+        ob = last.start(1)
+        end = _balanced_end(code, ob)
+        if end < 0:
+            continue
+        if code[end + 1:].strip() not in ("", ";"):
+            continue                      # pas le dernier statement -> on ne touche pas
+        inner = code[ob + 1:end]
+        if not re.match(r"\s*['\"]?json['\"]?\s*:", inner):
+            continue                      # pas un item n8n -> hors périmètre
+        new = code[:last.start()] + "return [" + code[ob:end + 1] + "];"
+        if "jsCode" in p:
+            p["jsCode"] = new
+        else:
+            p["code"] = new
+        nfix += 1
     return nfix
 
 

@@ -264,6 +264,19 @@ def lint(wf: dict) -> list[dict]:
                 out.append({"sev": "haut", "cls": "js_mode", "node": name,
                             "msg": "$input.all()/.first() en mode « par item » -> "
                                    "n'existe pas, le nœud plante"})
+            # DERNIER return = objet nu { json: ... } au lieu d'un TABLEAU d'items ->
+            # « Code doesn't return items properly » (vu build #17). Réparé par
+            # fix_return_shape ; détecteur = backstop.
+            if _m == "runOnceForAllItems" and _c:
+                _lastret = None
+                for _mm in re.finditer(r"return\s*(\S)", _c):
+                    _lastret = _mm
+                if _lastret and _lastret.group(1) == "{" and re.match(
+                        r"\s*['\"]?json['\"]?\s*:", _c[_lastret.end():]):
+                    out.append({"sev": "haut", "cls": "js_mode", "node": name,
+                                "msg": "le dernier return renvoie un OBJET nu au lieu "
+                                       "d'un tableau d'items -> « Code doesn't return "
+                                       "items properly »"})
 
         # 5) RÉFÉRENCE NON GARDÉE : Code lisant $('X') sans try/catch -> lève
         # « hasn't been executed » si la branche X a produit 0 item.
