@@ -145,6 +145,57 @@ def as_prompt_block(blocks: list[dict]) -> str:
     return "\n".join(parts)
 
 
+_AGG_KEYS = {"analyses", "chaudsN", "tiedesN", "froidsN", "ignoresCount",
+             "listeChauds", "tousContacts"}
+
+
+def swap_broken_aggregator(wf: dict) -> int:
+    """PATCH DÉTERMINISTE du tic le plus récurrent du générateur (4 builds sur 7) : le
+    modèle injecte dans l'agrégateur un fallback halluciné vers un nœud inexistant —
+    $('Précédent'), $('NomDuNoeudPrecedent'), $('HTTP Request')... La régénération
+    complète ne converge pas (elle retire le tic ici et casse ailleurs : réécrire 700
+    lignes = nouveau tirage de loterie). On applique le principe inverse : REMPLACER LE
+    CODE DE CE SEUL NŒUD par le bloc d'agrégation prouvé, le reste du workflow reste
+    bit-identique.
+
+    Conditions strictes (contrat de sortie préservé, ~0 faux positif) :
+    - nœud Code qui lit $input.all() (contexte d'agrégation) ;
+    - porte une référence $('X') vers un nœud INEXISTANT (le tic) ;
+    - ses clés de sortie sont un SOUS-ENSEMBLE de celles du bloc (>=4 clés signature) ->
+      l'aval qui lit ces clés continue de fonctionner (le bloc les produit toutes)."""
+    nodes = wf.get("nodes") or []
+    valid = {n.get("name") for n in nodes}
+    block = _BYKEY["agg_summary"]["code"]
+    nfix = 0
+    for n in nodes:
+        if not (n.get("type") or "").lower().endswith(".code"):
+            continue
+        p = n.get("parameters") or {}
+        code = str(p.get("jsCode") or p.get("code") or "")
+        if "$input.all()" not in code.replace(" ", "").replace("$input.all()", "$input.all()") \
+                and ".all()" not in code:
+            continue
+        refs = re.findall(r"\$\(['\"]([^'\"]+)['\"]\)", code)
+        dangling = [r for r in refs if r not in valid]
+        if not dangling:
+            continue
+        sig = {k for k in _AGG_KEYS if re.search(rf"\b{k}\s*:", code)}
+        if len(sig) < 4:
+            continue
+        # clés de sortie hors contrat du bloc ? -> on s'abstient (l'aval pourrait les lire)
+        outkeys = set()
+        for m in re.finditer(r"json\s*:\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", code):
+            for mm in re.finditer(r"(?:^|[,{]|\n)\s*['\"]?([A-Za-z_$][\w$]*)['\"]?\s*:",
+                                  m.group(1)):
+                outkeys.add(mm.group(1))
+        if outkeys - _AGG_KEYS - {"json"}:
+            continue
+        p["jsCode"] = block
+        p.pop("code", None)
+        nfix += 1
+    return nfix
+
+
 def block_for_defect(msg: str, node: str = "") -> dict | None:
     """Bloc à injecter en feedback quand un défaut bloque un build : on rend au modèle le
     code EXACT à utiliser pour la forme fautive -> la régénération converge."""

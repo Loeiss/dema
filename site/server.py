@@ -3746,6 +3746,19 @@ def _fix_malformed_idem_search(wf: dict) -> int:
         return 0
 
 
+def _fix_broken_aggregator(wf: dict) -> int:
+    """Agrégateur au fallback halluciné ($('Précédent'), $('HTTP Request')...) -> son code
+    est REMPLACÉ par le bloc d'agrégation prouvé (patch d'un seul nœud, pas de loterie de
+    régénération). Déterministe. Voir eval/code_blocks.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from code_blocks import swap_broken_aggregator as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_structural_dedup(wf: dict) -> int:
     """Noms en double / auto-boucles / orphelins recâblés (motif émis en double par le
     modèle -> graphe cassé). Déterministe, idempotent. Voir eval/idem_fix.py."""
@@ -3818,9 +3831,9 @@ def _deterministic_reheal(wf: dict) -> int:
     n = 0
     for fx in (_fix_structural_dedup, _fix_filter_options, _fix_drive_defaults,
                _fix_missing_sibling_credential, _fix_flaky_http_retry,
-               _fix_malformed_idem_search, _fix_read_masquerade, _fix_idempotent_storage,
-               _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
-               _fix_expression_prefix):
+               _fix_malformed_idem_search, _fix_read_masquerade, _fix_broken_aggregator,
+               _fix_idempotent_storage, _fix_merge_recombine, _fix_sheets_append,
+               _fix_stale_year, _fix_expression_prefix):
         try:
             n += fx(wf) or 0
         except Exception:  # noqa: BLE001
@@ -3898,6 +3911,9 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     if _fix_malformed_idem_search(wf):
         log("Recherche « trouver-ou-créer » corrigée : création de dossier Drive convertie "
             "en vraie recherche du Sheet par nom (plus d'id de dossier utilisé comme Sheet).")
+    if _fix_broken_aggregator(wf):
+        log("Agrégateur remplacé par le bloc prouvé (fallback vers un nœud inexistant "
+            "retiré, compteurs calculés depuis les vrais items).")
     if _fix_read_masquerade(wf):
         log("Lecture rétablie : le nœud « Lire » créait un Sheet au lieu de le lire — "
             "converti en vraie lecture alimentée par une recherche du Sheet par nom "
@@ -4762,6 +4778,7 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_structural_dedup(wf)
     _fix_malformed_idem_search(wf)
     _fix_read_masquerade(wf)
+    _fix_broken_aggregator(wf)
     _fix_idempotent_storage(wf)
     _fix_merge_recombine(wf)
     _fix_sheets_append(wf)
