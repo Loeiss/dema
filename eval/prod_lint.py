@@ -300,7 +300,19 @@ def lint(wf: dict) -> list[dict]:
 
     out.extend(_structural_defects(wf))
     out.extend(_dead_reads_safe(wf))
+    out.extend(_js_syntax_safe(wf))
     return out
+
+
+def _js_syntax_safe(wf: dict) -> list:
+    """Code JS qui ne PARSE pas (apostrophe française dans une chaîne, etc.) : crash
+    garanti à l'exécution, invisible aux motifs regex. Vérifié par le vrai parseur V8
+    (node --check) -> zéro faux positif. Module isolé ; jamais casser le linter."""
+    try:
+        from js_lint import js_syntax_defects
+        return js_syntax_defects(wf)
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _dead_reads_safe(wf: dict) -> list:

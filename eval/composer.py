@@ -6,12 +6,19 @@ associer pour une demande donnée, et de faire le câblage. Miné sur 118 recett
 ~8 catégories couvrent tout, archétype dominant DÉCLENCHEUR→SOURCE→TRANSFORM→(IA)→
 ENVOI(→STOCKAGE).
 
-Chaque FRAGMENT est un sous-graphe découpé dans un artefact PROUVÉ EN EXÉCUTION RÉELLE
-(le graphe CRM, vert ×2 sur le n8n doré) : ses nœuds, ses connexions internes, son nœud
-d'entrée et son nœud de sortie. Composer = instancier les fragments choisis et câbler
-sortie(k) -> entrée(k+1). Le modèle ne fournit que le CHOIX des fragments et les valeurs
-métier (slots) — jamais la structure, jamais le code. One-shot par construction là où le
-vocabulaire couvre la demande.
+v2 : fragments MULTI-SOURCES. Chaque fragment est découpé dans un squelette PROUVÉ EN
+EXÉCUTION RÉELLE de la bibliothèque (CRM vert ×2, leads webhook prouvé de bout en bout,
+veille tarifs, notification Slack). Composer = instancier les fragments choisis et câbler
+sortie(k) -> entrée(k+1) — y compris les chaînes INTER-squelettes (webhook+IA+Slack...)
+qui n'existent dans aucun squelette entier : c'est ça, la croissance du vocabulaire.
+Le modèle ne fournit que le CHOIX de la chaîne et les valeurs métier (slots) — jamais la
+structure, jamais le code.
+
+Garde-fous : toutes les connexions INTERNES d'un fragment sont copiées (main ET
+ai_languageModel — le lien modèle->agent était invisible en v0) ; collision de noms entre
+fragments -> ValueError (l'appelant retombe sur la génération : jamais un graphe cassé) ;
+si un squelette source a été remplacé par la promotion automatique (noms changés),
+KeyError -> même retombée propre.
 """
 from __future__ import annotations
 
@@ -21,44 +28,53 @@ import pathlib
 HERE = pathlib.Path(__file__).parent
 sys_path_added = False
 
+# clés de squelette source : sous-chaîne UNIQUE de l'intent dans data/skeletons.jsonl
+SRC_CRM = "Relance CRM"
+SRC_LEADS = "agent+lmchatgooglegemini"
+SRC_VEILLE = "googlegemini+code+gmail+httprequest+scheduletrigger+set"
+SRC_SLACK = "code+httprequest+if+respondtowebhook+set+slack+webhook"
 
-def _skeleton_wf() -> dict:
-    """Le graphe CRM prouvé (source des fragments), depuis la bibliothèque de squelettes."""
+
+def _lib() -> list:
     import sys
     global sys_path_added
     if not sys_path_added:
         sys.path.insert(0, str(HERE))
         sys_path_added = True
     from skeleton_lib import STORE
-    for line in STORE.read_text().splitlines():
-        if not line.strip():
-            continue
-        e = json.loads(line)
-        if "Relance CRM" in (e.get("intent") or ""):
+    return [json.loads(l) for l in STORE.read_text().splitlines() if l.strip()]
+
+
+def _src_wf(match: str) -> dict:
+    """Squelette prouvé dont l'intent contient `match` (unique par construction)."""
+    for e in _lib():
+        if match in (e.get("intent") or ""):
             return e["workflow"]
-    raise RuntimeError("squelette CRM prouvé introuvable")
+    raise KeyError(f"squelette source absent de la bibliothèque : {match}")
 
 
-# FRAGMENTS : découpage du graphe prouvé. entry = où arrive le flux amont ;
-# exit = d'où repart le flux aval ; extra_from_trigger = entrées secondaires à câbler
-# sur le déclencheur (ex : la branche lecture de la dédup part du cron en parallèle).
+# FRAGMENTS : découpage des graphes prouvés. src = squelette d'origine ; entry = où
+# arrive le flux amont (None pour un déclencheur) ; exit = d'où repart le flux aval ;
+# extra_from_trigger = entrées secondaires à câbler sur le déclencheur.
 FRAGMENTS: dict = {
+    # ── source : CRM (vert ×2) ──────────────────────────────────────────────
     "declencheur_cron": {
-        "nodes": ["Chaque jour 8h30 Paris"],
+        "src": SRC_CRM, "nodes": ["Chaque jour 8h30 Paris"],
         "entry": None, "exit": "Chaque jour 8h30 Paris",
         "categorie": "DECLENCHEUR",
         "desc": "cron quotidien (heure = valeur métier)"},
     "source_hubspot": {
-        "nodes": ["Lire contacts HubSpot"],
+        "src": SRC_CRM, "nodes": ["Lire contacts HubSpot"],
         "entry": "Lire contacts HubSpot", "exit": "Lire contacts HubSpot",
         "categorie": "SOURCE",
         "desc": "lit les contacts HubSpot (API search, retry)"},
     "transform_filtre_age": {
-        "nodes": ["Calculer ancienneté et filtrer"],
+        "src": SRC_CRM, "nodes": ["Calculer ancienneté et filtrer"],
         "entry": "Calculer ancienneté et filtrer", "exit": "Calculer ancienneté et filtrer",
         "categorie": "TRANSFORM",
         "desc": "normalise les contacts + filtre par ancienneté (jours = valeur métier)"},
     "memoire_dedup_sheet": {
+        "src": SRC_CRM,
         "nodes": ["Trouver feuille (lecture) 1", "Id feuille (lecture) 1",
                   "Lire Sheet Relances CRM", "Marquer déjà relancés -30j",
                   "IF contacts à traiter"],
@@ -67,6 +83,7 @@ FRAGMENTS: dict = {
         "categorie": "MEMOIRE",
         "desc": "déduplique contre un Sheet de mémoire (fenêtre jours = valeur métier)"},
     "ia_score_et_brouillon": {
+        "src": SRC_CRM,
         "nodes": ["IA Scoring Gemini", "Parser scoring IA", "IF contact chaud",
                   "IA Rédaction email relance", "Parser brouillon relance",
                   "Merge chauds et non-chauds"],
@@ -74,21 +91,92 @@ FRAGMENTS: dict = {
         "categorie": "IA",
         "desc": "score chaque item par IA + rédige un brouillon pour les chauds"},
     "recap_email": {
+        "src": SRC_CRM,
         "nodes": ["Agréger tous les contacts traités", "Préparer email de synthèse",
                   "Envoyer email synthèse"],
         "entry": "Agréger tous les contacts traités", "exit": "Envoyer email synthèse",
         "categorie": "ENVOI",
         "desc": "agrège tous les items et envoie le récap email (destinataire = valeur métier)"},
     "journal_sheet": {
+        "src": SRC_CRM,
         "nodes": ["Préparer lignes Sheet", "Trouver feuille 1", "Id feuille 1",
                   "Feuille 1 existe ?", "Feuille (id) 1", "Créer Sheet si absent",
                   "Ajouter lignes Sheet Relances CRM"],
         "entry": "Préparer lignes Sheet", "exit": "Ajouter lignes Sheet Relances CRM",
         "categorie": "STOCKAGE",
         "desc": "journalise les items dans un Sheet (trouver-ou-créer, idempotent)"},
+    # ── source : leads webhook (prouvé de bout en bout au réel) ─────────────
+    "declencheur_webhook": {
+        "src": SRC_LEADS, "nodes": ["Webhook entrant lead"],
+        "entry": None, "exit": "Webhook entrant lead",
+        "categorie": "DECLENCHEUR",
+        "desc": "webhook entrant (chemin = valeur métier)"},
+    "validation_champs": {
+        "src": SRC_LEADS,
+        "nodes": ["Structurer lead entrant", "Valider champs requis",
+                  "Formater rejet", "Répondre rejet"],
+        "entry": "Structurer lead entrant", "exit": "Valider champs requis",
+        "categorie": "TRANSFORM",
+        "desc": "structure les champs reçus + rejette proprement si invalide "
+                "(champs requis = valeur métier)"},
+    "ia_agent_extraction": {
+        "src": SRC_LEADS,
+        "nodes": ["Préparer prompt IA", "Agent qualification lead", "Modèle Gemini",
+                  "Extraire analyse + prioriser"],
+        "entry": "Préparer prompt IA", "exit": "Extraire analyse + prioriser",
+        "categorie": "IA",
+        "desc": "analyse chaque item par agent IA (prompt = valeur métier) et extrait "
+                "un JSON structuré priorisé"},
+    "stockage_sheet_trouvercreer": {
+        "src": SRC_LEADS,
+        "nodes": ["Trouver feuille 1", "Id feuille 1", "Feuille 1 existe ?",
+                  "Feuille (id) 1", "Créer Google Sheet CRM", "Écrire lead dans Sheet"],
+        "entry": "Trouver feuille 1", "exit": "Écrire lead dans Sheet",
+        "categorie": "STOCKAGE",
+        "desc": "écrit chaque item dans un Sheet (trouver-ou-créer par nom, idempotent)"},
+    "reponse_succes": {
+        "src": SRC_LEADS, "nodes": ["Confirmer succès"],
+        "entry": "Confirmer succès", "exit": "Confirmer succès",
+        "categorie": "REPONSE",
+        "desc": "répond au webhook en JSON (statut + champs utiles)"},
+    # ── source : veille page web (prouvé) ───────────────────────────────────
+    "declencheur_cron_matin": {
+        "src": SRC_VEILLE, "nodes": ["Déclencheur quotidien 8h"],
+        "entry": None, "exit": "Déclencheur quotidien 8h",
+        "categorie": "DECLENCHEUR",
+        "desc": "cron quotidien matin (heure = valeur métier)"},
+    "source_page_web": {
+        "src": SRC_VEILLE,
+        "nodes": ["Configurer les paramètres", "Récupérer la page tarifs",
+                  "Extraire le contenu texte"],
+        "entry": "Configurer les paramètres", "exit": "Extraire le contenu texte",
+        "categorie": "SOURCE",
+        "desc": "va chercher une page web (URL = valeur métier) et en extrait le texte"},
+    "ia_resume_gemini": {
+        "src": SRC_VEILLE, "nodes": ["Résumé par IA"],
+        "entry": "Résumé par IA", "exit": "Résumé par IA",
+        "categorie": "IA",
+        "desc": "résume/analyse le contenu par IA (consigne = valeur métier)"},
+    "envoi_email_recap": {
+        "src": SRC_VEILLE,
+        "nodes": ["Préparer email", "Envoyer email Gmail", "Confirmation"],
+        "entry": "Préparer email", "exit": "Confirmation",
+        "categorie": "ENVOI",
+        "desc": "met en forme et envoie l'email (destinataire/objet = valeurs métier)"},
+    # ── source : notification Slack (prouvé) ────────────────────────────────
+    "notif_slack": {
+        "src": SRC_SLACK,
+        "nodes": ["Preparer Notification Slack", "Notifier Agent Slack"],
+        "entry": "Preparer Notification Slack", "exit": "Notifier Agent Slack",
+        "categorie": "ENVOI",
+        "desc": "met en forme et poste un message Slack (canal = valeur métier)"},
 }
 
-# CHAÎNES CONNUES : demande-archétype -> fragments, dans l'ordre. (Miné + CRM prouvé.)
+# CHAÎNES CONNUES : demande-archétype -> fragments, dans l'ordre. Les 3 premières datent
+# du v0 (CRM). Les suivantes viennent des squelettes prouvés par la campagne — dont des
+# chaînes INTER-squelettes qui n'existent dans aucun graphe entier.
+# RÈGLE : toute chaîne contenant validation_champs (qui répond au webhook côté rejet)
+# DOIT finir par reponse_succes, sinon l'appelant du webhook attend indéfiniment.
 CHAINES: dict = {
     "crm_complet": ["declencheur_cron", "source_hubspot", "transform_filtre_age",
                     "memoire_dedup_sheet", "ia_score_et_brouillon", "recap_email",
@@ -97,33 +185,60 @@ CHAINES: dict = {
                           "recap_email"],
     "source_score_recap": ["declencheur_cron", "source_hubspot", "transform_filtre_age",
                            "ia_score_et_brouillon", "recap_email"],
+    "webhook_ia_stockage": ["declencheur_webhook", "validation_champs",
+                            "ia_agent_extraction", "stockage_sheet_trouvercreer",
+                            "reponse_succes"],
+    "webhook_vers_stockage": ["declencheur_webhook", "validation_champs",
+                              "stockage_sheet_trouvercreer", "reponse_succes"],
+    "veille_page_resume_email": ["declencheur_cron_matin", "source_page_web",
+                                 "ia_resume_gemini", "envoi_email_recap"],
+    "veille_page_email": ["declencheur_cron_matin", "source_page_web",
+                          "envoi_email_recap"],
+    "veille_page_resume_slack": ["declencheur_cron_matin", "source_page_web",
+                                 "ia_resume_gemini", "notif_slack"],
+    "webhook_ia_email": ["declencheur_webhook", "validation_champs",
+                         "ia_agent_extraction", "envoi_email_recap",
+                         "reponse_succes"],
+    "cron_page_stockage": ["declencheur_cron_matin", "source_page_web",
+                           "stockage_sheet_trouvercreer"],
 }
 
 
 def compose(chaine: list) -> dict:
     """Assemble un workflow depuis une liste de fragments prouvés. Structure et code
-    sortent du graphe certifié ; seul le câblage inter-fragments est construit ici —
-    et il est déterministe."""
-    src = _skeleton_wf()
-    byname = {n["name"]: n for n in src["nodes"]}
-    conns_src = src.get("connections") or {}
-    nodes, conns = [], {}
+    sortent des graphes certifiés ; seul le câblage inter-fragments est construit ici —
+    et il est déterministe. Lève (KeyError/ValueError) si un squelette source a changé
+    ou si deux fragments partagent un nom de nœud : l'appelant retombe sur la
+    génération, jamais sur un graphe cassé."""
     frags = [FRAGMENTS[k] for k in chaine]
+    srcs: dict[str, dict] = {}
+    nodes, conns = [], {}
+    seen: set = set()
     trigger_name = None
     for f in frags:
+        src = srcs.setdefault(f["src"], _src_wf(f["src"]))
+        byname = {n["name"]: n for n in src["nodes"]}
+        conns_src = src.get("connections") or {}
         for nm in f["nodes"]:
+            if nm in seen:
+                raise ValueError(f"collision de nom entre fragments : {nm}")
+            seen.add(nm)
             nodes.append(json.loads(json.dumps(byname[nm])))
-        # connexions INTERNES au fragment (entre ses propres nœuds)
+        # connexions INTERNES au fragment — TOUS les types (main, ai_languageModel...)
         inset = set(f["nodes"])
         for s, cc in conns_src.items():
             if s not in inset:
                 continue
-            kept = []
-            for out in (cc.get("main") or []):
-                kept.append([l for l in (out or [])
-                             if l and l.get("node") in inset])
-            if any(kept):
-                conns[s] = {"main": kept}
+            kept_all = {}
+            for ctype, outs in cc.items():
+                kept = [[l for l in (out or []) if l and l.get("node") in inset]
+                        for out in (outs or [])]
+                if any(kept):
+                    kept_all[ctype] = kept
+            if kept_all:
+                cur = conns.setdefault(s, {})
+                for ctype, kept in kept_all.items():
+                    cur[ctype] = kept
         if f["categorie"] == "DECLENCHEUR":
             trigger_name = f["exit"]
     # câblage INTER-fragments : sortie(k) -> entrée(k+1)

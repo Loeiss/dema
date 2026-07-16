@@ -727,3 +727,106 @@ def fix_sheets_append_schema(wf: dict) -> int:
                             "matchingColumns": cols.get("matchingColumns") or []}
             nfix += 1
     return nfix
+
+
+def fix_notion_database_page(wf: dict) -> int:
+    """Notion « créer une page de base » écrit avec une forme INVENTÉE (vu campagne p06 :
+    refus d'activation n8n). Le node réel (schéma + 9k templates du marché) veut :
+    resource='databasePage', operation='create', databaseId en resourceLocator
+    {'__rl':true,'mode':'id'|'url','value':...} et les champs dans
+    propertiesUi.propertyValues [{key:'Nom|type', textValue:...}] — PAS la forme
+    'columns' de Google Sheets que le modèle recopie.
+
+    Réparations (déterministes, uniquement si la forme est fausse) :
+    - resource 'database'+'createPage' (forme legacy) -> databasePage/create ;
+    - databaseId en chaîne nue -> enveloppé en resourceLocator (mode url si http) ;
+    - 'columns' à la Sheets -> title + propertiesUi (texte ; le type précis des
+      propriétés dépend de la base Notion choisie au déploiement).
+    Idempotent : une forme déjà correcte n'est jamais touchée."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".notion"):
+            continue
+        p = n.setdefault("parameters", {})
+        res, op = str(p.get("resource") or ""), str(p.get("operation") or "")
+        touched = False
+        if (res, op) == ("database", "createPage") or \
+                (res == "databasePage" and op == "createPage"):
+            p["resource"], p["operation"] = "databasePage", "create"
+            touched = True
+        # opération ABSENTE : n8n prend le défaut du resource (create pour databasePage)
+        # — même motif masqué que « Lire-as-create » (vu p06 : ni operation, ni forme)
+        if p.get("resource") == "databasePage" and not p.get("operation"):
+            p["operation"] = "create"
+            touched = True
+        if p.get("resource") != "databasePage" or p.get("operation") != "create":
+            continue
+        dbid = p.get("databaseId")
+        if not isinstance(dbid, dict):
+            v = str(dbid or "")
+            p["databaseId"] = {"__rl": True,
+                               "mode": "url" if v.startswith("http") else "id",
+                               "value": v}
+            touched = True
+        cols = p.pop("columns", None)
+        if isinstance(cols, dict):
+            data = ((cols.get("value") or {}).get("data")
+                    if isinstance(cols.get("value"), dict) else None) or {}
+            schema = ((cols.get("value") or {}).get("schema")
+                      if isinstance(cols.get("value"), dict) else None) or []
+            types = {s.get("id"): s.get("type") for s in schema if isinstance(s, dict)}
+            pvals = []
+            for k, v in data.items():
+                if types.get(k) == "title" or k == "title":
+                    p.setdefault("title", v)
+                else:
+                    pvals.append({"key": f"{k}|rich_text", "textValue": v})
+            if pvals and not p.get("propertiesUi"):
+                p["propertiesUi"] = {"propertyValues": pvals}
+            touched = True
+        if touched:
+            nfix += 1
+    return nfix
+
+
+def fix_gmail_get(wf: dict) -> int:
+    """Gmail operation=get écrit avec des paramètres INVENTÉS (vu campagne p08 : « Bad
+    request - please check your parameters »). La forme prouvée par le marché (37×) :
+    {operation:'get', messageId:'={{ $json.id }}', simple:false, options:{}} ; pour les
+    pièces jointes : options.downloadAttachments=true (+ préfixe) — il n'existe AUCUN
+    paramètre 'attachmentId' ni option 'dataPropertyAttachments'.
+
+    Réparations (déterministes) : retire les paramètres étrangers à get (attachmentId,
+    sendTo, filters — leur présence signale l'intention pièces jointes -> on branche le
+    VRAI mécanisme downloadAttachments) ; messageId vide -> '={{ $json.id }}'.
+    Idempotent : retraits + poses uniquement quand absent."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".gmail"):
+            continue
+        p = n.setdefault("parameters", {})
+        if str(p.get("operation")) != "get" or \
+                str(p.get("resource") or "message") != "message":
+            continue
+        touched = False
+        opts = p.get("options") if isinstance(p.get("options"), dict) else {}
+        if "attachmentId" in p:
+            p.pop("attachmentId")
+            opts["downloadAttachments"] = True
+            touched = True
+        if "dataPropertyAttachments" in opts:
+            opts.pop("dataPropertyAttachments")
+            opts["downloadAttachments"] = True
+            opts.setdefault("dataPropertyAttachmentsPrefixName", "attachment_")
+            touched = True
+        for stray in ("sendTo", "filters"):
+            if stray in p:
+                p.pop(stray)
+                touched = True
+        if not str(p.get("messageId") or ""):
+            p["messageId"] = "={{ $json.id }}"
+            touched = True
+        if touched:
+            p["options"] = opts
+            nfix += 1
+    return nfix

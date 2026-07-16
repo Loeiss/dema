@@ -3498,6 +3498,16 @@ _FILL_NODE_SYS = (
     "- googleDocs (mettre à jour un doc) : {\"operation\":\"update\",\"documentURL\":"
     "\"={{ $('Nom du node qui a le lien').item.json.lienNote }}\",\"actionsUi\":"
     "{\"actionFields\":[{\"action\":\"insert\",\"text\":\"={{ ... }}\"}]}}\n"
+    "- notion créer une page de base : {\"resource\":\"databasePage\",\"operation\":"
+    "\"create\",\"databaseId\":{\"__rl\":true,\"mode\":\"id\",\"value\":\"\"},\"title\":"
+    "\"={{ $json.titre }}\",\"propertiesUi\":{\"propertyValues\":[{\"key\":"
+    "\"Nom du champ|rich_text\",\"textValue\":\"={{ $json.champ }}\"}]},\"options\":{}} "
+    "— JAMAIS de forme 'columns' (c'est du Google Sheets, n8n refuse l'activation).\n"
+    "- gmail lire un email complet : {\"operation\":\"get\",\"messageId\":"
+    "\"={{ $json.id }}\",\"simple\":false,\"options\":{}} ; avec pièces jointes : "
+    "options={\"downloadAttachments\":true,\"dataPropertyAttachmentsPrefixName\":"
+    "\"attachment_\"} — il n'existe NI paramètre attachmentId NI option "
+    "dataPropertyAttachments, le binaire arrive attaché à l'item.\n"
     "Toute expression commence par '='. Ne renvoie QUE le JSON des parameters.")
 
 
@@ -3812,6 +3822,42 @@ def _fix_ia_retry(wf: dict) -> int:
         return 0
 
 
+def _fix_js_apostrophes(wf: dict) -> int:
+    """Apostrophe française qui casse une chaîne JS ('aujourd'hui') -> SyntaxError à
+    l'exécution (campagne p16). Échappée, gardé par vérification V8. Voir eval/js_lint.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from js_lint import fix_js_apostrophes as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _fix_notion_database_page(wf: dict) -> int:
+    """Notion « créer page de base » à la forme inventée (refus d'activation, campagne
+    p06) -> forme réelle du node (resourceLocator + propertiesUi). Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_notion_database_page as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _fix_gmail_get(wf: dict) -> int:
+    """Gmail get avec paramètres inventés (Bad request, campagne p08) -> forme prouvée
+    par le marché (downloadAttachments, messageId $json.id). Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_gmail_get as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_agent_prompt_type(wf: dict) -> int:
     """Agent avec text rempli mais promptType!=define -> « No prompt specified » ;
     corrigé en place. Voir eval/idem_fix.py."""
@@ -3928,6 +3974,7 @@ def _deterministic_reheal(wf: dict) -> int:
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
     for fx in (_fix_structural_dedup, _fix_service_substitution,
+               _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
                _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_malformed_idem_search, _fix_read_masquerade, _fix_broken_aggregator,
