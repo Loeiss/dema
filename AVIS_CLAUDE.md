@@ -83,6 +83,27 @@ niveaux, par coût croissant, s'arrêter au 2 :
 - Le générateur reste utile comme acquisition (« décrivez, on livre »), mais la
   différenciation, le pricing et la défendabilité sont dans la garantie.
 
+## Q4-bis — Objection (Loeis) : « et s'ils font juste la même chose, mieux, de A à Z ? »
+
+Objection retenue — elle corrige la version naïve du Q4. Réponse honnête :
+1. **Concédé** : si n8n décide de faire la génération vérifiée A-à-Z, ils le peuvent et
+   mieux placés (runtime, schémas, télémétrie de millions de runs). Ils ont déjà des
+   morceaux : « Execute and refine » dans leur builder, validation/test-runs via leur
+   serveur MCP. Aucun fossé TECHNIQUE n'existe pour deux personnes contre l'éditeur de
+   la plateforme. Un créneau vide n'est pas un fossé, c'est une FENÊTRE.
+2. **Pourquoi la fenêtre existe** : incitations (leur jeu = adoption plateforme, la QA
+   de généré est une feature pas un P&L ; les plateformes laissent la couche
+   « garantie » à d'autres) + contrainte structurelle documentée (leur IA n'accède ni
+   aux credentials ni aux données d'exécution -> leur modèle est « l'utilisateur teste
+   lui-même », l'inverse du « on le prouve avant que tu le voies »).
+3. **Les vrais fossés (non techniques)** : (a) le SERVICE — n8n ne vendra jamais du
+   done-for-you aux PME françaises ; le harnais est un moteur de marge et de
+   réputation, pas une forteresse ; (b) la NEUTRALITÉ multi-plateforme — n8n ne
+   vérifiera jamais que du n8n dans n8n ; seule extension produit durable ;
+   (c) la fenêtre + le corpus d'échecs propriétaire qui grandit à chaque mission.
+4. **Kill-switch assumé** : si n8n shippe la génération vérifiée native, la story
+   « produit générateur » meurt ; la story « services + QA neutre » survit.
+
 ## Q5 — Licence n8n
 
 Déjà tranché dans le brief : le montage actuel (instance dorée interne + livraison du
