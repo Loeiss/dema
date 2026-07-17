@@ -159,6 +159,73 @@ def certify(limit: int, min_views: int, dry: bool) -> None:
     metas.sort(reverse=True, key=lambda x: x[0])
     print(f"{len(metas)} candidats (vues >= {min_views}), on en tente {limit}")
     n_ok = n_ko = n_inel = 0
+    # PARALLÉLISME : l'examen est dominé par l'attente du banc (n8n encaisse 6-8
+    # exécutions simultanées, prouvé en campagne). Les VERDICTS et écritures
+    # (état, squelettes) restent dans le fil principal — même qualité, ~6x plus vite.
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _bench_one(args):
+        tid, d, wf = args
+        try:
+            return tid, d, wf, lv_mod.live_verify(wf, timeout_s=90), None
+        except Exception as e:  # noqa: BLE001
+            return tid, d, wf, None, str(e)[:80]
+
+    pool = ThreadPoolExecutor(max_workers=6)
+    pending, meta_iter = [], iter(metas)
+
+    def _prep_next():
+        for views, tid, d in meta_iter:
+            wf = d.get("workflow") or {}
+            if isinstance(wf, dict) and isinstance(wf.get("workflow"), dict):
+                wf = wf["workflow"]
+            if not isinstance(wf, dict):
+                state["done"].append(tid)
+                continue
+            reason = eligible(wf)
+            state["done"].append(tid)
+            if reason:
+                continue
+            wf = json.loads(json.dumps(wf))
+            wf["nodes"] = [n for n in wf["nodes"]
+                           if not (n.get("type") or "").endswith(".stickyNote")]
+            _reheal(wf)
+            return (tid, d, wf)
+        return None
+
+    for _ in range(6):
+        nxt = _prep_next()
+        if nxt:
+            pending.append(pool.submit(_bench_one, nxt))
+    while pending and n_ok + n_ko < limit:
+        done_f = next(as_completed(pending))
+        pending.remove(done_f)
+        tid, d, wf, lv, err = done_f.result()
+        views = d.get("views") or 0
+        if err or lv is None:
+            print(f"  [banc] {tid}: {err}", flush=True)
+        else:
+            nds = lv.get("nodes") or []
+            errs = [x for x in nds if x["status"] == "error"]
+            needs = [x for x in nds if x["status"] == "needs_account"]
+            ran_ok = [x for x in nds if x["status"] in ("ok", "empty")]
+            if (lv.get("ran") and not errs and not needs
+                    and len(ran_ok) >= max(3, len(wf["nodes"]) // 2)):
+                ask = f"{d.get('name', '')} — {str(d.get('description', ''))[:160]}"
+                added = sk_mod.store_skeleton_auto(ask, wf, max_lib=200)
+                n_ok += 1
+                state["certified"].append(tid)
+                print(f"  CERTIFIÉ {tid} « {d.get('name', '')[:40]} » {views}v "
+                      + ("squelette ajouté" if added else "doublon"), flush=True)
+            else:
+                n_ko += 1
+        STATE.write_text(json.dumps(state))
+        nxt = _prep_next()
+        if nxt:
+            pending.append(pool.submit(_bench_one, nxt))
+    pool.shutdown(wait=False)
+    print(f"\n===== {n_ok} certifié(s), {n_ko} rejeté(s) =====")
+    return
     for views, tid, d in metas:
         if n_ok + n_ko >= limit:
             break
