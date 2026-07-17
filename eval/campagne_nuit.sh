@@ -16,7 +16,7 @@ mkdir -p /opt/fluxo/logs
 # jamais en même temps qu'un utilisateur : activité build dans les 10 dernières
 # minutes -> tranche sautée (la nuit suivante reprendra là où on en était)
 ACT=$(journalctl -u fluxo --since "10 minutes ago" 2>/dev/null \
-      | grep -c "POST /api/build\|POST /api/modify" || true)
+      | grep -c "POST /api/build\|POST /api/modify\|POST /api/status" || true)
 if [ "${ACT}" != "0" ]; then
   echo "$(date -Is) activité utilisateur détectée, tranche sautée" >> "$LOG"
   exit 0
