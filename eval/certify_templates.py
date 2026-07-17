@@ -107,6 +107,12 @@ def _has_cycle(wf: dict) -> bool:
 def eligible(wf: dict) -> str | None:
     """None si le template peut tourner au banc, sinon la raison de l'exclusion."""
     nodes = wf.get("nodes") or []
+    if any(not isinstance(n, dict) for n in nodes) or \
+            any(not isinstance(c, dict) for c in (wf.get("connections") or {}).values()):
+        return "JSON malformé (export ancien)"   # vu #600 : crash 'str'.get
+    if any((n.get("type") or "").endswith((".wait", ".executeWorkflow"))
+           for n in nodes):
+        return "wait/sous-workflow : pendaison garantie au banc"
     if not 3 <= len(nodes) <= 60:
         return f"taille {len(nodes)}"
     if _has_cycle(wf):
