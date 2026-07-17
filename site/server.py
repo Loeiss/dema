@@ -4406,9 +4406,23 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
             break   # temps imparti : on ne relance pas une 2e génération
         # cap GÉNÉREUX (le streaming coupe l'inactivité, pas la longueur : un workflow
         # de 30-40 nœuds prend légitimement plusieurs minutes à écrire)
+        # BATTEMENT DE CŒUR VISIBLE : un gros workflow s'écrit pendant plusieurs
+        # minutes token par token — sans signe de vie, l'utilisateur croit à un
+        # blocage (vu en réel : 8 min de silence perçu alors que le flux arrivait).
+        _hb = {"last": time.time(), "n": 0}
+
+        def _tick_with_heartbeat(nchars, _hb=_hb):
+            if meter:
+                meter.live_gen(nchars)
+            _hb["n"] = nchars
+            if time.time() - _hb["last"] > 50:
+                _hb["last"] = time.time()
+                log(f"Génération en cours — {nchars} caractères reçus, "
+                    "le moteur écrit toujours...")
+
         raw = _gen_capped(prompt, model,
                           on_usage=(meter.usage("gen") if meter else None), cap=450,
-                          on_tick=(meter.live_gen if meter else None))
+                          on_tick=_tick_with_heartbeat)
         if not raw:
             log("Le moteur n'a rien produit (inactivité ou erreur), on retente.")
         wf = extract_json(raw)
