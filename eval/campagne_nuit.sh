@@ -45,6 +45,13 @@ echo "$(date -Is) tranche de nuit, plafond ${PLAFOND} €" >> "$LOG"
 python3 eval/campaign.py --budget "$PLAFOND" --resume --live >> "$LOG" 2>&1 || true
 LECONS_APRES=$(wc -l < /opt/fluxo/eval/lessons_queue.jsonl 2>/dev/null || echo 0)
 
+# CERTIFICATION DE TEMPLATES : le vocabulaire vient du marché, coût LLM zéro
+# (30 templates/nuit au banc ; l'état reprend là où la nuit précédente s'est arrêtée)
+SQ_AVANT=$(wc -l < /opt/fluxo/data/skeletons.jsonl 2>/dev/null || echo 0)
+python3 eval/certify_templates.py --limit 30 >> "$LOG" 2>&1 || true
+SQ_APRES=$(wc -l < /opt/fluxo/data/skeletons.jsonl 2>/dev/null || echo 0)
+echo "$(date -Is) certification : bibliothèque ${SQ_AVANT} -> ${SQ_APRES} squelettes" >> "$LOG"
+
 # scoreboard : la ligne de vérité de la nuit
 python3 - "$LOG" "$LECONS_AVANT" "$LECONS_APRES" <<'PY'
 import json, re, sys, time
