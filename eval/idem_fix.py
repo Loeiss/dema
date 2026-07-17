@@ -1167,6 +1167,36 @@ _TV_MAX = {"hubspot": 2.1, "googlecalendar": 1.3, "googledrive": 3, "gmail": 2.2
            "respondtowebhook": 1.5, "set": 3.4, "googlegemini": 1, "agent": 3.1}
 
 
+_TV_SEEN: dict | None = None
+
+
+def _tv_max(s: str) -> float | None:
+    """Version max PROUVÉE pour un type : max(table statique, versions vues dans
+    les squelettes CERTIFIÉS). La bibliothèque a raison contre la table (4 faux
+    positifs attrapés par la validation même de ce réparateur)."""
+    global _TV_SEEN
+    if _TV_SEEN is None:
+        _TV_SEEN = {}
+        try:
+            import pathlib
+            store = pathlib.Path(__file__).parent.parent / "data" / "skeletons.jsonl"
+            for line in open(store):
+                if not line.strip():
+                    continue
+                for n in (json.loads(line).get("workflow") or {}).get("nodes") or []:
+                    k = (n.get("type") or "").lower().split(".")[-1]
+                    v = n.get("typeVersion")
+                    if isinstance(v, (int, float)):
+                        _TV_SEEN[k] = max(_TV_SEEN.get(k, 0), v)
+        except Exception:  # noqa: BLE001
+            pass
+    stat = _TV_MAX.get(s)
+    seen = _TV_SEEN.get(s)
+    if stat is None and seen is None:
+        return None
+    return max(x for x in (stat, seen) if x is not None)
+
+
 def fix_model_agnostic_structure(wf: dict) -> int:
     """Trois tueurs indépendants du modèle générateur (vu build GLM) :
     1. typeVersion au-delà du réel -> bridée à la version prouvée ;
@@ -1178,7 +1208,7 @@ def fix_model_agnostic_structure(wf: dict) -> int:
     for n in wf.get("nodes") or []:
         t = (n.get("type") or "").lower()
         s = t.split(".")[-1]
-        mx = _TV_MAX.get(s)
+        mx = _tv_max(s)
         if mx and isinstance(n.get("typeVersion"), (int, float)) \
                 and n["typeVersion"] > mx:
             n["typeVersion"] = mx
