@@ -293,6 +293,18 @@ def lint(wf: dict) -> list[dict]:
                                        "OBJET nu au lieu d'un tableau d'items -> "
                                        "« Code doesn't return items properly »"})
 
+        # 4sexies) SLOT MAL RANGÉ : du texte métier dans modelId d'un nœud Gemini
+        # (vu build #19 : la consigne de scoring dans modelId) -> « model not found ».
+        if t.endswith(".googlegemini"):
+            _mid = p.get("modelId")
+            _mv = _mid.get("value") if isinstance(_mid, dict) else _mid
+            if _mv is not None and str(_mv) \
+                    and not str(_mv).startswith(("models/", "={{")):
+                out.append({"sev": "haut", "cls": "config", "node": name,
+                            "msg": "modelId ne contient pas un identifiant de modèle "
+                                   "(texte métier rangé dans le mauvais champ) -> "
+                                   "« model not found » à l'exécution"})
+
         # 5) RÉFÉRENCE NON GARDÉE : Code lisant $('X') sans try/catch -> lève
         # « hasn't been executed » si la branche X a produit 0 item.
         if t.endswith(".code"):

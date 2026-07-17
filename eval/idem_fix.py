@@ -1061,3 +1061,29 @@ def fix_sheet_substitution(wf: dict, available: dict) -> int:
                                                       "name": acc.get("name")}}
         nfix += 1
     return nfix
+
+
+def fix_gemini_model_id(wf: dict) -> int:
+    """Slot mal rangé (vu build #19 réel) : le remplisseur met du TEXTE MÉTIER dans
+    modelId du nœud Gemini (« Prends en compte... ») au lieu d'un identifiant de
+    modèle -> « model not found » garanti à l'exécution. Un modelId valide commence
+    par 'models/' (forme API Gemini) : tout autre contenu est remplacé par le modèle
+    par défaut. Zéro faux positif par construction ; idempotent."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").endswith(".googleGemini"):
+            continue
+        p = n.setdefault("parameters", {})
+        mid = p.get("modelId")
+        val = mid.get("value") if isinstance(mid, dict) else mid
+        if val is None:
+            continue
+        s = str(val)
+        if s.startswith("models/") or s.startswith("={{"):
+            continue
+        if isinstance(mid, dict):
+            mid["value"] = "models/gemini-flash-latest"
+        else:
+            p["modelId"] = "models/gemini-flash-latest"
+        nfix += 1
+    return nfix

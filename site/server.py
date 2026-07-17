@@ -3876,6 +3876,18 @@ def _fix_notion_database_page(wf: dict) -> int:
         return 0
 
 
+def _fix_gemini_model_id(wf: dict) -> int:
+    """Texte métier dans modelId d'un nœud Gemini (slot mal rangé, build #19) ->
+    modèle par défaut. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_gemini_model_id as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_gmail_get(wf: dict) -> int:
     """Gmail get avec paramètres inventés (Bad request, campagne p08) -> forme prouvée
     par le marché (downloadAttachments, messageId $json.id). Voir eval/idem_fix.py."""
@@ -4010,6 +4022,7 @@ def _deterministic_reheal(wf: dict) -> int:
     n = 0
     for fx in (_fix_structural_dedup, _fix_service_substitution,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
+               _fix_gemini_model_id,
                _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_source_resilience,
