@@ -450,6 +450,10 @@ _MAKE_BUILD_SYS = (
 JOBS: dict[str, dict] = {}
 FLASH = "deepseek/deepseek-v4-flash"
 SONNET = "anthropic/claude-sonnet-5"
+# Kimi (Moonshot, 16/07/2026) : K2.7-Code = classe Sonnet en codage (~80 % SWE)
+# a 1/4 du prix ; K3 = quasi-Fable au prix de Sonnet, raisonnement natif.
+K27_CODE = "moonshotai/kimi-k2.7-code"
+KIMI_K3 = "moonshotai/kimi-k3"
 OPUS = "anthropic/claude-opus-4.8"
 # Cascade de fiabilité : Flash par défaut (la boucle rattrape ses erreurs de format pour
 # 0 token). On n'escalade vers un modèle FORT que si la boucle n'atteint pas le vert, car
@@ -4793,7 +4797,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # les crédits sont calculés sur les vrais jetons du moteur utilisé.
         _steps = sum(f"{ask} {answers}".count(f"{i})") for i in range(1, 12))
         big = len(f"{ask} {answers}") > 900 or _steps >= 5
-        ladder = [SONNET, SONNET, OPUS] if big else BUILD_LADDER
+        ladder = [K27_CODE, K27_CODE, KIMI_K3] if big else BUILD_LADDER
         MAX_LOOPS = len(ladder)
         best = None       # (wf, report, fixes, n_bad)
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
@@ -4803,12 +4807,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _patch_tried = False    # un seul passage en mode patch (nœuds ciblés) sur échec réel
         _struct_regen = False   # une seule régénération pilotée par la structure invalide
         feedback = ""
-        _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
+        _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
+                  K27_CODE: "renforcé (Kimi Code)", KIMI_K3: "maximal (Kimi K3)"}
         meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
         if big:
-            log("Process d'ampleur détecté : moteur renforcé (Sonnet) d'emblée.")
-            j["escalated"] = _MNAME[SONNET]
-            meter.set_model(SONNET)
+            log("Process d'ampleur détecté : moteur renforcé (Kimi Code) d'emblée.")
+            j["escalated"] = _MNAME[K27_CODE]
+            meter.set_model(K27_CODE)
             # CONTRAT D'ARCHITECTURE : le modèle qui RÉFLÉCHIT n'écrit pas le
             # workflow (700 lignes = cher + mutations), il écrit le PLAN — nœuds,
             # champs consommés/produits, cas limites (~300 tokens = centimes).
@@ -4822,7 +4827,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     "rejet, données manquantes). AUCUN code, AUCUN JSON de "
                     "workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
                     + f"{ask}\n{answers}"[:1500],
-                    SONNET, on_usage=meter.usage("gen"), cap=45)
+                    KIMI_K3, on_usage=meter.usage("gen"), cap=90)
                 if _arch and len(_arch) > 200:
                     feedback += ("\n\n=== CONTRAT D'ARCHITECTURE (respecte-le "
                                  "NŒUD PAR NŒUD, champs compris) ===\n" + _arch[:2400])
@@ -5554,7 +5559,8 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
         MAX_LOOPS = len(BUILD_LADDER)   # même cascade que la création : Flash, Flash, Sonnet, Opus
         best = None      # (wf, report, fixes, n_bad)
         feedback = ""
-        _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)"}
+        _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
+                  K27_CODE: "renforcé (Kimi Code)", KIMI_K3: "maximal (Kimi K3)"}
         meter = BuildMeter(j)
         BUILD_BUDGET_S = 150
         t_start = time.time()

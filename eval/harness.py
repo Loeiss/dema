@@ -82,7 +82,9 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None) -> 
     body = json.dumps({
         "model": model,
         "max_tokens": 16000,
-        "reasoning": {"enabled": False},  # workflows need output tokens, not thinking
+        **({"reasoning": {"enabled": False}} if "deepseek" in model else {}),
+        # le flag anti-thinking n'existe QUE pour DeepSeek (mesuré : Moonshot
+        # renvoie 400 dessus — K3 = raisonnement toujours actif, K2.7 = sans)
         "messages": ([{"role": "system", "content": system}] if system else [])
                     + [{"role": "user", "content": prompt}],
     }).encode()
