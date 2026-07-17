@@ -39,16 +39,18 @@ PRICES = {
     "anthropic/claude-sonnet-5": (2.00, 10.00),   # promo jusqu'au 31/08
     "deepseek/deepseek-v4-pro": (0.60, 2.20),
     "poolside/laguna-xs-2.1": (0.30, 1.20),
-    "mistralai/devstral-small-2": (0.10, 0.30),
+    "mistralai/devstral-2512": (0.10, 0.30),
+    "z-ai/glm-5.2": (1.40, 4.40),
+    "qwen/qwen3.7-max": (1.25, 3.75),
 }
 
 # quels modèles concourent par rôle (les chers seulement là où ils visent)
 CANDIDATES = {
     "generation": ["deepseek/deepseek-v4-flash", "minimax/minimax-m3",
                "deepseek/deepseek-v4-pro", "poolside/laguna-xs-2.1",
-               "mistralai/devstral-small-2"],   # k2.7-code: écarté (contenus vides mesurés)
+               "mistralai/devstral-2512", "z-ai/glm-5.2", "qwen/qwen3.7-max"],   # k2.7-code: écarté (contenus vides mesurés)
     "code": ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro",
-         "poolside/laguna-xs-2.1", "mistralai/devstral-small-2"],
+         "poolside/laguna-xs-2.1", "mistralai/devstral-2512", "z-ai/glm-5.2", "qwen/qwen3.7-max"],
     "plan": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5",
              "moonshotai/kimi-k3", "anthropic/claude-sonnet-5"],
     "judge": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5",
