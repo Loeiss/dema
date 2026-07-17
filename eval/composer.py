@@ -204,9 +204,22 @@ CHAINES: dict = {
 }
 
 
+_CAT_CACHE: tuple | None = None   # (mtime de skeletons.jsonl, catalogue)
+
+
 def catalogue() -> dict:
     """Vocabulaire COMPLET : fragments manuels (curés) + fragments MINÉS automatiquement
-    dans chaque squelette prouvé de la bibliothèque. Les clés manuelles gagnent."""
+    dans chaque squelette prouvé de la bibliothèque. Les clés manuelles gagnent.
+    Mis en cache sur le mtime de la bibliothèque : avec des centaines de squelettes
+    certifiés, re-miner à chaque build coûterait plusieurs secondes."""
+    global _CAT_CACHE
+    try:
+        from skeleton_lib import STORE
+        mt = STORE.stat().st_mtime
+    except Exception:  # noqa: BLE001
+        mt = 0
+    if _CAT_CACHE and _CAT_CACHE[0] == mt:
+        return _CAT_CACHE[1]
     out = {}
     try:
         from fragment_miner import mine_fragments
@@ -214,7 +227,33 @@ def catalogue() -> dict:
     except Exception:  # noqa: BLE001
         pass
     out.update(FRAGMENTS)
+    _CAT_CACHE = (mt, out)
     return out
+
+
+def catalogue_pertinent(ask: str, k: int = 60) -> dict:
+    """Sous-catalogue PERTINENT pour une demande : le catalogue complet grossit tout
+    seul (certification) — on ne montre au modèle que les fragments dont la
+    description/les nœuds recoupent la demande, plus les déclencheurs et une base
+    par catégorie. Sinon le menu devient un prompt géant payé à chaque build."""
+    cat_ = catalogue()
+    if len(cat_) <= k:
+        return cat_
+    try:
+        from skeleton_lib import _tokens
+    except Exception:  # noqa: BLE001
+        return dict(list(cat_.items())[:k])
+    q = _tokens(ask)
+    scored = []
+    for key, f in cat_.items():
+        blob = (key + " " + f.get("desc", "") + " " + " ".join(f.get("nodes") or []))
+        s = len(q & _tokens(blob))
+        if f["categorie"] == "DECLENCHEUR" or key in FRAGMENTS:
+            s += 2      # déclencheurs + fragments curés : toujours candidats
+        scored.append((s, key))
+    scored.sort(reverse=True)
+    keep = {key for _, key in scored[:k]}
+    return {key: f for key, f in cat_.items() if key in keep}
 
 
 # grammaire des transitions minée sur les 9 156 templates du marché : une chaîne

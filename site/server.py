@@ -4137,10 +4137,12 @@ def _compose_from_chain(ask: str, answers: str, log, meter,
     try:
         import sys as _s
         _s.path.insert(0, str(EVAL))
-        from composer import CHAINES, catalogue, compose, valider_chaine
+        from composer import (CHAINES, catalogue, catalogue_pertinent, compose,
+                              valider_chaine)
     except Exception:  # noqa: BLE001
         return None
     cat_ = catalogue()
+    cat_menu = catalogue_pertinent(f"{ask} {answers}", k=60)
     menu = []
     for k, frags in CHAINES.items():
         desc = " -> ".join(cat_[f]["desc"].split("(")[0].strip() for f in frags
@@ -4152,7 +4154,7 @@ def _compose_from_chain(ask: str, answers: str, log, meter,
     # règle réponse-webhook, collisions gérées par renommage) — le modèle propose,
     # la grammaire dispose.
     catalog_lines = [f"  {k} [{v['categorie']}] {v['desc'][:70]}"
-                     for k, v in sorted(cat_.items())]
+                     for k, v in sorted(cat_menu.items())]
     raw = _gen_capped(
         "Choisis la chaîne de modules PROUVÉS qui réalise cette demande.\n"
         "Réponds UNE SEULE ligne, parmi :\n"
