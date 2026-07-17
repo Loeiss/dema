@@ -4867,7 +4867,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # BUDGET TEMPS : un build interactif ne doit jamais tourner 10 min. On plafonne
         # le mur d'horloge ; passé le budget, on livre le MEILLEUR essai obtenu (honnête),
         # au lieu de continuer à escalader vers des modèles lents sans fin.
-        BUILD_BUDGET_S = 150
+        BUILD_BUDGET_S = 900 if big else 150   # un méga (25k car.) a besoin de vraies tentatives
         t_start = time.time()
         deadline = t_start + BUILD_BUDGET_S
         # MODE CAMPAGNE (durcissement hors interactif) : portes de temps élargies pour
