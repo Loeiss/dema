@@ -454,7 +454,8 @@ SONNET = "anthropic/claude-sonnet-5"
 # a 1/4 du prix ; K3 = quasi-Fable au prix de Sonnet, raisonnement natif.
 K27_CODE = "moonshotai/kimi-k2.7-code"
 K25 = "moonshotai/kimi-k2.5"
-GLM = "z-ai/glm-5.2"   # banc final: 85/100 generation en 145s (K2.5=85 en 24min)   # BANC INTERNE 17/07 : 85/100 sur les 3
+GLM = "z-ai/glm-5.2"
+DSPRO = "deepseek/deepseek-v4-pro"  # banc: 100/100 role code en 11s/0,1c   # banc final: 85/100 generation en 145s (K2.5=85 en 24min)   # BANC INTERNE 17/07 : 85/100 sur les 3
 # épreuves de génération (y compris la grosse), 0,04 € — K2.7-Code rend des
 # contenus vides par OpenRouter (vu banc + build réel) : écarté de la génération.
 KIMI_K3 = "moonshotai/kimi-k3"
@@ -3688,7 +3689,7 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                 f"Nodes amont reliés : {ups or '(aucun)'}\n"
                 f"But du workflow : {ask[:600]}\n\n=== CODE ACTUEL ===\n{js}\n\n"
                 "=== CODE CORRIGÉ (UNIQUEMENT le JS) ===")
-            raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60)
+            raw = _gen_capped(prompt, DSPRO, on_usage=on_usage, cap=60)
             if not raw:
                 continue
             s = raw.strip()
