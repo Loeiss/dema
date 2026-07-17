@@ -3516,6 +3516,65 @@ _FILL_NODE_SYS = (
 _SCHEMAS_CACHE: dict | None = None
 
 
+_BANK_CACHE: tuple | None = None
+
+
+def _node_bank_block(ask_text: str, k: int = 8) -> str:
+    """« Ne jamais écrire un nœud qu'on possède déjà » : configurations de nœuds
+    extraites des squelettes CERTIFIÉS (exécutés verts au banc), servies au modèle
+    comme patrons à COPIER tels quels. Auto-générée, grandit avec la certification.
+    Cache sur le mtime de la bibliothèque."""
+    global _BANK_CACHE
+    import re as _re
+    store = EVAL.parent / "data" / "skeletons.jsonl"
+    try:
+        mt = store.stat().st_mtime
+    except Exception:  # noqa: BLE001
+        return ""
+    if not (_BANK_CACHE and _BANK_CACHE[0] == mt):
+        bank: dict = {}
+        try:
+            for line in open(store):
+                if not line.strip():
+                    continue
+                wf = (json.loads(line).get("workflow") or {})
+                for n in wf.get("nodes") or []:
+                    t = n.get("type") or ""
+                    p = n.get("parameters") or {}
+                    if not t or t.endswith((".code", ".stickyNote", ".merge", ".if",
+                                            ".noOp", ".set")):
+                        continue     # le code/l'aiguillage sont métier, pas patron
+                    key = (t, str(p.get("resource") or ""), str(p.get("operation") or ""))
+                    blob = json.dumps({"type": t, "typeVersion": n.get("typeVersion"),
+                                       "parameters": p}, ensure_ascii=False)
+                    if len(blob) > 700:
+                        continue
+                    cur = bank.get(key)
+                    if cur is None or len(blob) < len(cur[0]):
+                        bank[key] = (blob, (cur[1] + 1) if cur else 1)
+                    else:
+                        bank[key] = (cur[0], cur[1] + 1)
+        except Exception:  # noqa: BLE001
+            return ""
+        _BANK_CACHE = (mt, bank)
+    bank = _BANK_CACHE[1]
+    a = (ask_text or "").lower()
+    scored = []
+    for (t, res, op), (blob, cnt) in bank.items():
+        svc = t.split(".")[-1].lower()
+        s = cnt + (10 if _re.search(_re.escape(svc[:6]), a) else 0)
+        scored.append((s, blob))
+    scored.sort(reverse=True)
+    top = [b for _, b in scored[:k]]
+    if not top:
+        return ""
+    return ("\n\n=== CONFIGURATIONS DE NŒUDS PROUVÉES (banque certifiée) ===\n"
+            "Ces nœuds ont été EXÉCUTÉS VERTS au banc. Quand ton workflow a besoin "
+            "d'un nœud de ce type, COPIE cette configuration TELLE QUELLE (types, "
+            "structure, typeVersion) et ne change que les valeurs métier :\n"
+            + "\n".join(top))
+
+
 def _node_schema_hint(ntype: str) -> str:
     """Extrait du VRAI schéma n8n du node (536 types connus) : champs + requis + choix.
     Injecté dans le prompt de remplissage -> le remplissage marche pour N'IMPORTE quel
@@ -4701,6 +4760,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             if avail:
                 _svcs = avail.split("===\n", 1)[-1].split("\n", 1)[0]
                 log(f"Adapté à vos comptes déjà connectés : {_svcs[:120]}")
+        # BANQUE DE NŒUDS CERTIFIÉS : ne jamais réécrire un nœud qu'on possède déjà
+        # prouvé — les patrons sont copiés, seules les valeurs métier changent.
+        try:
+            _bk = _node_bank_block(f"{ask} {answers}")
+            if _bk:
+                avail = (avail or "") + _bk
+        except Exception:  # noqa: BLE001
+            pass
 
         # GROS PROCESS -> moteur renforcé D'EMBLÉE. Mesuré (Collecticity, 25-40 nœuds,
         # passages 3-5) : Flash est fiable jusqu'à ~15 nœuds ; au-delà sa variance produit
@@ -4724,6 +4791,27 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             log("Process d'ampleur détecté : moteur renforcé (Sonnet) d'emblée.")
             j["escalated"] = _MNAME[SONNET]
             meter.set_model(SONNET)
+            # CONTRAT D'ARCHITECTURE : le modèle qui RÉFLÉCHIT n'écrit pas le
+            # workflow (700 lignes = cher + mutations), il écrit le PLAN — nœuds,
+            # champs consommés/produits, cas limites (~300 tokens = centimes).
+            # L'implémentation reste au moteur rapide, nœud par nœud, sous contrat.
+            try:
+                _arch = _gen_capped(
+                    "Architecte n8n. Écris le CONTRAT D'ARCHITECTURE du workflow "
+                    "pour cette demande : liste ordonnée des nœuds (type n8n réel), "
+                    "et pour CHACUN une ligne « consomme: champs -> produit: "
+                    "champs », plus les 3 cas limites à gérer (jour vide, branche "
+                    "rejet, données manquantes). AUCUN code, AUCUN JSON de "
+                    "workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
+                    + f"{ask}\n{answers}"[:1500],
+                    SONNET, on_usage=meter.usage("gen"), cap=45)
+                if _arch and len(_arch) > 200:
+                    feedback += ("\n\n=== CONTRAT D'ARCHITECTURE (respecte-le "
+                                 "NŒUD PAR NŒUD, champs compris) ===\n" + _arch[:2400])
+                    log("Contrat d'architecture posé par le moteur renforcé — "
+                        "l'implémentation le suit nœud par nœud.")
+            except Exception:  # noqa: BLE001
+                pass
         # BUDGET TEMPS : un build interactif ne doit jamais tourner 10 min. On plafonne
         # le mur d'horloge ; passé le budget, on livre le MEILLEUR essai obtenu (honnête),
         # au lieu de continuer à escalader vers des modèles lents sans fin.
@@ -4914,6 +5002,39 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                       + ", ".join((_cov.get('never_run') or [])[:3])
                                       + " — contrôlés statiquement" if _cov.get("never_run") else "")
                                    + ")." if _cov else "."))
+                # MICRO-EXÉCUTION + VOTE : la logique fausse-mais-valide peut dormir
+                # sur un chemin non exercé. Chaque nœud Code tourne isolément
+                # (gratuit) ; ReferenceError/forme = bloquant (0 FP calibré) ;
+                # le reste est arbitré par une implémentation indépendante et
+                # transmis en avertissement au patch.
+                if not live_bad:
+                    try:
+                        import sys as _s
+                        _s.path.insert(0, str(EVAL))
+                        from node_smoke import divergence_vote, smoke_workflow
+                        _sm = smoke_workflow(wf)
+                        _hard = [d for d in _sm if d["status"] == "error"]
+                        _soft = [d for d in _sm if d["status"] == "suspect"]
+                        if _hard:
+                            live_bad = [{"node": d["node"], "status": "error",
+                                         "msg": d["msg"][:150]} for d in _hard]
+                            lvr = {**(lvr or {}),
+                                   "nodes": (lvr.get("nodes") or []) + live_bad}
+                            log(f"Micro-exécution : {len(_hard)} nœud(s) Code "
+                                "défaillant(s) isolément — on corrige avant de livrer.")
+                        elif _soft:
+                            _w = divergence_vote(
+                                wf, _soft,
+                                gen=lambda p, c: _gen_capped(
+                                    p, FLASH, on_usage=(meter.usage("verif")
+                                                        if meter else None), cap=c))
+                            for d in _w:
+                                log("⚠️ " + d["node"] + " : " + d["msg"][:140])
+                            if _w:
+                                j.setdefault("warnings", []).extend(
+                                    f"{d['node']}: {d['msg'][:120]}" for d in _w)
+                    except Exception:  # noqa: BLE001
+                        pass
                 # VERROU STATIQUE : le contrôleur prêt-pour-prod voit les bugs SILENCIEUX
                 # que l'exécution ne voit pas (create-au-lieu-de-lecture, merge qui
                 # mélange...). Ses défauts hauts comptent comme des échecs de livraison.
