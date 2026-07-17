@@ -977,3 +977,87 @@ def _retarget_merge_refs(nodes: list, mergen: str, rc_name: str) -> None:
             blob = blob.replace(f"$('{mergen}')", f"$('{rc_name}')").replace(
                 f'$("{mergen}")', f"$('{rc_name}')")
             n["parameters"] = json.loads(blob)
+
+
+# familles TABLEUR et EMAIL : traduction de paramètres VÉRIFIÉE champ par champ
+# (schémas réels des deux nœuds). On ne traduit que les opérations dont le mappage
+# est sans ambiguïté — le reste n'est PAS touché (signalé « compte à connecter »).
+_OUTLOOK_TO_GMAIL = {
+    # microsoftOutlook send -> gmail send : mappage 1-à-1 des champs
+    "subject": "subject", "bodyContent": "message", "toRecipients": "sendTo",
+}
+
+
+def fix_mail_substitution(wf: dict, available: dict) -> int:
+    """Outlook demandé mais SEUL Gmail est connecté -> le nœud d'ENVOI est traduit
+    (send uniquement : subject/bodyContent/toRecipients -> subject/message/sendTo,
+    corps HTML par défaut des deux côtés). Les autres opérations Outlook (lecture,
+    dossiers, calendrier) ne sont PAS traduites — mappage non trivial, on signale.
+    Déterministe, idempotent (ne touche rien si le compte Outlook existe)."""
+    if not available or "gmailOAuth2" not in available:
+        return 0
+    if "microsoftOutlookOAuth2Api" in available:
+        return 0    # l'utilisateur A Outlook : on respecte son choix
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").endswith(".microsoftOutlook"):
+            continue
+        p = n.get("parameters") or {}
+        res = str(p.get("resource") or "message")
+        op = str(p.get("operation") or "send")
+        if res != "message" or op != "send":
+            continue    # seul l'envoi a un mappage sûr
+        q = {}
+        for src_k, dst_k in _OUTLOOK_TO_GMAIL.items():
+            v = p.get(src_k)
+            if isinstance(v, dict):     # toRecipients peut être une collection
+                v = ", ".join(str(x.get("emailAddress", {}).get("address", x))
+                              if isinstance(x, dict) else str(x)
+                              for x in (v.get("recipients") or [])) or None
+            if v:
+                q[dst_k] = v
+        if not q.get("sendTo") and not q.get("subject"):
+            continue    # rien d'exploitable : ne pas fabriquer un envoi vide
+        acc = available["gmailOAuth2"]
+        n["type"] = "n8n-nodes-base.gmail"
+        n["typeVersion"] = 2
+        n["parameters"] = {"sendTo": q.get("sendTo", ""),
+                           "subject": q.get("subject", ""),
+                           "message": q.get("message", ""), "options": {}}
+        n["credentials"] = {"gmailOAuth2": {"id": acc.get("id"),
+                                            "name": acc.get("name")}}
+        nfix += 1
+    return nfix
+
+
+def fix_sheet_substitution(wf: dict, available: dict) -> int:
+    """Excel (Microsoft 365) demandé mais SEUL Google Sheets est connecté -> les
+    nœuds d'AJOUT DE LIGNES sont traduits en googleSheets append (mappage sûr :
+    autoMapInputData, feuille par défaut ; le classeur cible reste un choix client
+    -> documentId vide, signalé au déploiement). Lecture/mise à jour Excel : pas de
+    mappage sûr, on ne touche pas. Déterministe, idempotent."""
+    if not available or "googleSheetsOAuth2Api" not in available:
+        return 0
+    if any(k.startswith("microsoftExcel") for k in available):
+        return 0
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").endswith(".microsoftExcel"):
+            continue
+        p = n.get("parameters") or {}
+        op = str(p.get("operation") or "")
+        if op not in ("append", "addRow", "upsert"):
+            continue
+        acc = available["googleSheetsOAuth2Api"]
+        n["type"] = "n8n-nodes-base.googleSheets"
+        n["typeVersion"] = 4.7
+        n["parameters"] = {"operation": "append",
+                           "documentId": {"__rl": True, "mode": "id", "value": ""},
+                           "sheetName": {"__rl": True, "mode": "id", "value": "gid=0"},
+                           "columns": {"mappingMode": "autoMapInputData",
+                                       "matchingColumns": []},
+                           "options": {}}
+        n["credentials"] = {"googleSheetsOAuth2Api": {"id": acc.get("id"),
+                                                      "name": acc.get("name")}}
+        nfix += 1
+    return nfix

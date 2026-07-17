@@ -35,21 +35,42 @@ SRC_VEILLE = "googlegemini+code+gmail+httprequest+scheduletrigger+set"
 SRC_SLACK = "code+httprequest+if+respondtowebhook+set+slack+webhook"
 
 
+_LIB_CACHE: tuple | None = None
+
+
 def _lib() -> list:
     import sys
-    global sys_path_added
+    global sys_path_added, _LIB_CACHE
     if not sys_path_added:
         sys.path.insert(0, str(HERE))
         sys_path_added = True
     from skeleton_lib import STORE
-    return [json.loads(l) for l in STORE.read_text().splitlines() if l.strip()]
+    mt = STORE.stat().st_mtime
+    if _LIB_CACHE and _LIB_CACHE[0] == mt:
+        return _LIB_CACHE[1]
+    lib = [json.loads(l) for l in STORE.read_text().splitlines() if l.strip()]
+    _LIB_CACHE = (mt, lib)
+    return lib
 
 
-def _src_wf(match: str) -> dict:
-    """Squelette prouvé dont l'intent contient `match` (unique par construction)."""
+def _src_wf(match: str, must_have=()) -> dict:
+    """Squelette prouvé dont l'intent contient `match` ET qui porte les nœuds
+    demandés. La bibliothèque grossit toute seule (certification) : plusieurs
+    intents peuvent contenir la même sous-chaîne — les noms de nœuds du fragment
+    départagent (vu en réel : 4 squelettes matchant « agent+lmchatgooglegemini »)."""
+    fallback = None
+    need = set(must_have)
     for e in _lib():
-        if match in (e.get("intent") or ""):
-            return e["workflow"]
+        if match not in (e.get("intent") or ""):
+            continue
+        wf = e["workflow"]
+        if not need:
+            return wf
+        names = {n.get("name") for n in wf.get("nodes") or []}
+        if need <= names:
+            return wf
+        if fallback is None:
+            fallback = wf
     raise KeyError(f"squelette source absent de la bibliothèque : {match}")
 
 
@@ -327,7 +348,10 @@ def compose(chaine: list, cat_: dict | None = None) -> dict:
     frags = []        # instances (entry/exit/extra renommés)
     trigger_name = None
     for f in frags_def:
-        src = srcs.setdefault(f["src"], _src_wf(f["src"]))
+        _ck = (f["src"], tuple(sorted(f["nodes"])))
+        src = srcs.get(_ck)
+        if src is None:
+            src = srcs[_ck] = _src_wf(f["src"], f["nodes"])
         byname = {n["name"]: n for n in src["nodes"]}
         conns_src = src.get("connections") or {}
         # RENOMMAGE anti-collision, déterministe

@@ -3919,7 +3919,8 @@ def _fix_service_substitution(wf: dict, cred_index: dict | None = None) -> int:
     try:
         import sys as _s
         _s.path.insert(0, str(EVAL))
-        from idem_fix import fix_service_substitution as _fx
+        from idem_fix import (fix_mail_substitution, fix_service_substitution,
+                              fix_sheet_substitution)
         if cred_index is None:
             # contexte banc doré : reconstruire {type: {id,name}} depuis golden_creds
             gj = json.load(open(EVAL / "golden_creds.json"))
@@ -3928,7 +3929,11 @@ def _fix_service_substitution(wf: dict, cred_index: dict | None = None) -> int:
         else:
             cred_index = {t: (v[0] if isinstance(v, list) and v else v)
                           for t, v in cred_index.items()}
-        return _fx(wf, cred_index)
+        # familles : LLM-chat (historique) + email (Outlook->Gmail, envoi seul)
+        # + tableur (Excel->Sheets, ajout de lignes seul) — mappages sûrs uniquement
+        return (fix_service_substitution(wf, cred_index)
+                + fix_mail_substitution(wf, cred_index)
+                + fix_sheet_substitution(wf, cred_index))
     except Exception:  # noqa: BLE001
         return 0
 

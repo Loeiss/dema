@@ -93,6 +93,10 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
                        for e in ex if e.get("status") in BADS
                        or e.get("status") == "config"][:6],
         }
+        # traçabilité : une erreur serveur (build interrompu par un redémarrage...)
+        # doit être LISIBLE dans la ligne, pas seulement déduite de nodes=0 (vu p03)
+        if d.get("error"):
+            row["error"] = str(d["error"])[:120]
         # CONTRÔLE PRÊT-POUR-PROD (statique) : les classes que le test dynamique ne
         # peut pas voir (idempotence, retry, credential complet, merge, refs gardées).
         try:
