@@ -79,8 +79,19 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             return [_swap_invalid(v) for v in o]
         return o
 
+    # ids réellement présents sur l'instance dorée : tout autre id embarqué dans le
+    # workflow (copié d'un squelette / inventé par le modèle) => « Credentials not
+    # found » à l'exécution (7x au banc du 18/07). On purge AVANT d'attacher.
+    _golden_ids = {str((v or {}).get("id")) for v in creds.values()}
     for n in wf.get("nodes") or []:
         t = (n.get("type") or "").lower()
+        if isinstance(n.get("credentials"), dict):
+            kept = {k: v for k, v in n["credentials"].items()
+                    if str((v or {}).get("id")) in _golden_ids}
+            if kept:
+                n["credentials"] = kept
+            else:
+                n.pop("credentials", None)
         n["parameters"] = _swap_invalid(n.get("parameters") or {})
         p = n["parameters"]
         sc = SCHEMAS.get(n.get("type", "")) or {}

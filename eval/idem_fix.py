@@ -1366,3 +1366,57 @@ def fix_slack_empty_target(wf: dict) -> int:
         p["channelId"] = {"__rl": True, "mode": "id", "value": ""}
         nfix += 1
     return nfix
+
+
+def fix_drive_search_method(wf: dict) -> int:
+    """Recherche Drive où queryString contient une REQUÊTE (name = ... and mimeType ...)
+    mais searchMethod='name' -> n8n attend un simple nom, « Bad request » (vu 4x au banc).
+    Le contenu gagne : requête détectée => searchMethod='query'. Retire aussi le '='
+    de tête si la chaîne ne contient aucune expression {{ }} (sinon n8n l'évalue).
+    Déterministe, idempotent."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".googledrive"):
+            continue
+        p = n.get("parameters") or {}
+        q = p.get("queryString")
+        if not isinstance(q, str) or not q.strip():
+            continue
+        body = q[1:] if q.startswith("=") else q
+        is_query = ("mimeType" in body) or re.search(r"\bname\s*=\s*'", body)
+        # N'AGIR que si searchMethod vaut EXPLICITEMENT 'name' (le cas cassé au banc).
+        # Absent = défaut query (des squelettes verts l'omettent) ; '=' de tête toléré
+        # (prouvé inoffensif sur squelettes certifiés) — 3 FP attrapés par la validation.
+        if not is_query or p.get("searchMethod") != "name":
+            continue
+        p["searchMethod"] = "query"
+        nfix += 1
+    return nfix
+
+
+def fix_schedule_interval(wf: dict) -> int:
+    """scheduleTrigger avec combinaison illégale -> « Invalid interval », le workflow ne
+    démarre jamais (vu 2x au banc) : field='hours' + hoursInterval multiple de 24, ou
+    triggerAtMinute/Hour avec le mode horaire => réécrit en mode QUOTIDIEN équivalent.
+    Déterministe (la combinaison est toujours invalide), idempotent."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".scheduletrigger"):
+            continue
+        rule = (n.get("parameters") or {}).get("rule") or {}
+        for iv in rule.get("interval") or []:
+            if not isinstance(iv, dict) or iv.get("field") != "hours":
+                continue
+            hi = iv.get("hoursInterval")
+            has_at = "triggerAtMinute" in iv or "triggerAtHour" in iv
+            if (isinstance(hi, (int, float)) and hi % 24 == 0) or has_at:
+                new = {"field": "days", "daysInterval": max(1, int(hi // 24)) if
+                       isinstance(hi, (int, float)) and hi >= 24 else 1}
+                if "triggerAtHour" in iv:
+                    new["triggerAtHour"] = iv["triggerAtHour"]
+                if "triggerAtMinute" in iv:
+                    new["triggerAtMinute"] = iv["triggerAtMinute"]
+                iv.clear()
+                iv.update(new)
+                nfix += 1
+    return nfix

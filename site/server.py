@@ -4026,6 +4026,8 @@ _fix_drive_queryless_search = _fix_dg("fix_drive_queryless_search")
 _fix_hubspot_v3_props = _fix_dg("fix_hubspot_v3_props")
 _fix_sheet_named_tab = _fix_dg("fix_sheet_named_tab")
 _fix_slack_empty_target = _fix_dg("fix_slack_empty_target")
+_fix_drive_search_method = _fix_dg("fix_drive_search_method")
+_fix_schedule_interval = _fix_dg("fix_schedule_interval")
 
 
 def _fix_model_agnostic_structure(wf: dict) -> int:
@@ -4187,6 +4189,7 @@ def _deterministic_reheal(wf: dict) -> int:
     for fx in (_fix_model_agnostic_structure,
                _fix_drive_queryless_search, _fix_hubspot_v3_props,
                _fix_sheet_named_tab, _fix_slack_empty_target,
+               _fix_drive_search_method, _fix_schedule_interval,
                _fix_structural_dedup, _fix_service_substitution,
                _fix_cred_variant, _fix_default_timezone,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,

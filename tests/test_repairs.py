@@ -83,3 +83,32 @@ def test_model_agnostic_zero_fp_on_skeletons():
                    idem_fix.fix_hubspot_v3_props, idem_fix.fix_sheet_named_tab):
             touched += fx(copy.deepcopy(wf))
     assert touched == 0, f"{touched} retouche(s) sur squelettes certifiés"
+
+
+def test_drive_search_method():
+    wf = {"nodes": [_n("D", "n8n-nodes-base.googleDrive",
+        {"resource": "fileFolder", "operation": "search", "searchMethod": "name",
+         "queryString": "=name = 'Pilotage' and mimeType = 'x' and trashed = false"})]}
+    assert idem_fix.fix_drive_search_method(wf) == 1
+    p = wf["nodes"][0]["parameters"]
+    assert p["searchMethod"] == "query"   # le '=' de tête est toléré (prouvé vert)
+    assert idem_fix.fix_drive_search_method(wf) == 0
+    # un VRAI simple nom en mode name : pas touché
+    wf2 = {"nodes": [_n("D", "n8n-nodes-base.googleDrive",
+        {"searchMethod": "name", "queryString": "Rapport mensuel"})]}
+    assert idem_fix.fix_drive_search_method(wf2) == 0
+
+
+def test_schedule_interval():
+    wf = {"nodes": [_n("S", "n8n-nodes-base.scheduleTrigger",
+        {"rule": {"interval": [{"field": "hours", "hoursInterval": 24,
+                                "triggerAtMinute": 45}]}})]}
+    assert idem_fix.fix_schedule_interval(wf) == 1
+    iv = wf["nodes"][0]["parameters"]["rule"]["interval"][0]
+    assert iv["field"] == "days" and iv["daysInterval"] == 1 \
+        and iv["triggerAtMinute"] == 45
+    assert idem_fix.fix_schedule_interval(wf) == 0
+    # toutes-les-6-heures légitime : pas touché
+    wf2 = {"nodes": [_n("S", "n8n-nodes-base.scheduleTrigger",
+        {"rule": {"interval": [{"field": "hours", "hoursInterval": 6}]}})]}
+    assert idem_fix.fix_schedule_interval(wf2) == 0
