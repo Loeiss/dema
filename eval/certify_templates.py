@@ -140,14 +140,21 @@ def certify(limit: int, min_views: int, dry: bool) -> None:
         nfix = _reheal(wf)
         if dry:
             print(f"  [dry] {tid} « {d.get('name', '')[:44]} » {views}v "
-                  f"{len(wf['nodes'])}n, {nfix} réparation(s)")
+                  f"{len(wf['nodes'])}n, {nfix} réparation(s)", flush=True)
             continue
         try:
             lv = lv_mod.live_verify(wf, timeout_s=120)
+            _bench_fails = 0
         except Exception as e:  # noqa: BLE001
-            print(f"  [banc HS] {tid} : {str(e)[:60]}")
+            print(f"  [banc indisponible] {tid} : {str(e)[:60]}", flush=True)
             state["done"].remove(tid)
-            break
+            _bench_fails = globals().get("_BF", 0) + 1
+            globals()["_BF"] = _bench_fails
+            if _bench_fails >= 3:   # 3 échecs de banc D'AFFILÉE : on s'arrête vraiment
+                break
+            time.sleep(30)
+            continue
+        globals()["_BF"] = 0
         nds = lv.get("nodes") or []
         errs = [x for x in nds if x["status"] == "error"]
         needs = [x for x in nds if x["status"] == "needs_account"]
@@ -162,18 +169,27 @@ def certify(limit: int, min_views: int, dry: bool) -> None:
             state["certified"].append(tid)
             print(f"  CERTIFIÉ {tid} « {d.get('name', '')[:44]} » {views}v "
                   f"{len(wf['nodes'])}n, {nfix} rép., squelette "
-                  + ("ajouté" if added else "doublon structurel"))
+                  + ("ajouté" if added else "doublon structurel"), flush=True)
         else:
             n_ko += 1
             why = (errs[0]["node"] + ": " + errs[0]["msg"][:46]) if errs else \
                   (f"{len(needs)} compte(s) manquant(s)" if needs else "trop peu exécuté")
-            print(f"  rejeté  {tid} « {d.get('name', '')[:40]} » — {why}")
+            print(f"  rejeté  {tid} « {d.get('name', '')[:40]} » — {why}", flush=True)
         STATE.write_text(json.dumps(state))
         time.sleep(2)   # ménage le banc
     print(f"\n===== {n_ok} certifié(s), {n_ko} rejeté(s), {n_inel} inéligible(s) =====")
 
 
 if __name__ == "__main__":
+    # UNE SEULE instance à la fois : deux certificateurs écraseraient mutuellement
+    # certify_state.json (dernier écrivain gagne -> heures de travail perdues)
+    import subprocess
+    _others = subprocess.run(["pgrep", "-f", "certify_templates"],
+                             capture_output=True, text=True).stdout.split()
+    import os as _os
+    if [p for p in _others if p != str(_os.getpid())]:
+        print("une certification tourne déjà — on la laisse finir")
+        raise SystemExit(0)
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=30)
     ap.add_argument("--min-views", type=int, default=500)
