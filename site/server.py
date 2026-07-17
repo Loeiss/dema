@@ -501,7 +501,7 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None) -> str:
                     req, timeout=60, context=ssl._create_unverified_context()) as r:
                 nchars = 0
                 for line in r:                       # timeout=60 par LECTURE = inactivité
-                    if time.time() - t0 > 420:
+                    if time.time() - t0 > 900:   # flux VIVANT mais lent: un mega workflow (25k car.) depasse 420s (vu en reel, 3 moteurs tronques en plein JSON)
                         raise TimeoutError("génération > 420 s (garde-fou absolu)")
                     if not line.startswith(b"data: "):
                         continue
