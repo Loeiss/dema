@@ -580,8 +580,17 @@ def _rate_check(ip: str) -> tuple[bool, str]:
     Exemption CAMPAGNE : en local uniquement ET si FLUXO_CAMPAIGN=1 (durcissement de masse,
     le plafond en euros du script fait alors office de garde-fou)."""
     import time
-    if ip in ("127.0.0.1", "::1") and os.environ.get("FLUXO_CAMPAIGN") == "1":
-        return True, ""
+    if ip in ("127.0.0.1", "::1"):
+        if os.environ.get("FLUXO_CAMPAIGN") == "1":
+            return True, ""
+        # drapeau disque : les scripts de campagne (autre processus que le serveur)
+        # posent /opt/fluxo/.campaign_on ; expire en 12h pour ne pas rester ouvert.
+        try:
+            _f = pathlib.Path(__file__).parent.parent / ".campaign_on"
+            if _f.exists() and time.time() - _f.stat().st_mtime < 12 * 3600:
+                return True, ""
+        except Exception:  # noqa: BLE001
+            pass
     now = time.time()
     day = int(now // 86400)
     if _DAILY["day"] != day:
