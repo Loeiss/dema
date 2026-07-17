@@ -4030,6 +4030,16 @@ _fix_drive_search_method = _fix_dg("fix_drive_search_method")
 _fix_schedule_interval = _fix_dg("fix_schedule_interval")
 
 
+def _fix_trigger_intent(wf: dict, ask: str) -> int:
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_trigger_intent as _fx
+        return _fx(wf, ask)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_model_agnostic_structure(wf: dict) -> int:
     """typeVersion inventee/sortie fantome/racine orpheline — independant du
     modele generateur. Voir eval/idem_fix.py."""
@@ -5002,6 +5012,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 if _struct:
                     _deterministic_reheal(wf)
                     _struct = [d for d in _prod_high(wf) if d.get("cls") == "structure"]
+                    _fix_trigger_intent(wf, ask)
                 if _struct and not _struct_regen:
                     _struct_regen = True
                     log(f"Structure invalide ({len(_struct)} défaut) — on corrige AVANT "
@@ -5381,6 +5392,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             if _deterministic_reheal(wf):
                 log("Invariants rétablis avant livraison (réparations déterministes "
                     "ré-appliquées sur le candidat final).")
+            if _fix_trigger_intent(wf, ask):
+                log("Déclencheur manuel converti en planification (demande récurrente).")
         except Exception:  # noqa: BLE001
             pass
         bad, keymiss = _exec_split(report)

@@ -1420,3 +1420,35 @@ def fix_schedule_interval(wf: dict) -> int:
                 iv.update(new)
                 nfix += 1
     return nfix
+
+
+_RECUR_MARKERS = ("chaque", "tous les", "toutes les", "quotidien", "hebdomadaire",
+                  "matin", "soir", "lundi", "mardi", "mercredi", "jeudi", "vendredi",
+                  "samedi", "dimanche", "à 7h", "à 8h", "à 9h", "daily", "every day",
+                  "each morning", "toutes les heures", "par jour", "par semaine")
+
+
+def fix_trigger_intent(wf: dict, ask: str) -> int:
+    """Demande RÉCURRENTE (« chaque matin », « tous les lundis »...) mais déclencheur
+    MANUEL (héritage des squelettes de démo du marketplace : 69/174 sont manuels) ->
+    le workflow livré ne se déclencherait JAMAIS seul. Converti en scheduleTrigger
+    quotidien 8h (le client ajuste l'heure au déploiement). Ne touche à rien si un
+    déclencheur réel (schedule/webhook/polling) existe déjà. Déterministe, idempotent."""
+    a = (ask or "").lower()
+    if not any(m in a for m in _RECUR_MARKERS):
+        return 0
+    nodes = wf.get("nodes") or []
+    types = [(n.get("type") or "").lower() for n in nodes]
+    has_real = any(("trigger" in t and not t.endswith(".manualtrigger"))
+                   or t.endswith(".cron") or t.endswith(".webhook") for t in types)
+    if has_real:
+        return 0
+    nfix = 0
+    for n in nodes:
+        if (n.get("type") or "").lower().endswith(".manualtrigger"):
+            n["type"] = "n8n-nodes-base.scheduleTrigger"
+            n["typeVersion"] = 1.2
+            n["parameters"] = {"rule": {"interval": [
+                {"field": "days", "daysInterval": 1, "triggerAtHour": 8}]}}
+            nfix += 1
+    return nfix

@@ -127,6 +127,19 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
         if _cred_required and not attached and not n.get("credentials"):
             n["disabled"] = True
             needs_account.add(n.get("name", ""))
+        # RESSOURCE CLIENT infillable (WhatsApp phoneNumberId, Twilio from...) : le banc
+        # ne peut pas la posséder — c'est « compte à connecter », PAS un échec moteur
+        # (comptait rouge à tort, vu campagne 18/07). Nœud désactivé, signalé à part.
+        _CLIENT_RES = ("phonenumberid", "recipientphonenumber", "accountsid")
+        if not n.get("disabled"):
+            _pl = {str(k).lower(): v for k, v in (p or {}).items()}
+            for _cr in _CLIENT_RES:
+                v = _pl.get(_cr)
+                if _cr in _pl and (v in (None, "") or (isinstance(v, dict)
+                        and not str(v.get("value") or "").strip())):
+                    n["disabled"] = True
+                    needs_account.add(n.get("name", ""))
+                    break
         # type de nœud absent du catalogue vérifié (quickBooks...) : l'instance le
         # refuserait à l'activation -> désactivé pour le test, signalé à part
         if n.get("type") and n["type"] not in SCHEMAS \

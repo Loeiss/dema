@@ -124,3 +124,18 @@ def test_httprequest_empty_url_blocking():
                         {"url": "https://api.x.com/v1"})], "connections": {}}
     assert not any("Invalid URL" in x["msg"] or "URL du nœud" in x["msg"]
                    for x in lint(wf2))
+
+
+def test_trigger_intent():
+    wf = {"nodes": [_n("Start", "n8n-nodes-base.manualTrigger", {}),
+                    _n("S", "n8n-nodes-base.set", {})], "connections": {}}
+    assert idem_fix.fix_trigger_intent(wf, "Chaque matin à 8h, envoie le rapport") == 1
+    assert wf["nodes"][0]["type"].endswith("scheduleTrigger")
+    assert idem_fix.fix_trigger_intent(wf, "Chaque matin à 8h") == 0   # idempotent
+    # demande ponctuelle : pas touché
+    wf2 = {"nodes": [_n("Start", "n8n-nodes-base.manualTrigger", {})], "connections": {}}
+    assert idem_fix.fix_trigger_intent(wf2, "convertis ce fichier en PDF") == 0
+    # déclencheur réel déjà là : pas touché
+    wf3 = {"nodes": [_n("W", "n8n-nodes-base.webhook", {}),
+                     _n("M", "n8n-nodes-base.manualTrigger", {})], "connections": {}}
+    assert idem_fix.fix_trigger_intent(wf3, "chaque lundi matin") == 0

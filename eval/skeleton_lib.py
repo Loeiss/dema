@@ -123,6 +123,16 @@ def retrieve_skeleton(ask: str, answers: str = "") -> dict | None:
     if not STORE.exists():
         return None
     q = _tokens(f"{ask} {answers}")
+    a = f"{ask} {answers}".lower()
+    # SERVICES nommés dans la demande : un match vaut 3 mots ordinaires (matcher
+    # « hubspot » compte plus que « envoyer ») ; déclencheur : une demande récurrente
+    # préfère un squelette à déclencheur réel (69/174 sont des démos manuelles).
+    _SVС = ("hubspot", "stripe", "slack", "gmail", "notion", "airtable", "telegram",
+            "sheets", "drive", "calendar", "agenda", "discord", "shopify", "woocommerce",
+            "trello", "asana", "clickup", "typeform", "tally", "rss", "whatsapp")
+    ask_svc = {s for s in _SVС if s in a}
+    _recur = any(m in a for m in ("chaque", "tous les", "quotidien", "matin", "soir",
+                                  "hebdo", "lundi", "daily", "every "))
     best, best_score = None, 0
     for line in STORE.read_text().splitlines():
         if not line.strip():
@@ -130,6 +140,12 @@ def retrieve_skeleton(ask: str, answers: str = "") -> dict | None:
         e = json.loads(line)
         kw = set(e.get("keywords") or [])
         score = len(kw & q)
+        sk_blob = json.dumps(e.get("workflow") or {}).lower()
+        sk_svc = {s for s in _SVС if s in sk_blob}
+        score += 2 * len(ask_svc & sk_svc)        # service commun : fort signal
+        score -= len(sk_svc - ask_svc - {"sheets", "drive", "gmail"})  # services parasites
+        if _recur and "manualtrigger" in sk_blob and "scheduletrigger" not in sk_blob:
+            score -= 2                             # démo manuelle pour demande récurrente
         if score > best_score:
             best, best_score = e, score
     # seuil : >= 3 mots-clés SIGNIFIANTS (les stopwords sont déjà exclus). Vu en réel :
