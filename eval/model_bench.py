@@ -42,10 +42,10 @@ PRICES = {
 # quels modèles concourent par rôle (les chers seulement là où ils visent)
 CANDIDATES = {
     "generation": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5",
-                   "moonshotai/kimi-k2.7-code", "minimax/minimax-m3"],
+                   "minimax/minimax-m3"],   # k2.7-code: écarté (contenus vides mesurés)
     "code": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5",
-             "moonshotai/kimi-k2.7-code", "minimax/minimax-m3"],
-    "plan": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.7-code",
+             "minimax/minimax-m3"],
+    "plan": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5",
              "moonshotai/kimi-k3", "anthropic/claude-sonnet-5"],
     "judge": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5",
               "moonshotai/kimi-k3"],

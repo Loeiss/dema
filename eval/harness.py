@@ -107,7 +107,8 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None) -> 
                 last_err = str(d["error"])[:160]
                 raise ValueError(last_err)
             choices = d.get("choices") or []
-            text = (choices[0].get("message") or {}).get("content", "") if choices else ""
+            text = ((choices[0].get("message") or {}).get("content") or "") \
+                if choices else ""   # content peut être null (K2.7 via OpenRouter)
             if not text.strip():
                 last_err = "empty completion"
                 raise ValueError(last_err)
