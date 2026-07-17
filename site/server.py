@@ -4001,6 +4001,18 @@ def _fix_cred_variant(wf: dict, cred_index: dict | None = None) -> int:
         return 0
 
 
+def _fix_model_agnostic_structure(wf: dict) -> int:
+    """typeVersion inventee/sortie fantome/racine orpheline — independant du
+    modele generateur. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_model_agnostic_structure as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_gemini_model_id(wf: dict) -> int:
     """Texte métier dans modelId d'un nœud Gemini (slot mal rangé, build #19) ->
     modèle par défaut. Voir eval/idem_fix.py."""
@@ -4145,7 +4157,8 @@ def _deterministic_reheal(wf: dict) -> int:
     guérir sans IA AVANT de régénérer — les réparations sont fiables, la régénération non.
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
-    for fx in (_fix_structural_dedup, _fix_service_substitution,
+    for fx in (_fix_model_agnostic_structure,
+               _fix_structural_dedup, _fix_service_substitution,
                _fix_cred_variant, _fix_default_timezone,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
                _fix_gemini_model_id, _fix_search_always_output,

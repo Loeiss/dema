@@ -1156,3 +1156,51 @@ def fix_search_always_output(wf: dict) -> int:
                 touched = True
         nfix += touched
     return nfix
+
+
+# versions MAXIMALES connues par type (nos générateurs + squelettes certifiés).
+# Un modèle qui invente v3 pour hubspot/calendar -> « Cannot read properties of
+# undefined (reading 'execute') », workflow inexécutable (vu en réel, GLM-5.2).
+_TV_MAX = {"hubspot": 2.1, "googlecalendar": 1.3, "googledrive": 3, "gmail": 2.2,
+           "googlesheets": 4.7, "slack": 2.3, "httprequest": 4.4, "code": 2,
+           "if": 2.3, "merge": 3.2, "webhook": 2.1, "scheduletrigger": 1.3,
+           "respondtowebhook": 1.5, "set": 3.4, "googlegemini": 1, "agent": 3.1}
+
+
+def fix_model_agnostic_structure(wf: dict) -> int:
+    """Trois tueurs indépendants du modèle générateur (vu build GLM) :
+    1. typeVersion au-delà du réel -> bridée à la version prouvée ;
+    2. liens sur une 2e sortie d'un déclencheur mono-sortie -> rabattus en sortie 0 ;
+    3. racine orpheline (aucune entrée, pas un déclencheur) -> raccordée au trigger."""
+    nfix = 0
+    conns = wf.setdefault("connections", {})
+    trig = None
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        s = t.split(".")[-1]
+        mx = _TV_MAX.get(s)
+        if mx and isinstance(n.get("typeVersion"), (int, float)) \
+                and n["typeVersion"] > mx:
+            n["typeVersion"] = mx
+            nfix += 1
+        if "trigger" in t or s == "webhook":
+            trig = trig or n.get("name")
+    for src, cc in conns.items():
+        st = (next((n.get("type") for n in wf["nodes"]
+                    if n.get("name") == src), "") or "").lower()
+        outs = cc.get("main") or []
+        if ("trigger" in st or st.endswith(".webhook")) and len(outs) > 1:
+            merged = [l for arr in outs for l in (arr or []) if l]
+            cc["main"] = [merged]
+            nfix += 1
+    has_in = {l["node"] for c in conns.values() for arr in (c.get("main") or [])
+              for l in (arr or []) if l}
+    subn = {s for s, c in conns.items() for ct in c if ct != "main"}
+    for n in wf.get("nodes") or []:
+        nm, t = n.get("name"), (n.get("type") or "").lower()
+        if (nm not in has_in and "trigger" not in t and not t.endswith(".webhook")
+                and nm not in subn and nm != trig and trig and conns.get(nm)):
+            conns.setdefault(trig, {}).setdefault("main", [[]])
+            conns[trig]["main"][0].append({"node": nm, "type": "main", "index": 0})
+            nfix += 1
+    return nfix
