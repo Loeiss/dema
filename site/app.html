@@ -755,6 +755,7 @@ function addBubbleHTML(kind, html){
 async function build(){
   const seq = (window._buildSeq = (window._buildSeq||0) + 1);   // identifiant de CE build
   window._isModify=false; window._buildResult=null; _creditsBefore=credits;
+  window._source=null; window._deployedOnce=false;   // NOUVELLE automatisation = NOUVEAU workflow n8n (vu en réel : le build #20 a écrasé le #19)
   show(5); resetBuildStudio(true); startTimer();
   window._runName=cleanName(runName());
   // COFFRE email : on capture l'email donné, et s'il manque on réutilise celui déjà enregistré

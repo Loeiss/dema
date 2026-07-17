@@ -4038,6 +4038,43 @@ def _deterministic_reheal(wf: dict) -> int:
     return n
 
 
+# service NOMMÉ dans la demande -> signatures qui prouvent sa présence dans le graphe
+_SERVICE_HINTS = {
+    "stripe": (".stripe", "api.stripe.com"),
+    "slack": (".slack", "slack.com/api"),
+    "notion": (".notion", "api.notion.com"),
+    "hubspot": (".hubspot", "hubapi.com"),
+    "airtable": (".airtable", "api.airtable.com"),
+    "telegram": (".telegram", "api.telegram.org"),
+    # « calendrier »/« agenda » nus sont ambigus (vu p10 : « calendrier GoHighLevel »,
+    # livraison verte juste) : on n'exige Google Calendar que si le PRODUIT est nommé
+    "google agenda": (".googlecalendar", "googleapis.com/calendar"),
+    "agenda google": (".googlecalendar", "googleapis.com/calendar"),
+    "google calendar": (".googlecalendar", "googleapis.com/calendar"),
+    "calendly": ("calendly",),
+    "quickbooks": (".quickbooks",),
+    "shopify": (".shopify", "myshopify.com"),
+    "woocommerce": ("woocommerce", "wc-api", "wc/v3"),
+    "mailchimp": (".mailchimp", "api.mailchimp.com"),
+}
+
+
+def _uncovered_services(ask_text: str, wf: dict) -> list:
+    """Services NOMMÉS dans la demande sans AUCUN nœud correspondant : la livraison a
+    silencieusement réduit le périmètre. Vu build #20 réel : Stripe + Agenda + Slack
+    demandés explicitement, squelette CRM livré sans (l'aimant à squelette : la
+    consigne « garde la structure prouvée » a jeté la moitié des exigences).
+    Déterministe — on ne flague que les noms de service EXPLICITES."""
+    import re
+    a = (ask_text or "").lower()
+    blob = json.dumps(wf, ensure_ascii=False).lower()
+    missing = []
+    for kw, sigs in _SERVICE_HINTS.items():
+        if re.search(r"\b" + kw, a) and not any(s in blob for s in sigs):
+            missing.append(kw)
+    return missing
+
+
 def _slot_inventory(wf: dict) -> list:
     """MODE ASSEMBLAGE : les « cases métier » modifiables d'un graphe prouvé — feuilles
     string/nombre des parameters, HORS plomberie (expressions avec $(...) ou {{ }}, champs
@@ -4603,6 +4640,15 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             from skeleton_lib import retrieve_skeleton, as_skeleton_block
             _sk = retrieve_skeleton(ask, answers)
             if _sk:
+                # L'AIMANT À SQUELETTE (build #20) : si la demande NOMME des services
+                # absents du squelette, l'adaptation les jetterait en silence -> on
+                # écarte le squelette, la génération/composition devra les couvrir.
+                _unc = _uncovered_services(f"{ask} {answers}", _sk.get("workflow") or {})
+                if _unc:
+                    log("Squelette proche trouvé mais écarté : il ne couvre pas "
+                        + ", ".join(_unc) + " — construction complète.")
+                    _sk = None
+            if _sk:
                 skeleton = as_skeleton_block(_sk)
                 log(f"Squelette prouvé trouvé « {_sk.get('name')} » : on part d'un graphe "
                     "qui s'exécute déjà, on l'adapte à votre demande.")
@@ -4632,6 +4678,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
         _critic_used = False   # une seule régénération pilotée par la relecture (anti-boucle)
         _reheal_tried = False   # une seule auto-guérison déterministe sur échec réel
+        _coverage_tried = False  # une seule régénération pour exigences non couvertes
         _patch_tried = False    # un seul passage en mode patch (nœuds ciblés) sur échec réel
         _struct_regen = False   # une seule régénération pilotée par la structure invalide
         feedback = ""
@@ -4919,6 +4966,27 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                 live_bad = _sub
                         except Exception:  # noqa: BLE001
                             pass
+                if not live_bad:
+                    # COUVERTURE DE LA DEMANDE : un service NOMMÉ par le client sans
+                    # nœud correspondant = périmètre réduit en silence (build #20).
+                    # Une régénération dédiée, puis signalé honnêtement si ça persiste.
+                    _unc2 = _uncovered_services(f"{ask} {answers}", wf)
+                    if _unc2 and not _coverage_tried:
+                        _coverage_tried = True
+                        log("Couverture : " + ", ".join(_unc2) + " demandé(s) mais "
+                            "absent(s) du workflow — on complète avant de livrer.")
+                        feedback = ("\n\n=== EXIGENCES NON COUVERTES ===\nLa demande "
+                                    "nomme EXPLICITEMENT ces services, absents du "
+                                    "workflow : " + ", ".join(_unc2) + ". Régénère le "
+                                    "workflow COMPLET en les intégrant réellement "
+                                    "(nœuds, câblage, rôle métier de la demande), sans "
+                                    "casser ce qui marche déjà.")
+                        continue
+                    if _unc2:
+                        j["uncovered"] = _unc2
+                        log("⚠️ Périmètre incomplet malgré la reprise : "
+                            + ", ".join(_unc2) + " non couvert(s) — signalé, à "
+                            "demander en modification.")
                 if not live_bad:
                     # RELECTURE DE COHÉRENCE : attrape ce que l'exécution ne peut pas
                     # voir (cadence des déclencheurs webhookifiés, champs perdus...).
