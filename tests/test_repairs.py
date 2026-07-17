@@ -112,3 +112,15 @@ def test_schedule_interval():
     wf2 = {"nodes": [_n("S", "n8n-nodes-base.scheduleTrigger",
         {"rule": {"interval": [{"field": "hours", "hoursInterval": 6}]}})]}
     assert idem_fix.fix_schedule_interval(wf2) == 0
+
+
+def test_httprequest_empty_url_blocking():
+    from prod_lint import lint
+    wf = {"nodes": [_n("H", "n8n-nodes-base.httpRequest", {"url": ""})],
+          "connections": {}}
+    assert any(x["cls"] == "config" and "URL" in x["msg"]
+               for x in lint(wf) if x["sev"] == "haut")
+    wf2 = {"nodes": [_n("H", "n8n-nodes-base.httpRequest",
+                        {"url": "https://api.x.com/v1"})], "connections": {}}
+    assert not any("Invalid URL" in x["msg"] or "URL du nœud" in x["msg"]
+                   for x in lint(wf2))

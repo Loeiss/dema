@@ -123,6 +123,15 @@ def lint(wf: dict) -> list[dict]:
                         "msg": "compte présent mais VIDE alors qu'un nœud du même type "
                                "en a un -> omission, le nœud échoue à l'exécution"})
 
+        # URL VIDE/INVALIDE : atteint le banc en « Invalid URL » (5x le 18/07) alors
+        # que c'est détectable statiquement. Bloquant : la cascade doit régénérer.
+        if t.endswith(".httprequest") and not n.get("disabled"):
+            _u = str(p.get("url") or "").strip()
+            if not _u or (_u not in ("", ) and not _u.startswith(("http", "={{", "={{ "))
+                    and "://" not in _u):
+                out.append({"sev": "haut", "cls": "config", "node": name,
+                            "msg": "URL du nœud HTTP vide ou invalide -> « Invalid URL » "
+                                   "garanti à l'exécution"})
         # 2) RETRY : tout appel HTTP externe sans réessai casse au premier 429/5xx/timeout.
         if _is_external_http(n) and not n.get("retryOnFail"):
             out.append({"sev": "moyen", "cls": "retry", "node": name,

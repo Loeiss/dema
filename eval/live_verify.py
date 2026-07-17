@@ -120,7 +120,13 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
         # refuserait à l'activation -> désactivé pour le test, signalé à part
         if n.get("type") and n["type"] not in SCHEMAS \
                 and not n["type"].startswith("n8n-nodes-base.webhook"):
-            n["disabled"] = True
+            # désactiver ne suffit PAS : n8n refuse l'IMPORT entier sur type inconnu
+            # (« Unrecognized node type », vu 2x). On substitue un passe-plat noOp en
+            # gardant nom et câblage — l'exécution traverse, le manque est signalé.
+            n["type"] = "n8n-nodes-base.noOp"
+            n["typeVersion"] = 1
+            n["parameters"] = {}
+            n.pop("credentials", None)
             needs_account.add(n.get("name", ""))
         # RESSOURCES DORÉES : un sélecteur laissé vide (choix client au déploiement)
         # est rempli avec la ressource de TEST pour que l'exécution puisse être jugée.
