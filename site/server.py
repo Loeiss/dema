@@ -4854,7 +4854,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     "rejet, données manquantes). AUCUN code, AUCUN JSON de "
                     "workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
                     + f"{ask}\n{answers}"[:1500],
-                    KIMI_K3, on_usage=meter.usage("gen"), cap=90)
+                    SONNET, on_usage=meter.usage("gen"), cap=90)
                 if _arch and len(_arch) > 200:
                     feedback += ("\n\n=== CONTRAT D'ARCHITECTURE (respecte-le "
                                  "NŒUD PAR NŒUD, champs compris) ===\n" + _arch[:2400])
