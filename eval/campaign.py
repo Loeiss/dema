@@ -39,6 +39,42 @@ def post(path: str, obj: dict, timeout: int = 60) -> dict:
                                headers={"Content-Type": "application/json"})
     return json.loads(urllib.request.urlopen(r, timeout=timeout).read())
 
+def _answers_for(ask: str) -> str:
+    """CLIENT FICTIF : répond aux questions du build avec les ressources de TEST.
+    Sans ça, toute demande exigeant une donnée client (URL du site, compte...) est
+    condamnée au rouge (vu run impact 19/07 : 'page tarifs de MON site' -> URL vide).
+    En usage réel, c'est le client qui répond — la campagne doit faire pareil."""
+    try:
+        qs = post("/api/questions", {"ask": ask}).get("questions") or []
+    except Exception:  # noqa: BLE001
+        return ""
+    if not qs:
+        return ""
+    try:
+        import json as _j
+        import pathlib
+        import sys
+        sys.path.insert(0, str(pathlib.Path(__file__).parent))
+        from harness import gen_openrouter
+        res = _j.load(open(pathlib.Path(__file__).parent / "golden_creds.json")).get("resources") or {}
+        persona = (
+            "Tu es le CLIENT (PME française). Réponds à chaque question en UNE ligne "
+            "concrète, avec ces ressources réelles de test quand c'est pertinent :\n"
+            f"- URL de mon site / page tarifs : https://72-60-88-134.sslip.io/credits.html\n"
+            f"- mon email : {res.get('testEmail', 'test@example.com')}\n"
+            "- canal Slack : #general ; classeur Google Sheets : « Fluxo Test » ; "
+            "dossier Drive : « Fluxo Test »\n"
+            "- si on te demande un compte/outil que tu n'as pas : réponds « pas encore, "
+            "propose une alternative simple ».\n\nQUESTIONS :\n"
+            + "\n".join(f"{k+1}. {_j.dumps(q, ensure_ascii=False)[:200]}"
+                         for k, q in enumerate(qs[:6]))
+            + "\n\nRéponds au format : 1. ... 2. ... (rien d'autre)")
+        txt, _ = gen_openrouter(persona, "deepseek/deepseek-v4-flash")
+        return (txt or "").strip()[:1200]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 
 def load_corpus() -> list[dict]:
     if not CORPUS.exists():
@@ -67,7 +103,8 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
                 return
         t0 = time.time()
         try:
-            job = post("/api/build", {"ask": c["prompt"], "answers": "",
+            _ans = _answers_for(c["prompt"])
+            job = post("/api/build", {"ask": c["prompt"], "answers": _ans,
                                       "plan": "", "sources": []})["job"]
             d = {}
             while time.time() - t0 < 720:
