@@ -477,7 +477,11 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None) -> str:
     key = os.environ.get("OPENROUTER_API_KEY", "")
     body = json.dumps({"model": model,
                        "max_tokens": _OR_MAX_OUT.get(model, 16000),
-                       "reasoning": {"enabled": False},
+                       # le flag anti-thinking n'existe QUE pour DeepSeek : Moonshot
+                       # (Kimi) le refuse en 400 -> « le moteur n'a rien produit »
+                       # en boucle (vu en réel sur le build Pilotage, 17/07)
+                       **({"reasoning": {"enabled": False}}
+                          if "deepseek" in model else {}),
                        "stream": True,
                        "stream_options": {"include_usage": True},
                        "messages": [{"role": "user", "content": prompt}]}).encode()
