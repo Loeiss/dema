@@ -4818,7 +4818,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # les crédits sont calculés sur les vrais jetons du moteur utilisé.
         _steps = sum(f"{ask} {answers}".count(f"{i})") for i in range(1, 12))
         big = len(f"{ask} {answers}") > 900 or _steps >= 5
-        ladder = [K25, K25, KIMI_K3] if big else BUILD_LADDER
+        # BANC 17/07 : K2.5 = meilleure qualité (85) mais ~8 min la grosse épreuve
+        # -> réservé au MODE CAMPAGNE (patient) ; l'INTERACTIF repasse sur Sonnet
+        # (rapide) en attendant les chiffres MiniMax.
+        _patient = os.environ.get("FLUXO_CAMPAIGN") == "1"
+        ladder = (([K25, K25, KIMI_K3] if _patient
+                   else [SONNET, SONNET, KIMI_K3]) if big else BUILD_LADDER)
         MAX_LOOPS = len(ladder)
         best = None       # (wf, report, fixes, n_bad)
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
@@ -4832,9 +4837,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                   K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", KIMI_K3: "maximal (Kimi K3)"}
         meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
         if big:
-            log("Process d'ampleur détecté : moteur renforcé (Kimi 2.5) d'emblée.")
-            j["escalated"] = _MNAME[K25]
-            meter.set_model(K25)
+            log("Process d'ampleur détecté : moteur renforcé ("
+                + ("Kimi 2.5" if _patient else "Sonnet") + ") d'emblée.")
+            j["escalated"] = _MNAME[K25 if _patient else SONNET]
+            meter.set_model(K25 if _patient else SONNET)
             # CONTRAT D'ARCHITECTURE : le modèle qui RÉFLÉCHIT n'écrit pas le
             # workflow (700 lignes = cher + mutations), il écrit le PLAN — nœuds,
             # champs consommés/produits, cas limites (~300 tokens = centimes).
