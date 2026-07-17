@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Labo · Fluxo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="nav"></div>
+<main class="wrap" style="max-width:880px;margin:0 auto;padding:32px 20px">
+  <h1 style="margin-bottom:6px">Labo — l'état réel du moteur</h1>
+  <p class="small" style="margin-bottom:26px">
+    Ces chiffres sont écrits par les machines (campagne de nuit, certification de
+    templates), pas par une personne. C'est votre contrôle indépendant : le
+    « % tout-vert » doit monter, les « leçons nouvelles » doivent descendre, la
+    bibliothèque doit grossir toute seule.
+  </p>
+
+  <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:28px">
+    <div class="card" style="flex:1;min-width:150px;padding:18px">
+      <div class="small">Squelettes prouvés</div>
+      <div id="kSkel" style="font-size:30px;font-weight:700">…</div>
+    </div>
+    <div class="card" style="flex:1;min-width:150px;padding:18px">
+      <div class="small">Fragments du composeur</div>
+      <div id="kFrag" style="font-size:30px;font-weight:700">…</div>
+    </div>
+    <div class="card" style="flex:1;min-width:150px;padding:18px">
+      <div class="small">Templates certifiés</div>
+      <div id="kCert" style="font-size:30px;font-weight:700">…</div>
+      <div class="small" id="kCertSub"></div>
+    </div>
+  </div>
+
+  <h2 style="margin-bottom:10px">Campagnes de mesure (une ligne par tranche)</h2>
+  <table style="width:100%;border-collapse:collapse" id="tblNights">
+    <thead><tr style="text-align:left;border-bottom:1px solid #ddd">
+      <th style="padding:8px 6px">Date</th><th>Prompts</th><th>Tout-vert</th>
+      <th>%</th><th>Leçons nouvelles</th><th>Coût</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+  <p class="small" id="empty" hidden>Aucune tranche enregistrée pour l'instant —
+    la première ligne apparaît après la prochaine campagne de nuit (02h30).</p>
+</main>
+<script src="layout.js"></script>
+<script>
+async function load(){
+  let d;
+  try{
+    const r = await fetch('/api/scoreboard', {method:'POST', body:'{}'});
+    d = await r.json();
+  }catch(e){ return; }
+  document.getElementById('kSkel').textContent = d.skeletons ?? '—';
+  document.getElementById('kFrag').textContent = d.fragments ?? '—';
+  const c = d.certification || {};
+  document.getElementById('kCert').textContent = c.certifies ?? '—';
+  if(c.testes) document.getElementById('kCertSub').textContent =
+    'sur ' + c.testes + ' examinés au banc réel';
+  const tb = document.querySelector('#tblNights tbody');
+  tb.innerHTML = '';
+  const nights = (d.nights || []).slice().reverse();
+  document.getElementById('empty').hidden = nights.length > 0;
+  for(const n of nights){
+    const tr = document.createElement('tr');
+    tr.style.borderBottom = '1px solid #eee';
+    tr.innerHTML = '<td style="padding:8px 6px">' + (n.date || '') + '</td><td>'
+      + (n.prompts ?? '') + '</td><td>' + (n.tout_vert ?? '') + '</td><td><b>'
+      + (n.pct ?? '') + ' %</b></td><td>' + (n.lecons_nouvelles ?? '') + '</td><td>'
+      + (n.eur != null ? n.eur.toFixed(2) + ' €' : '') + '</td>';
+    tb.appendChild(tr);
+  }
+}
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>

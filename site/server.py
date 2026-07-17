@@ -5417,6 +5417,39 @@ class H(BaseHTTPRequestHandler):
         try:
             if p == "/api/profile":
                 self._send({"questions": PROFILE_QUESTIONS})
+            elif p == "/api/scoreboard":
+                # TABLEAU DE CONTRÔLE : écrit par les machines (campagne de nuit,
+                # certification), pas par personne — c'est le contrôle indépendant
+                # de l'utilisateur sur l'état réel du moteur.
+                sb = []
+                try:
+                    with open(EVAL / "scoreboard.jsonl") as f:
+                        sb = [json.loads(l) for l in f if l.strip()][-30:]
+                except Exception:  # noqa: BLE001
+                    pass
+                nsk = 0
+                try:
+                    nsk = sum(1 for l in open(EVAL.parent / "data" / "skeletons.jsonl")
+                              if l.strip())
+                except Exception:  # noqa: BLE001
+                    pass
+                nfrag = 0
+                try:
+                    import sys as _s
+                    _s.path.insert(0, str(EVAL))
+                    from composer import catalogue as _catf
+                    nfrag = len(_catf())
+                except Exception:  # noqa: BLE001
+                    pass
+                cert = {}
+                try:
+                    cs = json.load(open(EVAL.parent / "data" / "certify_state.json"))
+                    cert = {"testes": len(cs.get("done") or []),
+                            "certifies": len(cs.get("certified") or [])}
+                except Exception:  # noqa: BLE001
+                    pass
+                self._send({"nights": sb, "skeletons": nsk, "fragments": nfrag,
+                            "certification": cert})
             elif p == "/api/questions":
                 raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), FLASH, cap=90)
                 arr = extract_json_array(raw)
