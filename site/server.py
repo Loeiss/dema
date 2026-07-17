@@ -2537,6 +2537,8 @@ def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
         _idx = _client_cred_index(url, key)
         if _fix_service_substitution(wf, _idx):
             pass   # service substitué selon les comptes RÉELS du client
+        if _fix_cred_variant(wf, _idx):
+            pass   # variante de credential alignée sur l'inventaire réel
     except Exception:  # noqa: BLE001
         pass
     reconciled = reconcile_credentials(url, key, wf)   # branche les comptes du client
@@ -3876,6 +3878,39 @@ def _fix_notion_database_page(wf: dict) -> int:
         return 0
 
 
+def _fix_default_timezone(wf: dict) -> int:
+    """settings.timezone absent -> le « 7h45 Paris » du nom tourne en réalité en UTC
+    (vu 3 builds de suite). Produit français : Europe/Paris par défaut. Idempotent."""
+    st = wf.setdefault("settings", {})
+    if st.get("timezone"):
+        return 0
+    if any("scheduletrigger" in (n.get("type") or "").lower()
+           or ".cron" in (n.get("type") or "").lower()
+           for n in wf.get("nodes") or []):
+        st["timezone"] = "Europe/Paris"
+        return 1
+    return 0
+
+
+def _fix_cred_variant(wf: dict, cred_index: dict | None = None) -> int:
+    """Variante de credential du même service (OAuth2 vs token) selon l'inventaire
+    réel. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_cred_variant as _fx
+        if cred_index is None:
+            gj = json.load(open(EVAL / "golden_creds.json"))
+            cred_index = {t: {"id": v.get("id"), "name": v.get("name")}
+                          for t, v in (gj.get("credentials") or {}).items()}
+        else:
+            cred_index = {t: (v[0] if isinstance(v, list) and v else v)
+                          for t, v in cred_index.items()}
+        return _fx(wf, cred_index)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_gemini_model_id(wf: dict) -> int:
     """Texte métier dans modelId d'un nœud Gemini (slot mal rangé, build #19) ->
     modèle par défaut. Voir eval/idem_fix.py."""
@@ -4021,6 +4056,7 @@ def _deterministic_reheal(wf: dict) -> int:
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
     for fx in (_fix_structural_dedup, _fix_service_substitution,
+               _fix_cred_variant, _fix_default_timezone,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
                _fix_gemini_model_id,
                _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,

@@ -1087,3 +1087,35 @@ def fix_gemini_model_id(wf: dict) -> int:
             p["modelId"] = "models/gemini-flash-latest"
         nfix += 1
     return nfix
+
+
+# variantes de credential d'un MÊME service : le générateur choisit parfois la
+# variante OAuth quand le client a la variante token (vu build Pilotage : n8n
+# refuse l'activation « Missing required credential » alors que le compte existe)
+_CRED_VARIANTS = {
+    "hubspotOAuth2Api": "hubspotAppToken",
+    "hubspotAppToken": "hubspotOAuth2Api",
+    "slackOAuth2Api": "slackApi",
+    "airtableOAuth2Api": "airtableTokenApi",
+}
+
+
+def fix_cred_variant(wf: dict, available: dict) -> int:
+    """Bascule un nœud vers la VARIANTE de credential que le client possède
+    réellement (même service, autre mode d'auth). Déterministe, idempotent."""
+    if not available:
+        return 0
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        p = n.get("parameters") or {}
+        for ct in list((n.get("credentials") or {}).keys()):
+            alt = _CRED_VARIANTS.get(ct)
+            if ct in available or not alt or alt not in available:
+                continue
+            acc = available[alt]
+            n["credentials"].pop(ct)
+            n["credentials"][alt] = {"id": acc.get("id"), "name": acc.get("name")}
+            if p.get("nodeCredentialType") == ct:
+                p["nodeCredentialType"] = alt
+            nfix += 1
+    return nfix
