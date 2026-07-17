@@ -1119,3 +1119,40 @@ def fix_cred_variant(wf: dict, available: dict) -> int:
                 p["nodeCredentialType"] = alt
             nfix += 1
     return nfix
+
+
+def fix_search_always_output(wf: dict) -> int:
+    """Recherche Drive écrite PAR LE MODÈLE (motif trouver-ou-créer imité) sans
+    alwaysOutputData : au premier run (rien trouvé), zéro item -> le IF ne tourne
+    jamais -> la branche entière est morte, la création n'a jamais lieu (vu build
+    « Poste de Pilotage » : jour 1 = tout le flux stockage mort). Toute recherche
+    fileFolder qui alimente un IF doit émettre même vide. Inoffensif sinon."""
+    conns = wf.get("connections") or {}
+    types = {n.get("name"): (n.get("type") or "").lower()
+             for n in wf.get("nodes") or []}
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        p = n.get("parameters") or {}
+        if not t.endswith(".googledrive"):
+            continue
+        is_search = (str(p.get("resource")).lower() == "filefolder"
+                     or "queryString" in p or "searchMethod" in p)
+        if not is_search:
+            continue
+        touched = False
+        if not n.get("alwaysOutputData"):
+            n["alwaysOutputData"] = True
+            touched = True
+        # queryString SANS searchMethod='query' -> Drive reçoit une requête malformée
+        # (« Bad request », vu Pilotage) ; et un '=' parasite sur une requête statique
+        qs = p.get("queryString")
+        if isinstance(qs, str) and qs:
+            if str(qs).startswith("=") and "{{" not in qs:
+                p["queryString"] = qs[1:]
+                touched = True
+            if p.get("searchMethod") != "query":
+                p["searchMethod"] = "query"
+                touched = True
+        nfix += touched
+    return nfix

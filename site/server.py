@@ -2542,6 +2542,12 @@ def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
     except Exception:  # noqa: BLE001
         pass
     reconciled = reconcile_credentials(url, key, wf)   # branche les comptes du client
+    # la réconciliation peut n'attacher qu'UN nœud d'un type : les frères héritent
+    # (vu Pilotage : 1er Slack équipé, les 2 autres vides -> activation refusée)
+    try:
+        _fix_missing_sibling_credential(wf)
+    except Exception:  # noqa: BLE001
+        pass
     payload = sanitize_wf(wf)
     st, d = n8n_api(url, key, "POST", "/workflows", payload)
     if st not in (200, 201):
@@ -3925,6 +3931,18 @@ def _fix_idem_batch_carry(wf: dict) -> int:
         return 0
 
 
+def _fix_search_always_output(wf: dict) -> int:
+    """Recherche Drive sans alwaysOutputData devant un IF (motif imité par le
+    modèle) -> branche morte au premier run. Voir eval/idem_fix.py."""
+    try:
+        import sys as _s
+        _s.path.insert(0, str(EVAL))
+        from idem_fix import fix_search_always_output as _fx
+        return _fx(wf)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _fix_notion_database_page(wf: dict) -> int:
     """Notion « créer page de base » à la forme inventée (refus d'activation, campagne
     p06) -> forme réelle du node (resourceLocator + propertiesUi). Voir eval/idem_fix.py."""
@@ -4117,7 +4135,7 @@ def _deterministic_reheal(wf: dict) -> int:
     for fx in (_fix_structural_dedup, _fix_service_substitution,
                _fix_cred_variant, _fix_default_timezone,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
-               _fix_gemini_model_id,
+               _fix_gemini_model_id, _fix_search_always_output,
                _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_source_resilience,

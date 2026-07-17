@@ -238,7 +238,13 @@ def _webhookify(wf: dict, seed: dict | None = None) -> str:
     conns["Fluxo Seed"] = {"main": [[{"node": r, "type": "main", "index": 0}
                                      for r in dict.fromkeys(roots)]]}
     for n in wf["nodes"]:
-        n["alwaysOutputData"] = True   # un résultat vide ne stoppe pas la vérification
+        # un résultat vide ne stoppe pas la vérification — SAUF pour les nœuds IA :
+        # un item-fantôme vide dans un LLM = 400 « Bad request » garanti, verdict
+        # de banc faux (vu Pilotage : zéro cible -> ghost -> Gemini en erreur alors
+        # que le workflow réel aurait simplement sauté le nœud)
+        t = (n.get("type") or "").lower()
+        if "langchain" not in t and "gemini" not in t:
+            n["alwaysOutputData"] = True
     return path
 
 
