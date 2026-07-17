@@ -419,8 +419,10 @@ def _dead_reads_safe(wf: dict) -> list:
     le nœud lit tous ses items -> récap toujours vide. Module isolé ; enveloppé pour ne
     jamais casser le linter."""
     try:
-        from dataflow_lint import dead_aggregates, dead_param_refs, dead_reads
-        return dead_reads(wf) + dead_aggregates(wf) + dead_param_refs(wf)
+        from dataflow_lint import (dead_aggregates, dead_param_refs,
+                                   dead_prompt_refs, dead_reads)
+        return (dead_reads(wf) + dead_aggregates(wf) + dead_param_refs(wf)
+                + dead_prompt_refs(wf))
     except Exception:  # noqa: BLE001
         return []
 

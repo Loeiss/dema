@@ -674,3 +674,79 @@ if __name__ == "__main__":
             if isinstance(wf, dict) and "nodes" in wf:
                 for x in dead_reads(wf):
                     print(f"{pathlib.Path(f).name}: {x['node']} :: {x['msg'][:70]}")
+
+
+_IA_PROMPT_KEYS = ("content", "text", "message", "prompt", "prompt_analyse", "query")
+
+
+def dead_prompt_refs(wf: dict) -> list[dict]:
+    """Prompt d'un nœud IA (gemini/agent/lmchat/openai) qui lit $json.KEY ou
+    $('Nœud').json.KEY dont la clé KEY n'est JAMAIS produite en amont (entrée prouvée
+    complète) -> l'IA analyse « undefined », livrable creux mais tout-vert (vu build
+    GLM : prompt lit $json.contact inexistant). Même moteur que dead_param_refs ;
+    s'abstient si l'amont est opaque -> ~0 faux positif. Scopé aux champs de prompt IA."""
+    outs = output_keys(wf)
+    nodes = wf.get("nodes") or []
+
+    def _pu(name):
+        ps = _preds(wf, name)
+        if not ps:
+            return None
+        acc = set()
+        for p in ps:
+            k = outs.get(p)
+            if k is None:
+                return None
+            acc |= k
+        return acc
+
+    def _strings(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if str(k).lower() in _IA_PROMPT_KEYS and isinstance(v, str):
+                    yield v
+                else:
+                    yield from _strings(v)
+        elif isinstance(o, list):
+            for v in o:
+                yield from _strings(v)
+
+    # union de TOUTES les clés connues du graphe (abstention si un nœud est opaque)
+    known = set()
+    for k in outs.values():
+        if k is not None:
+            known |= k
+    out = []
+    for n in nodes:
+        t = (n.get("type") or "").lower()
+        # nœuds LLM SIMPLES uniquement (gemini/openai text) : les .agent ont un câblage
+        # multi-entrées langchain (ai_languageModel/ai_tool) que le moteur linéaire ne
+        # modélise pas -> on s'abstient pour rester à 0 faux positif (vu squelette agent).
+        if t.endswith(".agent") or not any(x in t for x in ("gemini", "openai")):
+            continue
+        pu = _pu(n.get("name"))
+        seen = set()
+        for val in _strings(n.get("parameters") or {}):
+            if "$(" not in val and "$json" not in val:
+                continue
+            for m in _REF_NODE.finditer(val):
+                src, key = m.group(1), m.group(2)
+                ok = outs.get(src)
+                if ok is not None and key not in ok and (src, key) not in seen:
+                    seen.add((src, key))
+                    out.append({"sev": "haut", "cls": "substance",
+                                "node": n.get("name", "?"),
+                                "msg": f"le prompt IA lit $('{src}').{key} qu'aucun nœud "
+                                       "amont ne produit -> l'IA analysera « undefined »"})
+            # self-ref : ne flaguer QUE si la clé n'est produite NULLE PART dans le
+            # graphe ET que l'amont direct est connu (pas opaque)
+            if pu is not None:
+                for m in _REF_SELF.finditer(val):
+                    key = m.group(1)
+                    if key not in known and ("$json", key) not in seen:
+                        seen.add(("$json", key))
+                        out.append({"sev": "haut", "cls": "substance",
+                                    "node": n.get("name", "?"),
+                                    "msg": f"le prompt IA lit $json.{key} produit par "
+                                           "aucun nœud -> l'IA analysera « undefined »"})
+    return out

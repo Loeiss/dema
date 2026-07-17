@@ -4001,6 +4001,24 @@ def _fix_cred_variant(wf: dict, cred_index: dict | None = None) -> int:
         return 0
 
 
+def _fix_dg(name):
+    def _w(wf):
+        try:
+            import sys as _s
+            _s.path.insert(0, str(EVAL))
+            import idem_fix as _m
+            return getattr(_m, name)(wf)
+        except Exception:  # noqa: BLE001
+            return 0
+    return _w
+
+
+_fix_drive_queryless_search = _fix_dg("fix_drive_queryless_search")
+_fix_hubspot_v3_props = _fix_dg("fix_hubspot_v3_props")
+_fix_sheet_named_tab = _fix_dg("fix_sheet_named_tab")
+_fix_slack_empty_target = _fix_dg("fix_slack_empty_target")
+
+
 def _fix_model_agnostic_structure(wf: dict) -> int:
     """typeVersion inventee/sortie fantome/racine orpheline — independant du
     modele generateur. Voir eval/idem_fix.py."""
@@ -4158,6 +4176,8 @@ def _deterministic_reheal(wf: dict) -> int:
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
     for fx in (_fix_model_agnostic_structure,
+               _fix_drive_queryless_search, _fix_hubspot_v3_props,
+               _fix_sheet_named_tab, _fix_slack_empty_target,
                _fix_structural_dedup, _fix_service_substitution,
                _fix_cred_variant, _fix_default_timezone,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
@@ -4171,7 +4191,18 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
                _fix_expression_prefix):
         try:
-            n += fx(wf) or 0
+            import copy as _cp
+            _before = _cp.deepcopy(wf)
+            _d = fx(wf) or 0
+            n += _d
+            if _d:
+                try:
+                    import sys as _s
+                    _s.path.insert(0, str(EVAL))
+                    from pair_log import record as _rec
+                    _rec(_before, wf, getattr(fx, "__name__", "fix"))
+                except Exception:  # noqa: BLE001
+                    pass
         except Exception:  # noqa: BLE001
             pass
     return n

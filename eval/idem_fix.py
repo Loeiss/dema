@@ -1190,11 +1190,26 @@ def _tv_max(s: str) -> float | None:
                         _TV_SEEN[k] = max(_TV_SEEN.get(k, 0), v)
         except Exception:  # noqa: BLE001
             pass
-    stat = _TV_MAX.get(s)
-    seen = _TV_SEEN.get(s)
-    if stat is None and seen is None:
-        return None
-    return max(x for x in (stat, seen) if x is not None)
+    import pathlib
+    sch = _TV_SEEN.get("__schemas__")
+    if sch is None:
+        sch = {}
+        try:
+            sj = json.load(open(pathlib.Path(__file__).parent / "schemas.json"))
+            for tt, v in sj.items():
+                k2 = tt.lower().split(".")[-1]
+                tv = v.get("typeVersion") if isinstance(v, dict) else None
+                if isinstance(tv, list):
+                    tv = max(tv)
+                if isinstance(tv, (int, float)):
+                    sch[k2] = max(sch.get(k2, 0), tv)
+        except Exception:  # noqa: BLE001
+            pass
+        _TV_SEEN["__schemas__"] = sch
+    # schemas.json = AUTORITÉ (à jour), squelettes + table = compléments
+    vals = [x for x in (_TV_MAX.get(s), _TV_SEEN.get(s), sch.get(s))
+            if isinstance(x, (int, float))]
+    return max(vals) if vals else None
 
 
 def fix_model_agnostic_structure(wf: dict) -> int:
@@ -1233,4 +1248,121 @@ def fix_model_agnostic_structure(wf: dict) -> int:
             conns.setdefault(trig, {}).setdefault("main", [[]])
             conns[trig]["main"][0].append({"node": nm, "type": "main", "index": 0})
             nfix += 1
+    return nfix
+
+
+def _sheet_title_in_graph(wf: dict) -> str:
+    """Titre du Sheet cible du graphe (nœud create spreadsheet), '' si dynamique/absent."""
+    for n in wf.get("nodes") or []:
+        p = n.get("parameters") or {}
+        if ((n.get("type") or "").lower().endswith(".googlesheets")
+                and str(p.get("resource")) == "spreadsheet"):
+            t = str(p.get("title") or "")
+            if t and "{{" not in t:
+                return t
+    return ""
+
+
+def fix_drive_queryless_search(wf: dict) -> int:
+    """Recherche Drive fileFolder SANS queryString (vu build GLM : returnAll sur tout le
+    Drive -> le IF teste le premier fichier venu). On construit la requête depuis le
+    titre du Sheet cible du graphe, on borne à 1, searchMethod=query, alwaysOutputData.
+    Déterministe, idempotent (ne touche pas une recherche déjà requêtée)."""
+    title = _sheet_title_in_graph(wf)
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        t = (n.get("type") or "").lower()
+        if not t.endswith(".googledrive"):
+            continue
+        p = n.setdefault("parameters", {})
+        op = str(p.get("operation") or "").lower()
+        if op in ("create", "upload", "createfromtext", "share", "delete", "move",
+                  "copy", "download"):
+            continue    # ce n'est PAS une recherche (vu FP : create dossier fileFolder)
+        is_search = ((str(p.get("resource")).lower() == "filefolder"
+                      and op in ("", "search", "list"))
+                     or "searchMethod" in p)
+        if not is_search or str(p.get("queryString") or "").strip():
+            continue
+        if not title:
+            continue    # pas de cible connue : on ne devine pas
+        p["searchMethod"] = "query"
+        p["queryString"] = (f"name = '{title}' and mimeType = "
+                            "'application/vnd.google-apps.spreadsheet' and trashed = false")
+        p["returnAll"] = False
+        p["limit"] = 1
+        n["alwaysOutputData"] = True
+        nfix += 1
+    return nfix
+
+
+def fix_hubspot_v3_props(wf: dict) -> int:
+    """Le générateur lit `.properties.CHAMP.value` (forme API HubSpot v1) alors que la
+    v3 renvoie `.properties.CHAMP` plat -> valeurs vides silencieuses (vu build GLM).
+    Corrigé dans les nœuds Code quand un nœud HubSpot est présent. Déterministe :
+    le suffixe `.value` sur `properties.X` est TOUJOURS la vieille forme. Idempotent."""
+    if not any((n.get("type") or "").lower().endswith(".hubspot")
+               for n in wf.get("nodes") or []):
+        return 0
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".code"):
+            continue
+        p = n.get("parameters") or {}
+        for key in ("jsCode", "code"):
+            c = p.get(key)
+            if not isinstance(c, str) or "properties" not in c:
+                continue
+            c2 = re.sub(r"(\.properties(?:\?\.|\.)[A-Za-z_][A-Za-z0-9_]*)"
+                        r"(?:\?\.|\.)value\b", r"\1", c)
+            if c2 != c:
+                p[key] = c2
+                nfix += 1
+    return nfix
+
+
+def fix_sheet_named_tab(wf: dict) -> int:
+    """googleSheets qui lit/écrit un onglet PAR NOM (sheetName mode 'name') alors que le
+    graphe CRÉE un classeur neuf (l'onglet nommé n'existe pas -> « sheet not found »).
+    On rabat sur gid=0 (le 1er onglet existe toujours) — la forme des squelettes prouvés.
+    Déclenché seulement si un create spreadsheet est présent. Déterministe, idempotent."""
+    if not any(((n.get("type") or "").lower().endswith(".googlesheets")
+                and str((n.get("parameters") or {}).get("resource")) == "spreadsheet")
+               for n in wf.get("nodes") or []):
+        return 0
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".googlesheets"):
+            continue
+        p = n.get("parameters") or {}
+        if str(p.get("resource")) == "spreadsheet":
+            continue
+        sh = p.get("sheetName")
+        if isinstance(sh, dict) and sh.get("mode") == "name" \
+                and "{{" not in str(sh.get("value") or ""):
+            sh["mode"] = "id"
+            sh["value"] = "gid=0"
+            nfix += 1
+    return nfix
+
+
+def fix_slack_empty_target(wf: dict) -> int:
+    """Slack avec sélecteur 'user' VIDE (vu build GLM) -> n8n refuse l'activation de
+    TOUT le workflow. On bascule sur 'channel' (cible naturelle d'un message d'alerte)
+    que la réconciliation/le client remplit. Déterministe, idempotent."""
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".slack"):
+            continue
+        p = n.setdefault("parameters", {})
+        if str(p.get("select")) != "user":
+            continue
+        u = p.get("user")
+        empty = (not u) or (isinstance(u, dict) and not str(u.get("value") or "").strip())
+        if not empty:
+            continue
+        p.pop("user", None)
+        p["select"] = "channel"
+        p["channelId"] = {"__rl": True, "mode": "id", "value": ""}
+        nfix += 1
     return nfix

@@ -1,0 +1,85 @@
+"""Règle du triplet : chaque classe fermée a son test cassé->réparé.
+Garantit qu'un CHANGEMENT DE MODÈLE ne peut pas rouvrir une classe en silence."""
+import copy
+import json
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).parent.parent
+sys.path.insert(0, str(HERE / "eval"))
+
+import idem_fix  # noqa: E402
+from dataflow_lint import dead_prompt_refs  # noqa: E402
+
+
+def _n(name, typ, params, **extra):
+    return {"name": name, "type": typ, "parameters": params, **extra}
+
+
+def test_drive_queryless_search():
+    wf = {"nodes": [
+        _n("Créer", "n8n-nodes-base.googleSheets",
+           {"resource": "spreadsheet", "title": "Suivi"}),
+        _n("Chercher", "n8n-nodes-base.googleDrive",
+           {"resource": "fileFolder", "returnAll": True})]}
+    assert idem_fix.fix_drive_queryless_search(wf) == 1
+    p = wf["nodes"][1]["parameters"]
+    assert "Suivi" in p["queryString"] and p["limit"] == 1
+    assert idem_fix.fix_drive_queryless_search(wf) == 0   # idempotent
+
+
+def test_hubspot_v3_props():
+    wf = {"nodes": [
+        _n("HS", "n8n-nodes-base.hubspot", {}),
+        _n("C", "n8n-nodes-base.code",
+           {"jsCode": "const e = c.properties.email.value; return [{json:{e}}];"})]}
+    assert idem_fix.fix_hubspot_v3_props(wf) == 1
+    assert ".email.value" not in wf["nodes"][1]["parameters"]["jsCode"]
+    assert "properties.email" in wf["nodes"][1]["parameters"]["jsCode"]
+    assert idem_fix.fix_hubspot_v3_props(wf) == 0
+    # sans nœud HubSpot : on ne touche à rien
+    wf2 = {"nodes": [_n("C", "n8n-nodes-base.code",
+           {"jsCode": "x.properties.a.value"})]}
+    assert idem_fix.fix_hubspot_v3_props(wf2) == 0
+
+
+def test_sheet_named_tab():
+    wf = {"nodes": [
+        _n("Créer", "n8n-nodes-base.googleSheets",
+           {"resource": "spreadsheet", "title": "T"}),
+        _n("Lire", "n8n-nodes-base.googleSheets",
+           {"operation": "read",
+            "sheetName": {"__rl": True, "mode": "name", "value": "historique"}})]}
+    assert idem_fix.fix_sheet_named_tab(wf) == 1
+    assert wf["nodes"][1]["parameters"]["sheetName"]["value"] == "gid=0"
+    assert idem_fix.fix_sheet_named_tab(wf) == 0
+
+
+def test_dead_prompt_refs():
+    wf = {"nodes": [
+        _n("Prep", "n8n-nodes-base.code",
+           {"jsCode": "return [{json:{email:'a', nom:'b'}}];"}),
+        _n("IA", "@n8n/n8n-nodes-langchain.googleGemini",
+           {"messages": {"values": [{"content": "=Analyse {{ $json.contact }}"}]}})],
+        "connections": {"Prep": {"main": [[{"node": "IA", "type": "main", "index": 0}]]}}}
+    d = dead_prompt_refs(wf)
+    assert any("contact" in x["msg"] for x in d)
+    # champ RÉELLEMENT produit -> aucun défaut
+    wf["nodes"][1]["parameters"]["messages"]["values"][0]["content"] = "=Analyse {{ $json.email }}"
+    assert dead_prompt_refs(wf) == []
+
+
+def test_model_agnostic_zero_fp_on_skeletons():
+    """Aucun réparateur ne doit toucher un squelette certifié (0 faux positif)."""
+    store = HERE / "data" / "skeletons.jsonl"
+    if not store.exists():
+        return
+    touched = 0
+    for line in open(store):
+        if not line.strip():
+            continue
+        wf = json.loads(line).get("workflow") or {}
+        for fx in (idem_fix.fix_drive_queryless_search,
+                   idem_fix.fix_hubspot_v3_props, idem_fix.fix_sheet_named_tab):
+            touched += fx(copy.deepcopy(wf))
+    assert touched == 0, f"{touched} retouche(s) sur squelettes certifiés"
