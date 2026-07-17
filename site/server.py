@@ -453,6 +453,9 @@ SONNET = "anthropic/claude-sonnet-5"
 # Kimi (Moonshot, 16/07/2026) : K2.7-Code = classe Sonnet en codage (~80 % SWE)
 # a 1/4 du prix ; K3 = quasi-Fable au prix de Sonnet, raisonnement natif.
 K27_CODE = "moonshotai/kimi-k2.7-code"
+K25 = "moonshotai/kimi-k2.5"   # BANC INTERNE 17/07 : 85/100 sur les 3
+# épreuves de génération (y compris la grosse), 0,04 € — K2.7-Code rend des
+# contenus vides par OpenRouter (vu banc + build réel) : écarté de la génération.
 KIMI_K3 = "moonshotai/kimi-k3"
 OPUS = "anthropic/claude-opus-4.8"
 # Cascade de fiabilité : Flash par défaut (la boucle rattrape ses erreurs de format pour
@@ -4801,7 +4804,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # les crédits sont calculés sur les vrais jetons du moteur utilisé.
         _steps = sum(f"{ask} {answers}".count(f"{i})") for i in range(1, 12))
         big = len(f"{ask} {answers}") > 900 or _steps >= 5
-        ladder = [K27_CODE, K27_CODE, KIMI_K3] if big else BUILD_LADDER
+        ladder = [K25, K25, KIMI_K3] if big else BUILD_LADDER
         MAX_LOOPS = len(ladder)
         best = None       # (wf, report, fixes, n_bad)
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
@@ -4812,12 +4815,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _struct_regen = False   # une seule régénération pilotée par la structure invalide
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
-                  K27_CODE: "renforcé (Kimi Code)", KIMI_K3: "maximal (Kimi K3)"}
+                  K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", KIMI_K3: "maximal (Kimi K3)"}
         meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
         if big:
-            log("Process d'ampleur détecté : moteur renforcé (Kimi Code) d'emblée.")
-            j["escalated"] = _MNAME[K27_CODE]
-            meter.set_model(K27_CODE)
+            log("Process d'ampleur détecté : moteur renforcé (Kimi 2.5) d'emblée.")
+            j["escalated"] = _MNAME[K25]
+            meter.set_model(K25)
             # CONTRAT D'ARCHITECTURE : le modèle qui RÉFLÉCHIT n'écrit pas le
             # workflow (700 lignes = cher + mutations), il écrit le PLAN — nœuds,
             # champs consommés/produits, cas limites (~300 tokens = centimes).
@@ -5564,7 +5567,7 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
         best = None      # (wf, report, fixes, n_bad)
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
-                  K27_CODE: "renforcé (Kimi Code)", KIMI_K3: "maximal (Kimi K3)"}
+                  K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", KIMI_K3: "maximal (Kimi K3)"}
         meter = BuildMeter(j)
         BUILD_BUDGET_S = 150
         t_start = time.time()
