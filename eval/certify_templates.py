@@ -79,11 +79,38 @@ def _reheal(wf: dict) -> int:
     return n
 
 
+def _has_cycle(wf: dict) -> bool:
+    """Cycle dans le graphe main (boucle d'agent/retry) : au banc = exécution
+    infinie qui affame n8n (vu en réel). Refusé à la certification."""
+    conns = wf.get("connections") or {}
+    adj = {}
+    for s, cc in conns.items():
+        for outs in (cc.get("main") or []):
+            for l in (outs or []):
+                if l:
+                    adj.setdefault(s, []).append(l["node"])
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color = {}
+    def dfs(u):
+        color[u] = GRAY
+        for v in adj.get(u, []):
+            c = color.get(v, WHITE)
+            if c == GRAY:
+                return True
+            if c == WHITE and dfs(v):
+                return True
+        color[u] = BLACK
+        return False
+    return any(color.get(u, WHITE) == WHITE and dfs(u) for u in adj)
+
+
 def eligible(wf: dict) -> str | None:
     """None si le template peut tourner au banc, sinon la raison de l'exclusion."""
     nodes = wf.get("nodes") or []
     if not 3 <= len(nodes) <= 60:
         return f"taille {len(nodes)}"
+    if _has_cycle(wf):
+        return "graphe cyclique (boucle d'agent) : exécution infinie au banc"
     for n in nodes:
         t = n.get("type") or ""
         if t not in SCHEMAS and not t.startswith("n8n-nodes-base.stickyNote"):

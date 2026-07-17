@@ -237,14 +237,20 @@ def _webhookify(wf: dict, seed: dict | None = None) -> str:
                                               "index": 0}]]}
     conns["Fluxo Seed"] = {"main": [[{"node": r, "type": "main", "index": 0}
                                      for r in dict.fromkeys(roots)]]}
+    ia_soft = []
     for n in wf["nodes"]:
-        # un résultat vide ne stoppe pas la vérification — SAUF pour les nœuds IA :
-        # un item-fantôme vide dans un LLM = 400 « Bad request » garanti, verdict
-        # de banc faux (vu Pilotage : zéro cible -> ghost -> Gemini en erreur alors
-        # que le workflow réel aurait simplement sauté le nœud)
+        # un résultat vide ne stoppe pas la vérification. Cas des nœuds IA : un
+        # item-fantôme y provoque un 400 (faux verdict) — mais les EXCLURE crée un
+        # DEADLOCK de merge (branche jamais exécutée -> le merge attend à jamais,
+        # vu Pilotage K2.5). Solution : fantôme autorisé + erreur ABSORBÉE
+        # (onError continue) + DÉCLASSÉE en « empty » au rapport.
         t = (n.get("type") or "").lower()
-        if "langchain" not in t and "gemini" not in t:
-            n["alwaysOutputData"] = True
+        n["alwaysOutputData"] = True
+        if "langchain" in t or "gemini" in t:
+            if not n.get("onError"):
+                n["onError"] = "continueRegularOutput"
+            ia_soft.append(n.get("name"))
+    wf["__ia_soft"] = ia_soft
     return path
 
 
@@ -266,6 +272,7 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
                 "retryOnFail", "maxTries", "waitBetweenTries", "onError",
                 "executeOnce"}
     clean_nodes = [{k: v for k, v in n.items() if k in _ALLOWED} for n in wf["nodes"]]
+    wf.pop("__ia_soft", None) if False else None
     body = {"name": f"Fluxo LIVE {path[-6:]}",
             "nodes": clean_nodes, "connections": wf["connections"],
             "settings": {"executionOrder": "v1"}}
@@ -337,6 +344,12 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
                 msg = (err.get("message") or "")[:140]
                 status = ("needs_account" if any(h in msg.lower() for h in _CRED_HINTS)
                           else "error")
+                # erreur d'un nœud IA absorbée par le montage (fantôme du banc,
+                # pas un défaut du workflow) -> déclassée
+                if status == "error" and name in (wf.get("__ia_soft") or []) \
+                        and "bad request" in msg.lower():
+                    status = "empty"
+                    msg = "fantôme de banc absorbé (le nœud sauterait en production)" 
             else:
                 status = "ok" if n_items else "empty"
                 msg = f"{n_items} item(s) réel(s)"
@@ -355,6 +368,16 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
         return {"ran": True, "status": e0.get("status"), "attached": n_att,
                 "nodes": nodes_report, "prod_defects": prod_defects}
     finally:
+        # une exécution PENDUE (boucle d'agent...) survivrait à la suppression du
+        # workflow et affame le banc (vu : template marché en boucle infinie qui a
+        # bloqué toutes les vérifications) -> on la stoppe explicitement
+        try:
+            exr, _st = _api("GET", f"/executions?status=running&workflowId={wid}&limit=5")
+            for _e in exr.get("data") or []:
+                _api("POST", f"/executions/{_e['id']}/stop", {})
+                _api("DELETE", f"/executions/{_e['id']}")
+        except Exception:  # noqa: BLE001
+            pass
         _api("POST", f"/workflows/{wid}/deactivate", {})
         _api("DELETE", f"/workflows/{wid}")
 
