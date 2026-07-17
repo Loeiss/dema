@@ -42,7 +42,11 @@ PY
 
 LECONS_AVANT=$(wc -l < /opt/fluxo/eval/lessons_queue.jsonl 2>/dev/null || echo 0)
 echo "$(date -Is) tranche de nuit, plafond ${PLAFOND} €" >> "$LOG"
+# le certificateur et la campagne se disputent le banc et les quotas IA (vu nuit du
+# 17/07) : on SUSPEND la certification pendant la mesure, on la reprend après
+pkill -STOP -f "certify_templates" 2>/dev/null || true
 python3 eval/campaign.py --budget "$PLAFOND" --resume --live >> "$LOG" 2>&1 || true
+pkill -CONT -f "certify_templates" 2>/dev/null || true
 LECONS_APRES=$(wc -l < /opt/fluxo/eval/lessons_queue.jsonl 2>/dev/null || echo 0)
 
 # CERTIFICATION DE TEMPLATES : le vocabulaire vient du marché, coût LLM zéro

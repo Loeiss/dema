@@ -275,19 +275,23 @@ def lint(wf: dict) -> list[dict]:
                 out.append({"sev": "haut", "cls": "js_mode", "node": name,
                             "msg": "$input.all()/.first() en mode « par item » -> "
                                    "n'existe pas, le nœud plante"})
-            # DERNIER return = objet nu { json: ... } au lieu d'un TABLEAU d'items ->
-            # « Code doesn't return items properly » (vu build #17). Réparé par
-            # fix_return_shape ; détecteur = backstop.
+            # DERNIER return AU NIVEAU RACINE = objet nu { json: ... } au lieu d'un
+            # TABLEAU d'items -> « Code doesn't return items properly » (vu build #17).
+            # PROFONDEUR OBLIGATOIRE : un return { json } DANS un .map(...) est du code
+            # CORRECT (il produit un tableau) — l'ancienne version regardait « le
+            # dernier return du fichier » et a bloqué des livraisons saines en série
+            # (nuit du 17/07 : p06/p22/p23/p33/p40/p41, 40 % tout-vert à cause de ça).
             if _m == "runOnceForAllItems" and _c:
                 _lastret = None
-                for _mm in re.finditer(r"return\s*(\S)", _c):
-                    _lastret = _mm
+                for _mm in re.finditer(r"\breturn\s*(\S)", _c):
+                    if _brace_depth(_c, _mm.start()) == 0:
+                        _lastret = _mm
                 if _lastret and _lastret.group(1) == "{" and re.match(
                         r"\s*['\"]?json['\"]?\s*:", _c[_lastret.end():]):
                     out.append({"sev": "haut", "cls": "js_mode", "node": name,
-                                "msg": "le dernier return renvoie un OBJET nu au lieu "
-                                       "d'un tableau d'items -> « Code doesn't return "
-                                       "items properly »"})
+                                "msg": "le dernier return (niveau racine) renvoie un "
+                                       "OBJET nu au lieu d'un tableau d'items -> "
+                                       "« Code doesn't return items properly »"})
 
         # 5) RÉFÉRENCE NON GARDÉE : Code lisant $('X') sans try/catch -> lève
         # « hasn't been executed » si la branche X a produit 0 item.
@@ -362,6 +366,38 @@ def _js_syntax_safe(wf: dict) -> list:
         return js_syntax_defects(wf)
     except Exception:  # noqa: BLE001
         return []
+
+
+def _brace_depth(code: str, pos: int) -> int:
+    """Profondeur d'accolades à `pos`, chaînes et commentaires ignorés (approximation
+    robuste : suffisante pour distinguer le niveau racine d'un callback imbriqué)."""
+    depth = 0
+    i, n = 0, min(pos, len(code))
+    in_str = ""
+    while i < n:
+        c = code[i]
+        if in_str:
+            if c == "\\":
+                i += 2
+                continue
+            if c == in_str:
+                in_str = ""
+        elif c in "'\"`":
+            in_str = c
+        elif c == "/" and i + 1 < n and code[i + 1] == "/":
+            j = code.find("\n", i)
+            i = (j if j != -1 else n)
+            continue
+        elif c == "/" and i + 1 < n and code[i + 1] == "*":
+            j = code.find("*/", i + 2)
+            i = (j + 2 if j != -1 else n)
+            continue
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        i += 1
+    return depth
 
 
 def _dead_reads_safe(wf: dict) -> list:

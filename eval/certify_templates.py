@@ -47,6 +47,10 @@ SCHEMAS = json.load(open(HERE / "schemas.json"))
 
 # services qui tournent au banc : credential doré, OU aucun compte requis
 _GOLDEN_TYPES = set(GOLDEN.get("credentials") or {})
+# token du bot Telegram MORT (Authorization failed en série, nuit du 17/07) :
+# chaque template Telegram brûlerait du banc pour un rejet garanti. À réactiver
+# quand le token sera rafraîchi (BotFather -> nouveau token -> credential n8n).
+_GOLDEN_TYPES.discard("telegramApi")
 _KEYLESS = {"code", "set", "if", "switch", "merge", "filter", "noop", "html",
             "splitout", "aggregate", "summarize", "limit", "wait", "datetime",
             "itemlists", "markdown", "xml", "extractfromfile", "converttofile",
@@ -126,8 +130,12 @@ def certify(limit: int, min_views: int, dry: bool) -> None:
         if n_ok + n_ko >= limit:
             break
         wf = d.get("workflow") or {}
-        if isinstance(wf.get("workflow"), dict):   # certains exports sont imbriqués
-            wf = wf["workflow"]
+        if isinstance(wf, dict) and isinstance(wf.get("workflow"), dict):
+            wf = wf["workflow"]               # certains exports sont imbriqués
+        if not isinstance(wf, dict):          # workflow en chaîne : export malformé
+            state["done"].append(tid)
+            n_inel += 1
+            continue
         reason = eligible(wf)
         state["done"].append(tid)
         if reason:
