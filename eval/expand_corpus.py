@@ -90,8 +90,7 @@ def main(n_target: int, dry: bool) -> None:
             next_num += 1
             continue
         try:
-            raw = gen_openrouter(_PROMPT.format(intent=intent[:600]), FLASH,
-                                 max_tokens=220)
+            raw, _lat = gen_openrouter(_PROMPT.format(intent=intent[:600]), FLASH)
             n_llm += 1
         except Exception as e:  # noqa: BLE001
             print("LLM indisponible:", str(e)[:80])
