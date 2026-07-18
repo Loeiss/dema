@@ -2557,7 +2557,12 @@ def _client_cred_index(url: str, key: str) -> dict:
     st, d = n8n_api(url, key, "GET", "/credentials?limit=200")
     idx: dict = {}
     if st == 200:
-        for c in (d.get("data") or d.get("data", []) or []):
+        # LE PLUS RÉCENT D'ABORD (workflow Léo 19/07 : à types égaux, la réconciliation
+        # prenait un vieux bot Telegram mort au lieu du compte frais — le credential le
+        # plus récemment mis à jour est le plus probablement vivant).
+        rows = sorted((d.get("data") or []),
+                      key=lambda c: str(c.get("updatedAt") or ""), reverse=True)
+        for c in rows:
             t = c.get("type")
             if t:
                 idx.setdefault(t, []).append({"id": c.get("id"), "name": c.get("name")})
@@ -5677,6 +5682,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         meter.mark("verif"); meter.mark("fix")
     except Exception as e:  # noqa: BLE001
         j["log"] += f"\nErreur: {e}"
+        import traceback as _tb
+        print("TRACE BUILD:", _tb.format_exc()[-1200:], flush=True)
         try:
             meter.mark("verif"); meter.mark("fix")
         except Exception:  # noqa: BLE001
@@ -5782,6 +5789,8 @@ def run_repair(job: str, wf: dict, sources: list, n8n: dict | None = None) -> No
         j["costs"] = {"gen": 0, "verif": 30, "fix": len(fixes) * 5}
     except Exception as e:  # noqa: BLE001
         j["log"] += f"\nErreur: {e}"
+        import traceback as _tb
+        print("TRACE BUILD:", _tb.format_exc()[-1200:], flush=True)
         j["costs"] = {"gen": 0, "verif": 0, "fix": 0}
     j["done"] = True
 
