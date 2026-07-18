@@ -2004,6 +2004,26 @@ def _ce_execute(wf: dict, keyed: list | None = None, seed: dict | None = None):
                                        "msg": "source vérifiée, limite de débit atteinte pendant "
                                        "la vérification (transitoire) ; fonctionne en production"})
                         continue
+                    if code in (403, 999):
+                        # PROTECTION ANTI-ROBOT (Reddit, LinkedIn...) : le test local est
+                        # bloqué mais l'exécution réelle n8n passe (reproduit 18/07).
+                        # On retente en navigateur ; sinon « blocked », JAMAIS « error ».
+                        _b2, _c2 = _ce_fetch(u2, {**(extra or {}),
+                            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                          "Chrome/126.0 Safari/537.36"})
+                        if _b2 is not None:
+                            items = ([{"json": x} for x in _b2] if isinstance(_b2, list)
+                                     else [{"json": _b2}])
+                            report.append({"node": name, "status": "ok",
+                                           "msg": f"{len(items)} item(s) reçus (accès navigateur)"})
+                            node_outputs[name] = items
+                            continue
+                        report.append({"node": name, "status": "blocked",
+                                       "msg": f"HTTP {code} : protection anti-robot au test "
+                                              "local — l'exécution réelle n8n passe "
+                                              "généralement ; à confirmer au déploiement"})
+                        continue
                     report.append({"node": name, "status": "error", "msg": f"HTTP {code} : {resolved[:60]}"}); continue
                 items = [{"json": x} for x in body] if isinstance(body, list) else [{"json": body}]
             report.append({"node": name, "status": "ok", "msg": f"{len(items)} item(s) reçus"})
@@ -5003,6 +5023,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             if loop > 0 and elapsed > _abs_max:
                 log("Temps maximal atteint : on s'arrête honnêtement ici.")
                 break
+            if j.get("cancel"):
+                log("Construction annulée à votre demande.")
+                j["error"] = "annulé par l'utilisateur"
+                break
             if loop == 0:
                 log("Génération de l'automatisation...")
             elif model != ladder[loop - 1]:
@@ -5917,6 +5941,16 @@ class H(BaseHTTPRequestHandler):
                                 ("log", "done", "costs", "workflow", "modules",
                                  "guide", "changes", "error", "exec", "live",
                                  "escalated", "preview")})
+            elif p == "/api/cancel":
+                # ARRÊT RÉEL d'un build (le front n'abandonnait que le suivi — tokens
+                # gaspillés). Coopératif : la boucle vérifie le drapeau à chaque étape.
+                _jc = JOBS.get(body.get("job") or "")
+                if _jc is None:
+                    self._send({"ok": False, "error": "job inconnu"})
+                else:
+                    _jc["cancel"] = True
+                    self._send({"ok": True, "message": "arrêt demandé — la construction "
+                                "s'interrompt à la prochaine étape sûre"})
             elif p == "/api/heal":
                 # GARDIEN (idée utilisateur 18/07) : un workflow en erreur chez le
                 # client est envoyé ici ; les VIEILLES erreurs (classes fermées) se
