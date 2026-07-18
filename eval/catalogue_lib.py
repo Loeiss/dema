@@ -85,7 +85,12 @@ def retrouver(ask: str, k: int = 2) -> list[dict]:
         if sc >= 4.0:
             scored.append((sc, e))
     scored.sort(key=lambda x: (-x[0], -(x[1].get("vues") or 0)))
-    return [e for _, e in scored[:k]]
+    out = []
+    for sc, e in scored[:k]:
+        e = dict(e)
+        e["_score"] = sc
+        out.append(e)
+    return out
 
 
 def bloc_references(ask: str, k: int = 2) -> str:

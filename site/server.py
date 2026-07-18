@@ -4855,10 +4855,23 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         + ", ".join(_unc) + " — construction complète.")
                     _sk = None
             if _sk:
+                # ARBITRAGE ANTI-AIMANT (23 cas mesurés le 18/07) : si le catalogue
+                # matche NETTEMENT plus fort (>= +3), le squelette n'est qu'un aimant
+                # de mots-clés hors-sujet (« WhatsApp Dubaï » servi par un squelette
+                # Google Sheet) -> la référence du marché guide à sa place.
+                from catalogue_lib import bloc_references, retrouver
+                _top = (retrouver(f"{ask} {answers}", 1) or [None])[0]
+                if _top and _sk.get("_score", 99) <= 3 \
+                        and _top.get("_score", 0) >= _sk.get("_score", 0) + 2:
+                    log("Référence du marché « " + (_top.get("nom") or "")[:60]
+                        + " » nettement plus proche que le squelette — elle guide.")
+                    skeleton = bloc_references(f"{ask} {answers}", 2)
+                    _sk = None
+            if _sk:
                 skeleton = as_skeleton_block(_sk)
                 log(f"Squelette prouvé trouvé « {_sk.get('name')} » : on part d'un graphe "
                     "qui s'exécute déjà, on l'adapte à votre demande.")
-            else:
+            elif not skeleton:
                 # CATALOGUE COMPLET (9 155 templates différenciés) : sans squelette
                 # certifié, le template le plus proche du marché GUIDE la structure
                 # (chaîne de nœuds réelle + points d'attention). Optimisation n°1

@@ -151,7 +151,11 @@ def retrieve_skeleton(ask: str, answers: str = "") -> dict | None:
     # seuil : >= 3 mots-clés SIGNIFIANTS (les stopwords sont déjà exclus). Vu en réel :
     # avec 2 et les stopwords, une demande de veille CRYPTO recevait le squelette CRM
     # immobilier — le mauvais PRODUIT livré proprement.
-    return best if best_score >= 3 else None
+    if best and best_score >= 3:
+        best = dict(best)
+        best["_score"] = best_score
+        return best
+    return None
 
 
 def as_skeleton_block(sk: dict) -> str:
