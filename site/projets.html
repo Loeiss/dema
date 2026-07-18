@@ -55,7 +55,7 @@
       <b id="topTitle" style="font-size:15px">Mes automatisations</b>
       <a class="org-chip" id="orgChip" href="profil.html" hidden style="margin-left:10px"></a>
       <a href="credits.html" class="credits" id="navCredits" style="margin-left:auto">8 000 crédits</a>
-      <button class="secondary" style="padding:8px 14px;font-size:13.5px" onclick="openN8n()">Connecter mon n8n</button>
+      <button class="secondary" id="btnN8n" style="padding:8px 14px;font-size:13.5px" onclick="openN8n()">Connecter mon n8n</button>
       <a class="btn" style="padding:8px 16px;font-size:13.5px" href="app.html?new=1">+ Créer</a>
     </div>
     <div class="main-body" id="mainBody"></div>
@@ -78,6 +78,12 @@ $('logoutBtn').onclick=()=>{ localStorage.removeItem('fluxo_user'); location.hre
 // badge d'espace (organisation) dans la barre du haut — cette page n'utilise pas le nav standard
 (function(){ const o=String(localStorage.fluxo_org||'').replace(/[<>&"]/g,'').slice(0,32);
   const c=document.getElementById('orgChip'); if(o&&c){ c.hidden=false; c.textContent='⌂ '+o; c.title='Espace de travail : '+o; } })();
+// n8n déjà connecté -> le bouton le DIT au lieu de redemander (clic = gérer/changer)
+(function(){ const b=document.getElementById('btnN8n');
+  if(b && localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key){
+    let h=''; try{ h=new URL(localStorage.fluxo_n8n_url).host; }catch(e){}
+    b.textContent='✓ n8n connecté'; b.title='Connecté à '+(h||'votre n8n')+' — cliquer pour gérer';
+  } })();
 function runs(){ try{ return JSON.parse(localStorage.fluxo_runs||'[]'); }catch(e){ return []; } }
 function saveRuns(r){ localStorage.fluxo_runs=JSON.stringify(r.slice(0,30)); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }

@@ -826,18 +826,23 @@ function backToChat(){
 
 // ── Clés demandées DANS le chat, étape par étape (accessible pendant ET après déploiement)
 window._chatKeys = window._chatKeys || {};
+// L'INVENTAIRE du n8n du client (types de comptes déjà connectés chez lui), lu UNE fois
+// par page : c'est la source de vérité pour ne JAMAIS redemander une clé qu'il a déjà —
+// dans le chat comme dans la carte « Vos comptes » (retours des 18 et 19/07).
+async function n8nHaveTypes(){
+  if(window._n8nTypes!==undefined) return window._n8nTypes;
+  let have=[];
+  const u=localStorage.fluxo_n8n_url, k=localStorage.fluxo_n8n_key;
+  if(u && k){
+    try{ const r=await api('n8n-creds',{n8n_url:u, api_key:k});
+         if(r && r.ok && r.supported) have=r.types||[]; }catch(e){}
+  }
+  window._n8nTypes=have; return have;
+}
 async function askKeysInChat(wf){
   const plan = await api('cred-plan',{workflow:wf});
   window._credPlan = plan;
-  // AVANT de demander quoi que ce soit : on regarde ce que le n8n du client possède DÉJÀ.
-  // Une clé (Gemini, OpenAI...) déjà installée chez lui n'est JAMAIS redemandée — au
-  // déploiement, son credential existant est rattaché automatiquement (retour du 18/07).
-  let have=[];
-  const nUrl=localStorage.fluxo_n8n_url, nKey=localStorage.fluxo_n8n_key;
-  if(nUrl && nKey){
-    try{ const r=await api('n8n-creds',{n8n_url:nUrl, api_key:nKey});
-         if(r && r.ok && r.supported) have=r.types||[]; }catch(e){}
-  }
+  const have=await n8nHaveTypes();
   for(const c of (plan.apikey||[])){
     if(have.includes(c.type)){
       window._chatKeys[c.type]=window._chatKeys[c.type]||{};   // rien à demander
@@ -892,6 +897,7 @@ async function gateConnect(){
   let d; try{ d=await api('n8n-list',{n8n_url:url, api_key:key}); }catch(e){ d=null; }
   if(!d||!d.ok){ $('gateMsg').textContent='Connexion impossible : '+(((d&&d.error)||'vérifiez l\'adresse et la clé.')); return; }
   localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
+  window._n8nTypes=undefined;   // nouvelle connexion -> l'inventaire des comptes sera relu
   $('gateMsg').textContent=''; $('n8nGate').hidden=true; window._n8nGateOk=true;
   build();
 }
@@ -1203,23 +1209,36 @@ const SVC_STEPS={
 async function renderConnectors(wf){
   const plan=await api('cred-plan',{workflow:wf});
   window._credPlan=plan;
+  // ce que le n8n du client possède DÉJÀ ne se redemande JAMAIS (clé Gemini incluse) :
+  // on l'affiche « déjà connecté », le déploiement rattache le credential existant
+  const have=await n8nHaveTypes();
+  const needKey=(plan.apikey||[]).filter(c=>!have.includes(c.type));
+  const haveKey=(plan.apikey||[]).filter(c=>have.includes(c.type));
+  const needOauth=(plan.oauth||[]).filter(c=>!have.includes(c.type));
+  const haveOauth=(plan.oauth||[]).filter(c=>have.includes(c.type));
   const hasAny=(plan.apikey||[]).length||(plan.oauth||[]).length||(plan.other||[]).length;
   if(!hasAny){ $('connTitle').textContent='Aucun compte à connecter'; $('connList').innerHTML='<p class="muted">Cette automatisation ne nécessite aucun service externe.</p>'; return; }
   $('connTitle').textContent='Vos comptes';
   let html='';
-  // Services à CLÉ API : Fluxo les branche lui-même -> l'utilisateur colle la clé ICI
-  if((plan.apikey||[]).length){
+  // Déjà présents dans le n8n du client -> rien à faire, on le DIT
+  if(haveKey.length || haveOauth.length){
+    html+='<div class="ok small" style="margin-bottom:10px">'
+      +[...haveKey,...haveOauth].map(c=>'✓ <b>'+esc(c.label)+'</b> : déjà connecté dans votre n8n, rattaché automatiquement à l\'installation.').join('<br>')
+      +'</div>';
+  }
+  // Services à CLÉ API manquants : Fluxo les branche lui-même -> l'utilisateur colle la clé ICI
+  if(needKey.length){
     html+='<p class="muted" style="margin-bottom:10px"><b>Collez vos clés ici</b>, Fluxo les installe pour vous dans n8n au déploiement. Rien d\'autre à faire de votre côté.</p>';
-    html+=plan.apikey.map(c=>{
+    html+=needKey.map(c=>{
       const fields=c.fields.map(f=>'<input type="'+(f.secret?'password':'text')+'" data-cred="'+c.type+'" data-field="'+f.name+'" placeholder="'+f.label+'" autocomplete="off" style="margin:6px 0">').join('');
       const link=c.link?' <a href="'+c.link+'" target="_blank" class="small">obtenir la clé →</a>':'';
       return '<div class="module" style="display:block"><b>'+c.label+'</b>'+link
         +'<div class="small" style="margin:2px 0 4px">pour l\'étape : '+c.nodes.join(', ')+'</div>'+fields+'</div>';
     }).join('');
   }
-  // Services OAuth : autorisation inévitable côté fournisseur (1 clic, dans n8n)
-  if((plan.oauth||[]).length){
-    html+='<div class="notice" style="margin-top:12px"><b>Comptes à autoriser en 1 clic : '+plan.oauth.map(c=>c.label).join(', ')+'</b>'
+  // Services OAuth manquants : autorisation inévitable côté fournisseur (1 clic, dans n8n)
+  if(needOauth.length){
+    html+='<div class="notice" style="margin-top:12px"><b>Comptes à autoriser en 1 clic : '+needOauth.map(c=>c.label).join(', ')+'</b>'
       +'<div class="small" style="margin-top:4px">L\'autorisation Google / Microsoft / Slack exige votre clic dans leur fenêtre officielle, elle se fait dans n8n juste après l\'installation. C\'est la seule chose que Fluxo ne peut pas faire à votre place.</div></div>';
   }
   if((plan.other||[]).length){
