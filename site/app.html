@@ -889,12 +889,16 @@ function gateSkip(){ window._n8nGateOk=true; $('n8nGate').hidden=true; build(); 
 function stopBuild(){
   if(_buildDone) return;
   if(!confirm('Arrêter la construction en cours ?')) return;
+  const job=window._job;
   window._buildSeq=(window._buildSeq||0)+1;    // invalide la boucle de suivi en cours
   stopTimer(false); _buildDone=true;
-  $('buildSpin').style.display='none'; $('buildTitle').textContent='Arrêtée';
+  $('buildSpin').style.display='none'; $('buildTitle').textContent='Annulée';
   $('buildStop').hidden=true;
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
-  addBubble('ai','Construction arrêtée — rien ne vous a été facturé. Ajustez le plan si besoin, puis relancez quand vous voulez.');
+  // VRAI stop côté serveur (endpoint de Loeis, BRIEF_LEO.md tâche 1) : le build cesse
+  // de tourner — sans ça, on n'arrêtait que l'affichage et les tokens continuaient
+  if(job){ api('cancel',{job}).catch(()=>{}); }
+  addBubble('ai','Construction annulée — rien ne vous a été facturé. Ajustez le plan si besoin, puis relancez quand vous voulez.');
   setTimeout(()=>show(4), 700);
 }
 
@@ -912,7 +916,10 @@ async function build(){
   saveEmailFrom($('ask').value+' '+answers);
   if(!/@/.test(answers) && localStorage.fluxo_email) answers += ' | email: '+localStorage.fluxo_email;
   const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, sources:window._sources||[],
-    n8n_url:localStorage.fluxo_n8n_url||'', api_key:localStorage.fluxo_n8n_key||''});
+    n8n_url:localStorage.fluxo_n8n_url||'', api_key:localStorage.fluxo_n8n_key||'',
+    client_n8n:(localStorage.fluxo_n8n_url&&localStorage.fluxo_n8n_key)?{url:localStorage.fluxo_n8n_url, key:localStorage.fluxo_n8n_key}:null});
+    // ^ client_n8n : format attendu par le moteur (BRIEF_LEO.md tâche 3) pour lire
+    //   l'inventaire des comptes du client et déclencher le dry-run automatique
   if(seq !== window._buildSeq) return;   // un build plus récent a démarré pendant l'attente -> on abandonne celui-ci
   window._job=d.job;
   // la construction SURVIT à la navigation : on note le job en cours, et si l'utilisateur
