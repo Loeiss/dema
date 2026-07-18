@@ -134,6 +134,17 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
         # doit être LISIBLE dans la ligne, pas seulement déduite de nodes=0 (vu p03)
         if d.get("error"):
             row["error"] = str(d["error"])[:120]
+        # VALIDATEUR CLIENT v1 (juge FIGÉ — décision du 18/07) : le verdict
+        # représentatif de la réalité livrée, versionné pour comparabilité.
+        try:
+            from validator import VALIDATOR_VERSION, validate
+            _v = validate(c["prompt"], d.get("workflow") or {}, ex, "")
+            row["client"] = _v["verdict"]
+            row["validator"] = VALIDATOR_VERSION
+            row["exigences_ko"] = [e["exigence"] for e in _v["exigences"]
+                                   if e["verdict"] == "echec"][:4]
+        except Exception:  # noqa: BLE001
+            pass
         # CONTRÔLE PRÊT-POUR-PROD (statique) : les classes que le test dynamique ne
         # peut pas voir (idempotence, retry, credential complet, merge, refs gardées).
         try:
@@ -241,8 +252,15 @@ def report() -> None:
     green = [r for r in rs if r.get("nodes") and r["cfg"] + r["bad"] + r.get("prod", 0) == 0]
     green_old = [r for r in rs if r.get("nodes") and r["cfg"] + r["bad"] == 0]
     spent = sum(r.get("credits") or 0 for r in rs) * EUR_PER_CREDIT
+    cp = [r for r in rs if r.get("client") == "client_pret"]
+    cc = [r for r in rs if r.get("client") == "conditionnel"]
+    mesurables = [r for r in rs if r.get("client") in ("client_pret", "echec")]
     print(f"\n===== CAMPAGNE : {len(rs)} prompts, {len(green)} tout-vert "
           f"({100 * len(green) // max(1, len(rs))} %), ~{spent:.2f} € =====")
+    if cp or cc or mesurables:
+        print(f"  VALIDATEUR v1 — CLIENT-PRÊT : {len(cp)}/{len(mesurables)} mesurables "
+          f"({100 * len(cp) // max(1, len(mesurables))} %), "
+          f"{len(cc)} conditionnel(s) (compte client à connecter)")
     print(f"  (barre PRÊT-POUR-PROD ci-dessus ; ancienne barre 's'allume' : "
           f"{len(green_old)}/{len(rs)} = {100 * len(green_old) // max(1, len(rs))} %)")
     nprod = sum(r.get("prod", 0) for r in rs)
