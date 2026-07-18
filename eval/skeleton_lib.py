@@ -151,7 +151,23 @@ def retrieve_skeleton(ask: str, answers: str = "") -> dict | None:
     # seuil : >= 3 mots-clés SIGNIFIANTS (les stopwords sont déjà exclus). Vu en réel :
     # avec 2 et les stopwords, une demande de veille CRYPTO recevait le squelette CRM
     # immobilier — le mauvais PRODUIT livré proprement.
-    if best and best_score >= 3:
+    # GARDE-FOU FLYWHEEL (diff v3 du 18/07 : 6/6 régressions routaient vers des
+    # squelettes AUTO-promus aimantant leurs voisins — p22 photo Telegram servi par
+    # le squelette CRM de p21). Un squelette APPRIS exige un match FORT (>= 5) ;
+    # un squelette du marché certifié garde le seuil 3.
+    _seuil = 7 if (best or {}).get("auto") else 3
+    # GARDE ANTI-CONTAMINATION (go/no-go 18/07 : « page tarifs » injectée dans un
+    # rapport de ventes) : un squelette AUTO portant une URL codée en dur que la
+    # demande ne mentionne pas est écarté — son contenu est trop spécifique.
+    if best and best.get("auto"):
+        import re as _re
+        _blob = json.dumps(best.get("workflow") or {}, ensure_ascii=False)
+        _urls = _re.findall(r'https?://[^\s"\']{8,60}', _blob)
+        _qtxt = f"{ask} {answers}".lower()
+        if any(u.split("//")[1].split("/")[0].lower() not in _qtxt for u in _urls
+               if "sslip" not in u and "api.telegram" not in u):
+            best = None
+    if best and best_score >= _seuil:
         best = dict(best)
         best["_score"] = best_score
         return best

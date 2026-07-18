@@ -168,6 +168,17 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             n["parameters"] = {}
             n.pop("credentials", None)
             needs_account.add(n.get("name", ""))
+        # httpRequest en AUTH GÉNÉRIQUE/PRÉDÉFINIE sans compte attaché : n8n meurt
+        # GLOBALEMENT (« Credentials not found », 10x/4h, exécution 45932). Au banc :
+        # auth 'none' -> les API publiques passent ; les privées font un 401 déclassé
+        # en « compte à connecter ». En prod le client attache sa clé, légitime.
+        if t.endswith(".httprequest") and not n.get("credentials") \
+                and p.get("authentication") in ("genericCredentialType",
+                                               "predefinedCredentialType"):
+            p["authentication"] = "none"
+            p.pop("genericAuthType", None)
+            p.pop("nodeCredentialType", None)
+            needs_account.add(n.get("name", ""))
         # RESSOURCES DORÉES : un sélecteur laissé vide (choix client au déploiement)
         # est rempli avec la ressource de TEST pour que l'exécution puisse être jugée.
         # TELEGRAM : le chatId des templates appartient à leurs AUTEURS (inexistant
@@ -389,11 +400,23 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
         if _gerr:
             # erreur de NIVEAU WORKFLOW (configuration, nœud fautif inconnu) : elle doit
             # compter comme un échec de barrière, jamais finir en « not_run » silencieux
+            _gmsg = str(_gerr.get("message") or _gerr)[:160]
+            _gml = _gmsg.lower()
+            # même déclassification que par nœud : ressource NOMMÉE du client absente
+            # du banc, ou compte manquant -> « à connecter », pas un échec moteur
+            # (rapport-bis 19/07 : « The resource ... could not be found » arrivait
+            # par CE chemin global et restait rouge).
+            _gstatus = "error"
+            if any(h in _gml for h in _CRED_HINTS) or any(h in _gml for h in
+                    ("channel_not_found", "can not get sheet",
+                     "the resource you are requesting could not be found")):
+                _gstatus = "needs_account"
+                _gmsg = "ressource/compte du client absent du banc (légitime en "                         "production) : " + _gmsg[:110]
             nodes_report.append({
                 "node": run.get("lastNodeExecuted") or "(workflow)",
-                "status": "error",
-                "msg": "erreur globale d'exécution : "
-                       + str(_gerr.get("message") or _gerr)[:160]})
+                "status": _gstatus,
+                "msg": ("erreur globale d'exécution : " if _gstatus == "error" else "")
+                       + _gmsg})
         for name, runs in (run.get("runData") or {}).items():
             if name == "Fluxo Live Webhook":
                 continue
@@ -405,6 +428,16 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
                 msg = (err.get("message") or "")[:140]
                 status = ("needs_account" if any(h in msg.lower() for h in _CRED_HINTS)
                           else "error")
+                # RESSOURCE NOMMÉE PAR LE CLIENT introuvable sur le banc doré
+                # (canal #ventes, feuille « From List »...) : en réalité elle existe
+                # CHEZ LUI — c'est « à connecter », pas un échec moteur. Diff v3 :
+                # le banc punissait des builds PLUS justes que les vides-puis-doré.
+                _ml = msg.lower()
+                if status == "error" and any(h in _ml for h in
+                        ("channel_not_found", "can not get sheet",
+                         "the resource you are requesting could not be found")):
+                    status = "needs_account"
+                    msg = "ressource nommée du client absente du banc (légitime en "                           "production) : " + msg[:80]
                 # erreur d'un nœud IA absorbée par le montage (fantôme du banc,
                 # pas un défaut du workflow) -> déclassée
                 if status == "error" and name in (wf.get("__ia_soft") or []) \

@@ -139,3 +139,24 @@ def test_trigger_intent():
     wf3 = {"nodes": [_n("W", "n8n-nodes-base.webhook", {}),
                      _n("M", "n8n-nodes-base.manualTrigger", {})], "connections": {}}
     assert idem_fix.fix_trigger_intent(wf3, "chaque lundi matin") == 0
+
+
+def test_sheet_by_title():
+    ask = "Chaque jour à 8h, lis mon Google Sheet « Ventes » et envoie le total"
+    wf = {"nodes": [
+        _n("T", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Lire", "n8n-nodes-base.googleSheets",
+           {"operation": "read", "documentId": {"__rl": True, "mode": "list", "value": ""}})],
+        "connections": {"T": {"main": [[{"node": "Lire", "type": "main", "index": 0}]]}}}
+    assert idem_fix.fix_sheet_by_title(wf, ask) == 1
+    assert any("Trouver « Ventes »" == n["name"] for n in wf["nodes"])
+    v = wf["nodes"][1]["parameters"]["documentId"]["value"]
+    assert "spreadsheetId" in v
+    # le trigger pointe vers la recherche désormais
+    assert wf["connections"]["T"]["main"][0][0]["node"] == "Trouver « Ventes »"
+    # idempotent
+    assert idem_fix.fix_sheet_by_title(wf, ask) == 0
+    # sans titre cité : ne touche à rien
+    wf2 = {"nodes": [_n("L", "n8n-nodes-base.googleSheets",
+                        {"documentId": ""})], "connections": {}}
+    assert idem_fix.fix_sheet_by_title(wf2, "lis ma feuille de ventes") == 0

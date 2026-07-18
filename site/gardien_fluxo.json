@@ -1,0 +1,37 @@
+{
+  "name": "Fluxo Gardien",
+  "nodes": [
+    {"id": "g1", "name": "Erreur détectée", "type": "n8n-nodes-base.errorTrigger",
+     "typeVersion": 1, "position": [0, 0], "parameters": {}},
+    {"id": "g2", "name": "Lire le workflow fautif", "type": "n8n-nodes-base.n8n",
+     "typeVersion": 1, "position": [200, 0],
+     "parameters": {"resource": "workflow", "operation": "get",
+                     "workflowId": "={{ $json.workflow.id }}"}},
+    {"id": "g3", "name": "Demander la réparation Fluxo", "type": "n8n-nodes-base.httpRequest",
+     "typeVersion": 4.2, "position": [400, 0],
+     "parameters": {"method": "POST",
+                     "url": "https://72-60-88-134.sslip.io/api/heal",
+                     "sendBody": true, "specifyBody": "json",
+                     "jsonBody": "={{ JSON.stringify({workflow: $json, error: $('Erreur détectée').first().json.execution?.error?.message || ''}) }}",
+                     "options": {}}},
+    {"id": "g4", "name": "Réparé ?", "type": "n8n-nodes-base.if", "typeVersion": 2.2,
+     "position": [600, 0],
+     "parameters": {"conditions": {"combinator": "and", "conditions": [
+       {"leftValue": "={{ $json.connu }}", "rightValue": true,
+        "operator": {"type": "boolean", "operation": "true"}}],
+       "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2}},
+      "options": {}}},
+    {"id": "g5", "name": "Mettre à jour le workflow", "type": "n8n-nodes-base.n8n",
+     "typeVersion": 1, "position": [800, -80],
+     "parameters": {"resource": "workflow", "operation": "update",
+                     "workflowId": "={{ $('Erreur détectée').first().json.workflow.id }}",
+                     "workflowObject": "={{ JSON.stringify($json.workflow) }}"}}
+  ],
+  "connections": {
+    "Erreur détectée": {"main": [[{"node": "Lire le workflow fautif", "type": "main", "index": 0}]]},
+    "Lire le workflow fautif": {"main": [[{"node": "Demander la réparation Fluxo", "type": "main", "index": 0}]]},
+    "Demander la réparation Fluxo": {"main": [[{"node": "Réparé ?", "type": "main", "index": 0}]]},
+    "Réparé ?": {"main": [[{"node": "Mettre à jour le workflow", "type": "main", "index": 0}], []]}
+  },
+  "settings": {}
+}

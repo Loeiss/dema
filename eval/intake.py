@@ -119,6 +119,15 @@ Réponds UNIQUEMENT en JSON: un tableau d'objets, chacun:
 {{"q":"la question, sans jargon (interdits: workflow, node, API, webhook, JSON)",
   "opts":["choix a","choix b","choix c"], "multi":false}}
 
+INTERDICTION ABSOLUE (tests utilisateur 18/07) : ne pose JAMAIS de question
+d'authentification ou de choix technique (« quel type d'authentification ? »,
+« clé d'accès personnelle ou identifiant/mot de passe ? », OAuth, jeton, format,
+méthode...). Le moteur décide SEUL : API publique sans clé en priorité (ex : les
+jours fériés français ont des API publiques gratuites), sinon le compte déjà
+connecté dans le n8n du client. Une question n'est posée QUE si un utilisateur
+MÉTIER peut y répondre (quoi, où, quand, quelle adresse, quel canal) — jamais
+COMMENT techniquement. En cas de doute : ZÉRO question, des réglages sûrs par défaut.
+
 Règles: 3 à 8 questions selon la complexité. Chaque question attaque UNE vraie
 ambiguïté de SA demande (jamais générique). Toujours 2 à 4 choix concrets par
 question (le client coche). multi=true si plusieurs réponses possibles. NE mets PAS
@@ -145,7 +154,11 @@ DEMANDE ET CONTEXTE:
 
 UNIQUEMENT le tableau JSON."""
 
-MODIFY_Q_PROMPT = """On modifie une automatisation EXISTANTE. Voici ce qu'elle fait
+MODIFY_Q_PROMPT = """
+INTERDICTION : aucune question d'authentification/technique (le moteur choisit —
+API publique sans clé d'abord, sinon le compte déjà présent chez le client). Une
+question seulement si un utilisateur MÉTIER peut y répondre ; sinon zéro question.
+On modifie une automatisation EXISTANTE. Voici ce qu'elle fait
 (les étapes) et la modification demandée par le client.
 
 Tes questions doivent être ORIENTÉES par l'état réel ci-dessous :

@@ -138,7 +138,9 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
         # représentatif de la réalité livrée, versionné pour comparabilité.
         try:
             from validator_client import VALIDATOR_VERSION, validate
-            _DELIV = (".gmail", ".slack", ".telegram", ".googlesheets", ".notion")
+            _DELIV = (".gmail", ".slack", ".telegram", ".googlesheets", ".notion",
+                      ".googledocs", ".googledrive", ".googlecalendar",
+                      ".respondtowebhook", ".httprequest")
             _types = {n.get("name"): (n.get("type") or "").lower()
                       for n in (d.get("workflow") or {}).get("nodes") or []}
             _out = " | ".join(e.get("sample", "") for e in ex

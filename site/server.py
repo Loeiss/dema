@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
@@ -24,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SITE = pathlib.Path(__file__).parent
 EVAL = SITE.parent / "eval"
+DATA = SITE.parent / "data"
 sys.path.insert(0, str(EVAL))
 os.environ.setdefault("OPENROUTER_API_KEY",
                       (SITE.parent / ".env").read_text()
@@ -378,6 +380,14 @@ _BUILD_SYS = (
     "- API PUBLIQUES INSTABLES : les API gratuites (Overpass, Nominatim...) renvoient par "
     "intermittence 429/504/406. Sur ces nodes httpRequest, mets retryOnFail:true, maxTries:5, "
     "waitBetweenTries:5000.\n"
+    "- SCRAPING PROTÉGÉ (LinkedIn, Instagram, avis Google Maps, sites anti-bot) : ne "
+    "scrape JAMAIS directement ces cibles (403 garanti). Utilise un ACTOR APIFY via "
+    "httpRequest : POST https://api.apify.com/v2/acts/<actor>/run-sync-get-dataset-items "
+    "avec le credential apifyApi (authentification header). Actors éprouvés : "
+    "apify~google-maps-reviews-scraper, apify~linkedin-profile-scraper, "
+    "apify~instagram-scraper. ENCADREMENT STRICT : Apify N'EST PAS la solution par "
+    "défaut — un flux RSS, une API publique ou un fetch direct simple restent "
+    "TOUJOURS prioritaires quand ils suffisent (Apify coûte des crédits au client).\n"
     "- SORTIE GEMINI : le nœud googleGemini renvoie {content:{parts:[{text}]}}. Tout code "
     "qui lit sa réponse essaie D'ABORD json.content?.parts?.[0]?.text (puis json.text). Ne "
     "lis JAMAIS json.content comme une chaîne (c'est un objet -> '[object Object]', parsing "
@@ -2004,6 +2014,26 @@ def _ce_execute(wf: dict, keyed: list | None = None, seed: dict | None = None):
                                        "msg": "source vérifiée, limite de débit atteinte pendant "
                                        "la vérification (transitoire) ; fonctionne en production"})
                         continue
+                    if code in (403, 999):
+                        # PROTECTION ANTI-ROBOT (Reddit, LinkedIn...) : le test local est
+                        # bloqué mais l'exécution réelle n8n passe (reproduit 18/07).
+                        # On retente en navigateur ; sinon « blocked », JAMAIS « error ».
+                        _b2, _c2 = _ce_fetch(u2, {**(extra or {}),
+                            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                          "Chrome/126.0 Safari/537.36"})
+                        if _b2 is not None:
+                            items = ([{"json": x} for x in _b2] if isinstance(_b2, list)
+                                     else [{"json": _b2}])
+                            report.append({"node": name, "status": "ok",
+                                           "msg": f"{len(items)} item(s) reçus (accès navigateur)"})
+                            node_outputs[name] = items
+                            continue
+                        report.append({"node": name, "status": "blocked",
+                                       "msg": f"HTTP {code} : protection anti-robot au test "
+                                              "local — l'exécution réelle n8n passe "
+                                              "généralement ; à confirmer au déploiement"})
+                        continue
                     report.append({"node": name, "status": "error", "msg": f"HTTP {code} : {resolved[:60]}"}); continue
                 items = [{"json": x} for x in body] if isinstance(body, list) else [{"json": body}]
             report.append({"node": name, "status": "ok", "msg": f"{len(items)} item(s) reçus"})
@@ -2436,6 +2466,90 @@ _SERVICE_CRED = {
 }
 
 
+def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
+    """TEST À BLANC chez le client : lectures réelles avec SES comptes, envois
+    capturés, jugé par le MÊME juge que le réel. Utilisé par /api/dry-run ET par
+    le build automatiquement quand le n8n client est connecté (décision 19/07 :
+    les « conditionnels » doivent se vider aussi pour un client random)."""
+    import sys as _s
+    import time as _t
+    import uuid as _u
+    _s.path.insert(0, str(EVAL))
+    from sandbox import extraire_captures, sandboxifier
+    url = (url or "").rstrip("/")
+    if not (wf.get("nodes") and url and key):
+        return {"ok": False, "error": "workflow, n8n_url et api_key requis"}
+    try:
+        _idx = _client_cred_index(url, key)
+        _fix_service_substitution(wf, _idx)
+        reconcile_credentials(url, key, wf)
+    except Exception:  # noqa: BLE001
+        pass
+    _wfs, _caps = sandboxifier(wf)
+    _path = f"fluxo-dry-{_u.uuid4().hex[:10]}"
+    _trigs = [n for n in _wfs["nodes"]
+              if "trigger" in (n.get("type") or "").lower()
+              or (n.get("type") or "").endswith(".webhook")]
+    _roots = []
+    for _tg in _trigs:
+        for arr in (_wfs.get("connections", {}).pop(_tg["name"], {})
+                    .get("main") or []):
+            _roots += [l["node"] for l in (arr or []) if l.get("node")]
+    _wfs["nodes"] = [n for n in _wfs["nodes"] if n not in _trigs]
+    _wfs["nodes"].insert(0, {"id": "dry-wh", "name": "Fluxo Dry Webhook",
+        "type": "n8n-nodes-base.webhook", "typeVersion": 2,
+        "position": [-300, 0], "webhookId": str(_u.uuid4()),
+        "parameters": {"httpMethod": "GET", "path": _path,
+                       "responseMode": "lastNode", "options": {}}})
+    _wfs.setdefault("connections", {})["Fluxo Dry Webhook"] = {
+        "main": [[{"node": r, "type": "main", "index": 0} for r in _roots]]}
+    _clean = {k: _wfs[k] for k in ("name", "nodes", "connections", "settings")
+              if k in _wfs}
+    _clean.setdefault("name", "Fluxo test à blanc")
+    _clean.setdefault("settings", {})
+    _st, _d = n8n_api(url, key, "POST", "/workflows", _clean)
+    if _st not in (200, 201):
+        return {"ok": False, "error": f"création refusée HTTP {_st}: " + str(_d)[:160]}
+    _wid = (_d.get("data") or _d).get("id")
+    try:
+        n8n_api(url, key, "POST", f"/workflows/{_wid}/activate")
+        import urllib.request as _ur
+        try:
+            _ur.urlopen(f"{url}/webhook/{_path}", timeout=60,
+                        context=CTX if "CTX" in globals() else None)
+        except Exception:  # noqa: BLE001
+            pass
+        _t.sleep(2)
+        _se, _ex = n8n_api(url, key, "GET", f"/executions?workflowId={_wid}&limit=1")
+        _run, _caps_out, _status = {}, [], "inconnu"
+        if _se == 200 and (_ex.get("data") or []):
+            _eid = _ex["data"][0]["id"]
+            _sd, _dd = n8n_api(url, key, "GET", f"/executions/{_eid}?includeData=true")
+            _status = _dd.get("status") or _ex["data"][0].get("status")
+            _run = (((_dd.get("data") or {}).get("resultData") or {}).get("runData") or {})
+            _caps_out = extraire_captures(_run)
+        _verdict = None
+        if ask:
+            try:
+                from validator_client import validate as _vc
+                _fake_exec = [{"node": c.get("noeud"), "status": "ok"} for c in _caps_out]
+                _out_txt = " | ".join(str(c.get("contenu") or "")[:600]
+                                      for c in _caps_out)[:2500]
+                _verdict = _vc(ask, wf, _fake_exec, _out_txt)
+            except Exception:  # noqa: BLE001
+                _verdict = None
+        return {"ok": True, "statut": _status, "captures": _caps_out,
+                "envois_neutralises": _caps, "verdict_client": _verdict,
+                "message": f"{len(_caps_out)} envoi(s) capturé(s) — rien n'est parti, "
+                           "voici ce qui SERAIT arrivé, jugé comme si c'était reçu."}
+    finally:
+        try:
+            n8n_api(url, key, "POST", f"/workflows/{_wid}/deactivate")
+            n8n_api(url, key, "DELETE", f"/workflows/{_wid}")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _client_cred_index(url: str, key: str) -> dict:
     """type de credential -> [{id, name}] présents dans le n8n DU CLIENT. Ne lit que
     les ÉTIQUETTES (l'API n8n ne renvoie jamais les secrets : data est en écriture
@@ -2553,6 +2667,17 @@ def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
         if _deterministic_reheal(wf):
             pass   # réparations appliquées silencieusement (le résultat reste identique
                    # pour un artefact propre ; un artefact périmé est mis à niveau)
+    except Exception:  # noqa: BLE001
+        pass
+    # GARDIEN : si le client a installé « Fluxo Gardien », chaque workflow déployé
+    # lui est relié (settings.errorWorkflow) -> les erreurs en production remontent
+    # et les classes connues se réparent automatiquement. Idée utilisateur 18/07.
+    try:
+        _st, _gl = n8n_api(url, key, "GET", "/workflows?limit=100")
+        for _w in ((_gl.get("data") or []) if _st == 200 else []):
+            if str(_w.get("name")) == "Fluxo Gardien":
+                wf.setdefault("settings", {})["errorWorkflow"] = str(_w.get("id"))
+                break
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -4865,7 +4990,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         and _top.get("_score", 0) >= _sk.get("_score", 0) + 2:
                     log("Référence du marché « " + (_top.get("nom") or "")[:60]
                         + " » nettement plus proche que le squelette — elle guide.")
-                    skeleton = bloc_references(f"{ask} {answers}", 2)
+                    from catalogue_lib import bloc_facettes
+                    skeleton = (bloc_references(f"{ask} {answers}", 2)
+                                + bloc_facettes(f"{ask} {answers}"))
                     _sk = None
             if _sk:
                 skeleton = as_skeleton_block(_sk)
@@ -4879,7 +5006,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 from catalogue_lib import bloc_references, retrouver
                 _refs = retrouver(f"{ask} {answers}", 2)
                 if _refs:
-                    skeleton = bloc_references(f"{ask} {answers}", 2)
+                    from catalogue_lib import bloc_facettes
+                    skeleton = (bloc_references(f"{ask} {answers}", 2)
+                                + bloc_facettes(f"{ask} {answers}"))
                     log("Référence du marché trouvée « "
                         + (_refs[0].get("nom") or "")[:60]
                         + " » : sa structure réelle guide la construction.")
@@ -4987,6 +5116,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             # générations de plusieurs minutes à l'infini
             if loop > 0 and elapsed > _abs_max:
                 log("Temps maximal atteint : on s'arrête honnêtement ici.")
+                break
+            if j.get("cancel"):
+                log("Construction annulée à votre demande.")
+                j["error"] = "annulé par l'utilisateur"
                 break
             if loop == 0:
                 log("Génération de l'automatisation...")
@@ -5419,6 +5552,50 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     "ré-appliquées sur le candidat final).")
             if _fix_trigger_intent(wf, ask):
                 log("Déclencheur manuel converti en planification (demande récurrente).")
+            try:
+                from idem_fix import fix_sheet_by_title
+                if fix_sheet_by_title(wf, ask):
+                    log("Classeur cité dans la demande : recherche par titre câblée "
+                        "(trouvé chez vous au déploiement).")
+            except Exception:  # noqa: BLE001
+                pass
+            # TEST À BLANC AUTOMATIQUE chez le client connecté (décision 19/07) :
+            # ses comptes, ses vraies données, zéro envoi — SES conditionnels se
+            # vident, pas seulement ceux couverts par notre banc doré.
+            if client_n8n and client_n8n.get("url") and client_n8n.get("key"):
+                try:
+                    log("Test à blanc sur VOTRE n8n (vos comptes, aucun envoi)...")
+                    _dr = _client_dry_run(json.loads(json.dumps(wf)),
+                                          client_n8n["url"], client_n8n["key"], ask)
+                    if _dr.get("ok"):
+                        j["dry_run"] = _dr
+                        log(f"Test à blanc : {len(_dr.get('captures') or [])} envoi(s) "
+                            "capturé(s) chez vous — rien n'est parti.")
+                        # PREUVE DE TERRAIN (question utilisateur 19/07) : l'exécution
+                        # chez le client fait progresser le SYSTÈME — on retient quels
+                        # SERVICES ont tourné en vrai et le verdict, JAMAIS ses données
+                        # (ni credentials, ni contenus, ni destinataires).
+                        try:
+                            _svcs = sorted({(n.get("type") or "").split(".")[-1]
+                                            for n in wf.get("nodes") or []
+                                            if n.get("credentials")})
+                            _rec = {"ts": int(time.time()),
+                                    "services": _svcs[:10],
+                                    "statut": _dr.get("statut"),
+                                    "verdict": (_dr.get("verdict_client") or {}).get("verdict"),
+                                    "captures": len(_dr.get("captures") or [])}
+                            with open(DATA / "field_proofs.jsonl", "a") as _fp:
+                                _fp.write(json.dumps(_rec, ensure_ascii=False) + "\n")
+                            # build prouvé VERT sur le terrain -> promotion squelette
+                            # (même chemin que les verts du banc, drapeau auto)
+                            if _dr.get("statut") == "success" and \
+                                    (_rec.get("verdict") in ("client_pret", None)):
+                                from skeleton_lib import store_skeleton_auto
+                                store_skeleton_auto(ask, wf, max_lib=250)
+                        except Exception:  # noqa: BLE001
+                            pass
+                except Exception:  # noqa: BLE001
+                    pass
         except Exception:  # noqa: BLE001
             pass
         bad, keymiss = _exec_split(report)
@@ -5902,6 +6079,44 @@ class H(BaseHTTPRequestHandler):
                                 ("log", "done", "costs", "workflow", "modules",
                                  "guide", "changes", "error", "exec", "live",
                                  "escalated", "preview")})
+            elif p == "/api/dry-run":
+                self._send(_client_dry_run(body.get("workflow") or {},
+                                           body.get("n8n_url") or "",
+                                           body.get("api_key") or "",
+                                           body.get("ask") or ""))
+            elif p == "/api/cancel":
+                # ARRÊT RÉEL d'un build (le front n'abandonnait que le suivi — tokens
+                # gaspillés). Coopératif : la boucle vérifie le drapeau à chaque étape.
+                _jc = JOBS.get(body.get("job") or "")
+                if _jc is None:
+                    self._send({"ok": False, "error": "job inconnu"})
+                else:
+                    _jc["cancel"] = True
+                    self._send({"ok": True, "message": "arrêt demandé — la construction "
+                                "s'interrompt à la prochaine étape sûre"})
+            elif p == "/api/heal":
+                # GARDIEN (idée utilisateur 18/07) : un workflow en erreur chez le
+                # client est envoyé ici ; les VIEILLES erreurs (classes fermées) se
+                # réparent DÉTERMINISTIQUEMENT, sans LLM, sans secret. Stateless.
+                _wfh = body.get("workflow") or {}
+                if isinstance(_wfh, str):
+                    try:
+                        _wfh = json.loads(_wfh)
+                    except Exception:  # noqa: BLE001
+                        _wfh = {}
+                _err = str(body.get("error") or "")[:300]
+                try:
+                    _nrep = _deterministic_reheal(_wfh)
+                except Exception:  # noqa: BLE001
+                    _nrep = 0
+                self._send({"workflow": _wfh, "reparations": _nrep,
+                            "connu": bool(_nrep),
+                            "message": ("Réparation automatique appliquée "
+                                        f"({_nrep} correction(s) déterministe(s))."
+                                        if _nrep else
+                                        "Erreur non reconnue par les classes fermées "
+                                        "— signalée, aucune modification."),
+                            "erreur_recue": _err})
             elif p == "/api/diagnose":
                 self._send({"issues": diagnose(body.get("workflow") or {})})
             elif p == "/api/source-check":

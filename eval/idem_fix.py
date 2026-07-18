@@ -1452,3 +1452,70 @@ def fix_trigger_intent(wf: dict, ask: str) -> int:
                 {"field": "days", "daysInterval": 1, "triggerAtHour": 8}]}}
             nfix += 1
     return nfix
+
+
+def fix_sheet_by_title(wf: dict, ask: str) -> int:
+    """La demande NOMME un classeur (« Ventes », « Prospects ») mais le nœud Sheets
+    part avec documentId VIDE -> bloqué en statique, et le client devrait pointer la
+    feuille à la main. Réparation : recherche Drive par TITRE CITÉ -> résolution
+    d'id -> le nœud lit/écrit ce classeur. Au banc, classeur absent => « à
+    connecter » (déclassifié) ; chez le client, SA feuille est trouvée. Classe qui
+    bloquait 2/3 archétypes du go/no-go (19/07). Déterministe, idempotent."""
+    titres = [t.strip() for t in re.findall(r"«\s*([^»]{2,40})\s*»", ask or "")]
+    titres += [t.strip() for t in
+               re.findall(r"[Gg]oogle [Ss]heets? ([A-ZÀ-Ý][\w-]{2,25})", ask or "")]
+    titres = [t for t in titres if t]
+    if not titres:
+        return 0
+    conns = wf.setdefault("connections", {})
+    noms = {n.get("name") for n in wf.get("nodes") or []}
+    nfix = 0
+    for n in list(wf.get("nodes") or []):
+        if not (n.get("type") or "").lower().endswith(".googlesheets"):
+            continue
+        p = n.setdefault("parameters", {})
+        if str(p.get("resource")) == "spreadsheet":
+            continue
+        d = p.get("documentId")
+        vide = (d in (None, "") or (isinstance(d, dict)
+                and not str(d.get("value") or "").strip()))
+        if not vide:
+            continue
+        titre = titres[0]
+        s_name = f"Trouver « {titre} »"
+        r_name = f"Id « {titre} »"
+        if s_name in noms:          # déjà posé (idempotence) : réutiliser
+            p["documentId"] = {"__rl": True, "mode": "id",
+                               "value": f"={{{{ $('{r_name}').first().json.spreadsheetId }}}}"}
+            nfix += 1
+            continue
+        noms.update({s_name, r_name})
+        pos = n.get("position") or [0, 0]
+        wf["nodes"] += [
+            {"id": f"sbt-s-{nfix}", "name": s_name,
+             "type": "n8n-nodes-base.googleDrive", "typeVersion": 3,
+             "position": [pos[0] - 420, pos[1]], "alwaysOutputData": True,
+             "parameters": {"resource": "fileFolder", "operation": "search",
+                            "searchMethod": "query",
+                            "queryString": f"name = '{titre}' and mimeType = "
+                            "'application/vnd.google-apps.spreadsheet' and trashed = false",
+                            "returnAll": False, "limit": 1, "filter": {}, "options": {}}},
+            {"id": f"sbt-r-{nfix}", "name": r_name,
+             "type": "n8n-nodes-base.code", "typeVersion": 2,
+             "position": [pos[0] - 220, pos[1]],
+             "parameters": {"jsCode":
+                 "const f = $input.all().map(i => i.json).find(j => j && j.id);\n"
+                 "return [{json: {spreadsheetId: f ? f.id : ''}}];"}},
+        ]
+        # câblage : prédécesseurs de n -> recherche -> résolution -> n
+        for src_n, cc in conns.items():
+            for arr in (cc.get("main") or []):
+                for l in (arr or []):
+                    if l and l.get("node") == n.get("name"):
+                        l["node"] = s_name
+        conns[s_name] = {"main": [[{"node": r_name, "type": "main", "index": 0}]]}
+        conns[r_name] = {"main": [[{"node": n["name"], "type": "main", "index": 0}]]}
+        p["documentId"] = {"__rl": True, "mode": "id",
+                           "value": f"={{{{ $('{r_name}').first().json.spreadsheetId }}}}"}
+        nfix += 1
+    return nfix

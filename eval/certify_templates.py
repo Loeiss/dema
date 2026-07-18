@@ -47,10 +47,9 @@ SCHEMAS = json.load(open(HERE / "schemas.json"))
 
 # services qui tournent au banc : credential doré, OU aucun compte requis
 _GOLDEN_TYPES = set(GOLDEN.get("credentials") or {})
-# token du bot Telegram MORT (Authorization failed en série, nuit du 17/07) :
-# chaque template Telegram brûlerait du banc pour un rejet garanti. À réactiver
-# quand le token sera rafraîchi (BotFather -> nouveau token -> credential n8n).
-_GOLDEN_TYPES.discard("telegramApi")
+# telegramApi RÉACTIVÉ le 18/07 : token rafraîchi par l'utilisateur + chat doré
+# capté (5208904816) + envoi réel prouvé au banc. L'ancien discard du token mort
+# re-rejetait silencieusement les 1 083 templates Telegram (trouvé le 19/07).
 _KEYLESS = {"code", "set", "if", "switch", "merge", "filter", "noop", "html",
             "splitout", "aggregate", "summarize", "limit", "wait", "datetime",
             "itemlists", "markdown", "xml", "extractfromfile", "converttofile",
@@ -146,7 +145,9 @@ def certify(limit: int, min_views: int, dry: bool) -> None:
     done = set(state["done"])
     # classement : vues décroissantes (la popularité pondère la couverture du marché)
     metas = []
-    for f in TPL_DIR.glob("*.json"):
+    _dirs = [TPL_DIR, TPL_DIR.parent / "templates_github"]
+    _files = [f for d in _dirs if d.exists() for f in sorted(d.glob("*.json"))]
+    for f in _files:
         if f.stem in done:
             continue
         try:
