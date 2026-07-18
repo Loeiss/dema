@@ -162,7 +162,7 @@ def retrieve_skeleton(ask: str, answers: str = "") -> dict | None:
     if best and best.get("auto"):
         import re as _re
         _blob = json.dumps(best.get("workflow") or {}, ensure_ascii=False)
-        _urls = _re.findall(r"https?://[^\s"']{8,60}", _blob)
+        _urls = _re.findall(r'https?://[^\s"\']{8,60}', _blob)
         _qtxt = f"{ask} {answers}".lower()
         if any(u.split("//")[1].split("/")[0].lower() not in _qtxt for u in _urls
                if "sslip" not in u and "api.telegram" not in u):
