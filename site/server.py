@@ -6021,12 +6021,28 @@ class H(BaseHTTPRequestHandler):
                         _run = (((_dd.get("data") or {}).get("resultData") or {})
                                 .get("runData") or {})
                         _caps_out = extraire_captures(_run)
+                    # JUGEMENT IDENTIQUE AU RÉEL (exigence utilisateur 19/07) : la
+                    # capture passe par LE MÊME validateur, même code, mêmes prompts
+                    # que si l'output avait été réellement reçu.
+                    _verdict = None
+                    if body.get("ask"):
+                        try:
+                            from validator_client import validate as _vc
+                            _fake_exec = [{"node": c.get("noeud"), "status": "ok"}
+                                          for c in _caps_out]
+                            _out_txt = " | ".join(
+                                str(c.get("contenu") or "")[:600]
+                                for c in _caps_out)[:2500]
+                            _verdict = _vc(body["ask"], _wf, _fake_exec, _out_txt)
+                        except Exception:  # noqa: BLE001
+                            _verdict = None
                     self._send({"ok": True, "statut": _status,
                                 "captures": _caps_out,
                                 "envois_neutralises": _caps,
+                                "verdict_client": _verdict,
                                 "message": f"{len(_caps_out)} envoi(s) capturé(s) — "
                                            "rien n'est parti, voici ce qui SERAIT "
-                                           "arrivé."})
+                                           "arrivé, jugé comme si c'était reçu."})
                 finally:
                     try:
                         n8n_api(_url, _key2, "POST", f"/workflows/{_wid}/deactivate")
