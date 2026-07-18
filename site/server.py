@@ -4876,7 +4876,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         and _top.get("_score", 0) >= _sk.get("_score", 0) + 2:
                     log("Référence du marché « " + (_top.get("nom") or "")[:60]
                         + " » nettement plus proche que le squelette — elle guide.")
-                    skeleton = bloc_references(f"{ask} {answers}", 2)
+                    from catalogue_lib import bloc_facettes
+                    skeleton = (bloc_references(f"{ask} {answers}", 2)
+                                + bloc_facettes(f"{ask} {answers}"))
                     _sk = None
             if _sk:
                 skeleton = as_skeleton_block(_sk)
@@ -4890,7 +4892,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 from catalogue_lib import bloc_references, retrouver
                 _refs = retrouver(f"{ask} {answers}", 2)
                 if _refs:
-                    skeleton = bloc_references(f"{ask} {answers}", 2)
+                    from catalogue_lib import bloc_facettes
+                    skeleton = (bloc_references(f"{ask} {answers}", 2)
+                                + bloc_facettes(f"{ask} {answers}"))
                     log("Référence du marché trouvée « "
                         + (_refs[0].get("nom") or "")[:60]
                         + " » : sa structure réelle guide la construction.")
