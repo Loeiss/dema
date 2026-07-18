@@ -1703,14 +1703,17 @@ async function openModify(){
   let html='';
   // Ce que Fluxo peut corriger tout seul (champs, structure) — en langage HUMAIN
   if(fixable){
-    // lignes compréhensibles affichées telles quelles ; le jargon technique est REGROUPÉ
-    // en une seule ligne générique (l'utilisateur n'a pas à lire du code — retour du 18/07)
-    const nice=[], tech=[];
-    [...grp.structure, ...grp.remplir].forEach(t=>{ const h=humanizeIssue(t); if(h) nice.push(h); else tech.push(t); });
-    html+='<b style="font-size:15px">Petits réglages détectés, corrigeables en un clic :</b><ul class="clean" style="margin:8px 0 12px">';
-    nice.forEach(t=>html+='<li>'+esc(t)+'</li>');
-    if(tech.length) html+='<li>'+tech.length+' réglage'+(tech.length>1?'s':'')+' technique'+(tech.length>1?'s':'')+' interne'+(tech.length>1?'s':'')+' — on s\'en occupe automatiquement.</li>';
-    html+='</ul><button onclick="auditFix()">Corriger automatiquement</button>';
+    // AUCUNE liste technique visible (retour du 18/07 : « incompréhensible, ne sert à
+    // rien ») : une phrase simple + le bouton. Le détail vit replié, pour les curieux.
+    const n=grp.structure.length+grp.remplir.length;
+    const s=n>1?'s':'';
+    html+='<b style="font-size:15px">'+n+' petit'+s+' réglage'+s+' interne'+s+' détecté'+s+'</b>'
+      +'<p class="small" style="margin:4px 0 10px">Rien que vous ayez à comprendre ou à faire : on corrige et on re-vérifie pour vous.</p>'
+      +'<button onclick="auditFix()">Corriger automatiquement</button>'
+      +'<details style="margin-top:10px"><summary class="small" style="cursor:pointer;color:var(--muted)">Voir le détail technique</summary>'
+      +'<ul class="clean small" style="margin:8px 0 0;color:var(--muted)">'
+      +[...grp.structure, ...grp.remplir].map(t=>'<li>'+esc(humanizeIssue(t)||t)+'</li>').join('')
+      +'</ul></details>';
   } else {
     html+='<b class="ok">✓ Structure et champs complets, rien à corriger ici.</b>';
   }
