@@ -4858,6 +4858,18 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 skeleton = as_skeleton_block(_sk)
                 log(f"Squelette prouvé trouvé « {_sk.get('name')} » : on part d'un graphe "
                     "qui s'exécute déjà, on l'adapte à votre demande.")
+            else:
+                # CATALOGUE COMPLET (9 155 templates différenciés) : sans squelette
+                # certifié, le template le plus proche du marché GUIDE la structure
+                # (chaîne de nœuds réelle + points d'attention). Optimisation n°1
+                # post-référence v1 — mesurée contre elle.
+                from catalogue_lib import bloc_references, retrouver
+                _refs = retrouver(f"{ask} {answers}", 2)
+                if _refs:
+                    skeleton = bloc_references(f"{ask} {answers}", 2)
+                    log("Référence du marché trouvée « "
+                        + (_refs[0].get("nom") or "")[:60]
+                        + " » : sa structure réelle guide la construction.")
         except Exception:  # noqa: BLE001
             skeleton = ""
         shape = _shape_block(sources or [])

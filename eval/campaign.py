@@ -149,6 +149,10 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
             row["validator"] = VALIDATOR_VERSION
             row["exigences_ko"] = [e["exigence"] for e in _v["exigences"]
                                    if e["verdict"] == "echec"][:4]
+            # TOUTES les exigences avec verdict+preuve (le 1er run de référence n'a
+            # pas su dire POURQUOI 19 conditionnels — l'instrument doit tout garder)
+            row["exigences"] = [{"e": e["exigence"][:60], "v": e["verdict"],
+                                 "p": e["preuve"][:80]} for e in _v["exigences"]][:8]
         except Exception:  # noqa: BLE001
             pass
         # CONTRÔLE PRÊT-POUR-PROD (statique) : les classes que le test dynamique ne
