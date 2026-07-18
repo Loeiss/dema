@@ -905,6 +905,14 @@ function stopBuild(){
 async function build(){
   if(credits<=0){ toast('Crédits épuisés : rechargez pour construire une nouvelle automatisation.'); location.href='credits.html'; return; }
   if(!window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
+  // une AUTRE construction tourne encore ? On ne peut en suivre qu'une : on propose
+  // d'annuler la première (vrai stop serveur) avant de lancer celle-ci
+  try{ const ab=JSON.parse(localStorage.fluxo_activeBuild||'null');
+    if(ab && ab.job && ab.job!==window._job && Date.now()-(ab.ts||0)<30*60*1000){
+      if(!confirm('Une construction est déjà en cours (« '+(ab.name||'Automatisation')+' »). L\'annuler et lancer celle-ci à la place ?')) return;
+      api('cancel',{job:ab.job}).catch(()=>{});
+      localStorage.removeItem('fluxo_activeBuild');
+    } }catch(e){}
   const seq = (window._buildSeq = (window._buildSeq||0) + 1);   // identifiant de CE build
   window._isModify=false; window._buildResult=null; window._imported=false; _creditsBefore=credits;
   window._source=null; window._deployedOnce=false;   // NOUVELLE automatisation = NOUVEAU workflow n8n (vu en réel : le build #20 a écrasé le #19)
@@ -1766,7 +1774,15 @@ function dismissResume(){}
 // cessé de construire. C'est ce qui permet de naviguer librement pendant la création.
 const _activeBuild=(()=>{ try{ const a=JSON.parse(localStorage.fluxo_activeBuild||'null');
   return (a && a.job && Date.now()-(a.ts||0) < 30*60*1000) ? a : null; }catch(e){ return null; } })();
-if(_activeBuild && !new URLSearchParams(location.search).get('demo')){
+// on ne REPREND le build en cours QUE si l'utilisateur revient « pour voir ».
+// S'il arrive pour CRÉER autre chose (idée tapée, bouton + Créer -> ?new=1, run à
+// rouvrir), on le laisse faire : le build continue côté serveur et reste accessible
+// via la bannière « Workflow en cours » de Mes automatisations. (retour du 18/07)
+const _newParam=!!new URLSearchParams(location.search).get('new');
+const _wantsNew=_newParam || !!localStorage.fluxo_seed_ask || !!localStorage.fluxo_resumeId;
+const _resumingBuild=_activeBuild && !_wantsNew && !new URLSearchParams(location.search).get('demo');
+if(_newParam) localStorage.removeItem('fluxo_wizard');   // « + Créer » = vraie page blanche
+if(_resumingBuild){
   window._runName=_activeBuild.name||'Automatisation';
   const _abSeq=(window._buildSeq=(window._buildSeq||0)+1);
   setTimeout(()=>{
@@ -1778,7 +1794,7 @@ if(_activeBuild && !new URLSearchParams(location.search).get('demo')){
 
 // si on arrive depuis "Mes automatisations", ouvrir directement le run choisi
 const resumeId=localStorage.fluxo_resumeId;
-if(resumeId && !_activeBuild){
+if(resumeId && !_resumingBuild){
   localStorage.removeItem('fluxo_resumeId');
   const r=allRuns().find(x=>x.id===resumeId);
   if(r){ window._result=r; window._runName=r.name;
@@ -1799,7 +1815,7 @@ if(new URLSearchParams(location.search).get('demo')){
 
 // si on arrive de l'accueil avec une idée déjà tapée, on la reprend et on saute à « Décrire »
 const _seed=localStorage.fluxo_seed_ask;
-if(_seed && !resumeId && !_activeBuild){
+if(_seed && !resumeId && !_resumingBuild){
   localStorage.removeItem('fluxo_seed_ask');
   localStorage.removeItem('fluxo_wizard');   // NOUVELLE automatisation : la mémoire du parcours repart à zéro
   setTimeout(()=>{ if($('ask')){ $('ask').value=_seed; } show(2); },30);
@@ -1810,7 +1826,7 @@ if(_seed && !resumeId && !_activeBuild){
 // Résultat retrouve tout, même après un rechargement de page.
 (function(){
   if(new URLSearchParams(location.search).get('demo')) return;
-  if(_seed) return;   // nouvelle automatisation : rien à restaurer
+  if(_seed || _newParam) return;   // nouvelle automatisation : rien à restaurer
   const w=loadWizard(); if(!w) return;
   setTimeout(()=>{ try{
     if(w.ask && $('ask') && !$('ask').value) $('ask').value=w.ask;
@@ -1838,7 +1854,7 @@ fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},
       if(saved && Object.keys(saved).length){
         profile=saved; fillProfile('#profileForm', profileDefs, profile);
         // activité déjà connue : on saute l'étape métier au démarrage à froid
-        if(!resumeId && !_seed && !_activeBuild){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
+        if(!resumeId && !_seed && !_resumingBuild){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
       }
     });
   });
