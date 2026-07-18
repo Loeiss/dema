@@ -83,6 +83,8 @@ def retrouver(ask: str, k: int = 2) -> list[dict]:
             sc += 1.0
         if e.get("certifie"):
             sc += 1.0
+        elif e.get("argent"):
+            sc += 0.6    # niveau ARGENT : propre statiquement, jamais exécuté
         if sc >= 4.0:
             scored.append((sc, e))
     scored.sort(key=lambda x: (-x[0], -(x[1].get("vues") or 0)))
@@ -102,7 +104,10 @@ def bloc_references(ask: str, k: int = 2) -> str:
     out = ["\n\n=== RÉFÉRENCES DU MARCHÉ (guide de structure — points d'attention "
            "à RESPECTER, ne PAS copier aveuglément) ==="]
     for e in refs:
-        statut = "CERTIFIÉ (exécuté vert)" if e.get("certifie") else "non certifié"
+        statut = ("CERTIFIÉ (exécuté vert)" if e.get("certifie")
+                  else "ARGENT — propre statiquement, JAMAIS exécuté : adapte ET "
+                       "vérifie chaque configuration" if e.get("argent")
+                  else "non certifié")
         out.append(f"— « {e.get('nom')} » [{statut}, {e.get('taille')} nœuds, "
                    f"déclencheur {e.get('declencheur')}]")
         if e.get("chaine"):
