@@ -400,11 +400,23 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
         if _gerr:
             # erreur de NIVEAU WORKFLOW (configuration, nœud fautif inconnu) : elle doit
             # compter comme un échec de barrière, jamais finir en « not_run » silencieux
+            _gmsg = str(_gerr.get("message") or _gerr)[:160]
+            _gml = _gmsg.lower()
+            # même déclassification que par nœud : ressource NOMMÉE du client absente
+            # du banc, ou compte manquant -> « à connecter », pas un échec moteur
+            # (rapport-bis 19/07 : « The resource ... could not be found » arrivait
+            # par CE chemin global et restait rouge).
+            _gstatus = "error"
+            if any(h in _gml for h in _CRED_HINTS) or any(h in _gml for h in
+                    ("channel_not_found", "can not get sheet",
+                     "the resource you are requesting could not be found")):
+                _gstatus = "needs_account"
+                _gmsg = "ressource/compte du client absent du banc (légitime en "                         "production) : " + _gmsg[:110]
             nodes_report.append({
                 "node": run.get("lastNodeExecuted") or "(workflow)",
-                "status": "error",
-                "msg": "erreur globale d'exécution : "
-                       + str(_gerr.get("message") or _gerr)[:160]})
+                "status": _gstatus,
+                "msg": ("erreur globale d'exécution : " if _gstatus == "error" else "")
+                       + _gmsg})
         for name, runs in (run.get("runData") or {}).items():
             if name == "Fluxo Live Webhook":
                 continue
