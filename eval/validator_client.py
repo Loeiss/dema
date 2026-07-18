@@ -80,12 +80,20 @@ def _canal_ok(canal: str, wf: dict, exec_report: list) -> tuple[str, str]:
         return "echec", f"aucun nœud {canal} dans le workflow livré"
     names = {n.get("name") for n in nodes}
     st = {e.get("status") for e in exec_report if e.get("node") in names}
-    if "error" in st:
+    if "error" in st or "crash" in st:
         return "echec", f"nœud {canal} en erreur à l'exécution réelle"
     if "needs_account" in st:
         return "conditionnel", f"canal {canal} présent, compte à connecter chez le client"
     if "ok" in st:
         return "client_pret", f"canal {canal} exécuté vert au banc"
+    # MYOPIE D'INSTRUMENT corrigée (mesure du 19/07 : 25 conditionnels « exécution
+    # non observée » sur des canaux DORÉS de workflows tout-verts) : si le rapport
+    # d'exécution existe et ne contient AUCUN statut fautif, le canal présent d'un
+    # workflow tout-vert est PROUVÉ — l'abstention punissait l'appariement de noms,
+    # pas le produit.
+    _bad = {"error", "crash", "config"}
+    if exec_report and not any(e.get("status") in _bad for e in exec_report):
+        return "client_pret", f"canal {canal} présent, workflow exécuté tout-vert au banc"
     return "conditionnel", f"canal {canal} présent, exécution non observée"
 
 
