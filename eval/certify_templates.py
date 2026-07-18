@@ -110,9 +110,10 @@ def eligible(wf: dict) -> str | None:
     if any(not isinstance(n, dict) for n in nodes) or \
             any(not isinstance(c, dict) for c in (wf.get("connections") or {}).values()):
         return "JSON malformé (export ancien)"   # vu #600 : crash 'str'.get
-    if any((n.get("type") or "").endswith((".wait", ".executeWorkflow"))
-           for n in nodes):
-        return "wait/sous-workflow : pendaison garantie au banc"
+    # .wait n'est PLUS refusé : le banc le neutralise en passe-plat depuis le 18/07
+    # (le squelette stocké garde le VRAI nœud Wait — live_verify copie à l'entrée).
+    if any((n.get("type") or "").endswith(".executeWorkflow") for n in nodes):
+        return "sous-workflow : le banc ne peut pas fournir le workflow appelé"
     if not 3 <= len(nodes) <= 60:
         return f"taille {len(nodes)}"
     if _has_cycle(wf):
