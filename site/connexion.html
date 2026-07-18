@@ -35,7 +35,7 @@ if(localStorage.fluxo_user){ location.replace('projets.html'); }</script>
     <input type="password" id="pass" placeholder="Mot de passe" style="margin-bottom:16px">
     <button style="width:100%" onclick="mailLogin()">Continuer par mail</button>
 
-    <p class="small" style="margin-top:18px">En continuant, vous acceptez nos <a href="securite.html">conditions</a> et notre politique de données.</p>
+    <p class="small" style="margin-top:18px">En continuant, vous acceptez nos <a href="conditions.html">conditions</a> et notre <a href="conditions.html#confidentialite">politique de données</a>.</p>
   </div>
 </div>
 
@@ -64,7 +64,10 @@ if(localStorage.fluxo_user){ location.replace('projets.html'); }</script>
 <script>
 function done(who){
   localStorage.fluxo_user = who;
-  if(!localStorage.credits) localStorage.credits = 8000;
+  // Nouveau compte : de quoi construire UNE automatisation d'essai (≈500 crédits),
+  // pas un stock de crédits gratuits (décision 18/07 : limiter le risque d'abus,
+  // la vraie vitrine gratuite illimitée reste la démo ?demo=1).
+  if(!localStorage.credits) localStorage.credits = 500;
   // affiliation : l'inscription via un lien ?ref=... crédite le parrain
   try{
     const pending = localStorage.fluxo_ref_pending;

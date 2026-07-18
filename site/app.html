@@ -77,10 +77,18 @@
       <p class="muted" style="margin:8px 0 6px">C'est la seule validation qu'on vous demande. Les comptes à connecter vous seront indiqués à la fin, une fois l'automatisation prête.</p>
       <div class="notice" id="plan" style="white-space:pre-wrap;line-height:1.7"></div>
     </div>
-    <div class="card" id="sourcesCard" hidden>
-      <h3>Vérification des sources de données</h3>
-      <p class="muted" style="margin:8px 0 12px" id="sourcesIntro"></p>
-      <div id="sourcesList"></div>
+    <div class="card" id="n8nGate" hidden>
+      <h3>Connectez votre n8n</h3>
+      <p class="muted" style="margin:8px 0 14px">On lit les comptes déjà connectés dans votre n8n pour adapter l'automatisation (moins de branchements à faire de votre côté), et on pourra l'installer en un clic à la fin.</p>
+      <label class="small">Adresse de votre n8n</label>
+      <input type="text" id="gateUrl" placeholder="https://votre-espace.app.n8n.cloud" style="margin:6px 0 12px">
+      <label class="small">Clé API n8n <span class="muted">(dans n8n : Réglages → API → Créer une clé)</span></label>
+      <input type="password" id="gateKey" autocomplete="off" placeholder="n8n_api_..." style="margin:6px 0 6px">
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:10px">
+        <button onclick="gateConnect()">Connecter et construire</button>
+        <a class="small muted" style="cursor:pointer" onclick="gateSkip()">Continuer sans connecter</a>
+      </div>
+      <div id="gateMsg" class="small" style="margin-top:8px"></div>
     </div>
     <div style="display:flex;gap:12px">
       <button onclick="build()">C'est bien ça, construisez</button>
@@ -141,7 +149,7 @@
         <a class="link-btn" id="dlClient" href="#" onclick="exportClient(event)">Livrer au client</a>
         <button class="link-btn" onclick="toggleGuide()">Aide au branchement</button>
         <button class="secondary" onclick="backToChat()">Revenir à la conversation</button>
-        <button class="secondary" onclick="repairReal()">Vérifier et réparer</button>
+        <button class="secondary" id="repairBtn" hidden onclick="repairReal()">Vérifier et réparer</button>
         <button class="primary" onclick="document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'})">Déployer</button>
       </div>
     </div>
@@ -163,7 +171,7 @@
           <div id="modifyDiag" style="margin-top:14px"></div>
         </div>
         <div id="substancePanel" class="card" style="margin:14px 0 0;background:var(--accent-soft)" hidden></div>
-        <div id="guide" class="notice" style="white-space:pre-wrap;margin-top:14px" hidden></div>
+        <div id="guide" class="notice" style="white-space:pre-wrap;margin-top:14px;max-height:340px;overflow:auto" hidden></div>
       </div>
       <div class="studio-right">
         <div id="modules"></div>
@@ -178,24 +186,20 @@
     <div class="card">
       <h3 id="deployTitle">Déployer dans votre espace n8n</h3>
       <p class="muted" style="margin:8px 0 14px" id="deployDesc">Connectez votre n8n : on y installe l'automatisation et on l'active. C'est ensuite <b>n8n</b> qui affiche les vraies fenêtres d'autorisation (Google, Slack...), déjà validées par ces services.</p>
-      <label class="small">Adresse de votre n8n</label>
-      <input type="text" id="n8nUrl" placeholder="https://votre-espace.app.n8n.cloud" style="margin:6px 0 12px">
-      <label class="small">Clé API n8n <span class="muted">(dans n8n : Réglages → API → Créer une clé)</span></label>
-      <input type="text" id="n8nKey" placeholder="n8n_api_..." style="margin:6px 0 14px">
+      <div id="connStatus" class="small" style="margin:0 0 12px" hidden></div>
+      <div id="connFields">
+        <label class="small">Adresse de votre n8n</label>
+        <input type="text" id="n8nUrl" placeholder="https://votre-espace.app.n8n.cloud" style="margin:6px 0 12px">
+        <label class="small">Clé API n8n <span class="muted">(dans n8n : Réglages → API → Créer une clé)</span></label>
+        <input type="password" id="n8nKey" autocomplete="off" placeholder="n8n_api_..." style="margin:6px 0 14px">
+        <p class="small muted" style="margin:0 0 12px">Cette connexion est enregistrée dans votre navigateur et réutilisée partout (déploiement, import, vérification). Gérable dans <a href="profil.html">votre profil → Plateformes</a>.</p>
+      </div>
       <button id="deployBtn" onclick="deploy()">Installer et activer</button>
       <div id="deployResult" class="notice" style="margin-top:14px" hidden></div>
     </div>
-
-    <div class="card">
-      <h3>Ou emporter vers Make ou Zapier</h3>
-      <p class="muted" style="margin:8px 0 14px">Votre automatisation est construite au format n8n. Vous pouvez aussi la transposer. On reste honnête sur ce qui marche automatiquement et ce qui se règle à la main.</p>
-      <div class="btn-row" style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="primary" onclick="makeDeploy()">Créer dans mon Make</button>
-        <button class="secondary" onclick="exportMake()">Télécharger le scénario Make</button>
-        <button class="secondary" onclick="exportZapier()">Guide de montage Zapier</button>
-      </div>
-      <div id="exportOut" style="margin-top:14px"></div>
-    </div>
+    <!-- Make/Zapier : retirés du parcours client pour l'instant (décision 16/07 : focus n8n).
+         Les fonctions exportMake/makeDeploy/exportZapier restent dans le code, prêtes à rebrancher. -->
+    <div id="exportOut" hidden></div>
   </div>
 
 </div>
@@ -229,7 +233,7 @@
 <script src="chooser.js"></script>
 <script>
 if(!localStorage.fluxo_user){ location.href = 'connexion.html'; }
-let credits = +(localStorage.credits || 8000);
+let credits = +(localStorage.credits || 500);
 let profile = {}, answers = {};
 const fmt = n => n.toLocaleString('fr-FR') + ' crédits';
 let _creditsBefore=credits;
@@ -403,15 +407,22 @@ let qDefs=[];
 async function askQuestions(){
   const ask=$('ask').value.trim();
   if(ask.length<12){ toast('Décrivez un peu plus votre besoin.'); return; }
-  spend(20); show(3);
+  if(credits<20){ toast('Crédits épuisés : rechargez pour créer une nouvelle automatisation.'); location.href='credits.html'; return; }
+  show(3);
   $('questions').innerHTML='<span class="spin"></span>Préparation des questions...';
-  const d=await api('questions',{ask, profile});
+  // on ne débite les 20 crédits QUE si le moteur a vraiment répondu (jamais payer pour un échec)
+  let d; try{ d=await api('questions',{ask, profile}); }catch(e){ d=null; }
+  if(!d || (!d.questions && !d.text)){
+    $('questions').innerHTML='<div class="notice"><b>Notre moteur n\'a pas répondu.</b> Rien ne vous a été facturé. <a style="cursor:pointer" onclick="askQuestions()">Réessayer</a></div>';
+    return;
+  }
+  spend(20);
   if(d.questions){
     qDefs=d.questions;
     $('questions').innerHTML=d.questions.map((q,i)=>optionBlock(q,i,true)).join('');
   } else {
     qDefs=[];
-    $('questions').innerHTML=`<div style="white-space:pre-wrap;font-size:15px">${d.text||'Erreur.'}</div><textarea id="answersText" rows="4" style="margin-top:12px" placeholder="Vos réponses..."></textarea>`;
+    $('questions').innerHTML=`<div style="white-space:pre-wrap;font-size:15px">${d.text}</div><textarea id="answersText" rows="4" style="margin-top:12px" placeholder="Vos réponses..."></textarea>`;
   }
 }
 function answersString(){
@@ -423,16 +434,17 @@ function answersString(){
 async function makePlan(){
   show(4);
   $('plan').innerHTML='<span class="spin"></span>Rédaction du plan...';
-  $('sourcesCard').hidden=true;
   const ask=$('ask').value, answers=answersString();
-  // plan + reality-check des sources EN PARALLÈLE (on interroge vraiment les sources)
+  // plan + reality-check des sources EN PARALLÈLE. Le check des sources reste ACTIF
+  // (il nourrit la génération avec la vraie forme des données) mais ne s'affiche plus :
+  // côté client il créait plus de confusion que de confiance (décision du 16/07).
   const [d, sc] = await Promise.all([
     api('plan',{ask, answers, profile}),
     api('source-check',{ask, answers}).catch(()=>({sources:[]}))  // ne bloque jamais le plan
   ]);
-  $('plan').textContent=d.text||d.error||'Erreur.';
+  if(d && d.text){ $('plan').textContent=d.text; }
+  else { $('plan').innerHTML='<b>Notre moteur n\'a pas répondu.</b> Rien ne vous a été facturé pour cette étape. <a style="cursor:pointer" onclick="makePlan()">Réessayer</a>'; }
   window._sources=(sc&&sc.sources)||[];   // gardées pour la génération (forme réelle des données)
-  renderSources(window._sources);
 }
 function renderSources(sources){
   if(!sources.length){ $('sourcesCard').hidden=true; return; }
@@ -544,6 +556,7 @@ function resetBuildStudio(first){
   if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
   const plan=$('plan').textContent.trim();
   if(plan) addBubble('ai', plan);
+  addBubble('ai','Je construis. Suivez l\'avancement dans « Progression » à droite — et dites-moi ici, à tout moment, un changement à prendre en compte : je l\'applique dès la fin de la construction.');
 }
 function addBubble(kind, text){
   const b=document.createElement('div'); b.className='bubble '+kind;
@@ -558,8 +571,7 @@ function renderProgress(log){
   const lines=(log||'').split(String.fromCharCode(10)).map(x=>x.trim()).filter(Boolean);
   $('buildlog').innerHTML=lines.map(l=>'<div class="logrow">'+esc(l)+'</div>').join('');
   $('buildlog').scrollTop=1e9;
-  for(let i=_logLines.length;i<lines.length;i++) addBubble('ai', lines[i]);
-  _logLines=lines;
+  _logLines=lines;   // le détail technique vit dans « Progression » ; le chat reste une conversation (plus de doublon)
 }
 function buildChatSend(){
   const t=$('buildMsg').value.trim(); if(!t) return;
@@ -636,6 +648,7 @@ async function runChatModify(instr, answers){
 // réparer » l'exécute sur données réelles, « Modifier » le change par message.
 function openImported(wf, sourceName){
   if(!wf || !wf.nodes || !wf.nodes.length){ toast('Ce fichier ne contient pas un workflow n8n valide.'); return; }
+  window._imported=true;   // un import n'a PAS été vérifié par un build -> le bouton « Vérifier et réparer » reste visible pour lui
   const d={ workflow: wf, modules: describeMods(wf), exec: [], guide:'', log:'',
             costs:{plan:0,gen:0,verif:0,fix:0,total:0} };
   window._buildResult=d; window._result=d;
@@ -752,9 +765,31 @@ function addBubbleHTML(kind, html){
   $('buildChat').appendChild(b); $('buildChat').scrollTop=1e9;
 }
 
+// ── Portail n8n : on demande la connexion AVANT de construire (le moteur lit les
+// comptes déjà branchés dans le n8n du client et adapte le workflow). Passable d'un
+// clic discret : personne n'est bloqué s'il n'a pas encore de n8n.
+function showN8nGate(){
+  const g=$('n8nGate'); g.hidden=false;
+  if(localStorage.fluxo_n8n_url && $('gateUrl') && !$('gateUrl').value) $('gateUrl').value=localStorage.fluxo_n8n_url;
+  g.scrollIntoView({behavior:'smooth'});
+}
+async function gateConnect(){
+  const url=$('gateUrl').value.trim(), key=$('gateKey').value.trim();
+  if(!url.startsWith('http')||!key){ $('gateMsg').textContent='Renseignez l\'adresse et la clé API.'; return; }
+  $('gateMsg').innerHTML='<span class="spin"></span> Vérification de la connexion...';
+  let d; try{ d=await api('n8n-list',{n8n_url:url, api_key:key}); }catch(e){ d=null; }
+  if(!d||!d.ok){ $('gateMsg').textContent='Connexion impossible : '+(((d&&d.error)||'vérifiez l\'adresse et la clé.')); return; }
+  localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
+  $('gateMsg').textContent=''; $('n8nGate').hidden=true; window._n8nGateOk=true;
+  build();
+}
+function gateSkip(){ window._n8nGateOk=true; $('n8nGate').hidden=true; build(); }
+
 async function build(){
+  if(credits<=0){ toast('Crédits épuisés : rechargez pour construire une nouvelle automatisation.'); location.href='credits.html'; return; }
+  if(!window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
   const seq = (window._buildSeq = (window._buildSeq||0) + 1);   // identifiant de CE build
-  window._isModify=false; window._buildResult=null; _creditsBefore=credits;
+  window._isModify=false; window._buildResult=null; window._imported=false; _creditsBefore=credits;
   window._source=null; window._deployedOnce=false;   // NOUVELLE automatisation = NOUVEAU workflow n8n (vu en réel : le build #20 a écrasé le #19)
   show(5); resetBuildStudio(true); startTimer();
   window._runName=cleanName(runName());
@@ -825,6 +860,17 @@ async function attachSourceKeys(n8nUrl, n8nKey, wf){
   }
   return msgs;
 }
+// connexion n8n déjà enregistrée -> on l'affiche en clair SANS exposer la clé
+// (champs repliés, « changer » les rouvre). La clé ne s'affiche plus jamais en clair.
+function updateConnUI(){
+  if(!$('connStatus')) return;
+  const url=$('n8nUrl').value.trim(), key=$('n8nKey').value.trim();
+  const ok=url.startsWith('http') && !!key;
+  $('connFields').hidden=ok;
+  $('connStatus').hidden=!ok;
+  if(ok) $('connStatus').innerHTML='✓ Connecté à <b>'+esc(_hostOf(url)||url)+'</b> · <a style="cursor:pointer" onclick="showConnFields()">changer</a>';
+}
+function showConnFields(){ $('connFields').hidden=false; $('connStatus').hidden=true; }
 async function deploy(){
   const url=$('n8nUrl').value.trim(), key=$('n8nKey').value.trim();
   if(!url.startsWith('http')||!key){ toast('Renseignez l\'adresse de votre n8n et votre clé API.'); return; }
@@ -1103,7 +1149,9 @@ function addGraphZoom(box, inner){
   let z=1; const bar=document.createElement('div'); bar.className='g-zoom';
   bar.innerHTML='<button class="ghost" data-z="-">−</button><button class="ghost" data-z="fit">Ajuster</button><button class="ghost" data-z="+">+</button>';
   box.parentNode.insertBefore(bar, box);
-  const apply=()=>{ inner.style.transform='scale('+z+')'; inner.style.transformOrigin='top left'; box.style.height=(inner.offsetHeight*z+20)+'px'; };
+  // hauteur PLAFONNÉE : un grand workflow défile DANS le panneau au lieu d'étirer la page
+  const MAXH=560;
+  const apply=()=>{ inner.style.transform='scale('+z+')'; inner.style.transformOrigin='top left'; box.style.height=Math.min(inner.offsetHeight*z+20, MAXH)+'px'; };
   bar.addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b)return; const a=b.dataset.z;
     if(a==='-') z=Math.max(.4,z-.1); else if(a==='+') z=Math.min(1.4,z+.1);
     else z=Math.min(1,(box.clientWidth-24)/inner.offsetWidth); apply(); });
@@ -1143,7 +1191,8 @@ function showResult(d, opts){
   const _cn=document.getElementById('crumbName'); if(_cn) _cn.textContent=window._runName;
   opts = opts || {};
   show(6);
-  $('modifyPanel').hidden = true;                       // referme le panneau de modif
+  $('repairBtn').hidden = !window._imported;            // visible seulement pour un import (un build est déjà vérifié pendant la construction)
+  openModify();                                          // le panneau « que voulez-vous changer ? » est TOUJOURS ouvert : demander un changement est le geste normal ici
   const keepId = (d && d.id) || (window._result && window._result.id);
   window._result = Object.assign({}, d, keepId ? {id:keepId} : {});
   if('source' in d) window._source = d.source;          // persiste à travers les modifs
@@ -1187,6 +1236,7 @@ function showResult(d, opts){
   if(src){ $('n8nUrl').value=src.n8n_url; $('n8nKey').value=src.api_key; }
   else { if(localStorage.fluxo_n8n_url) $('n8nUrl').value=localStorage.fluxo_n8n_url;
          if(localStorage.fluxo_n8n_key) $('n8nKey').value=localStorage.fluxo_n8n_key; }
+  updateConnUI();   // connexion connue -> « Connecté à ... », la clé n'apparaît plus en clair
   // mode "mise à jour en place" si le workflow vient de n8n
   if(src && src.id){
     $('deployTitle').textContent='Mettre à jour dans votre n8n';

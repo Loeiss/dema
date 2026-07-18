@@ -29,8 +29,10 @@
       <a data-s="prefs">Préférences</a>
       <a data-s="secu">Sécurité</a>
       <a data-s="abo">Abonnement et crédits</a>
-      <a data-s="api">Accès API</a>
-      <a data-s="affil">Programme d'affiliation</a>
+      <!-- Accès API et Affiliation : masqués tant qu'ils ne sont pas réels (décision 16/07,
+           les sections existent plus bas, il suffira de remettre ces deux liens) -->
+      <a data-s="api" hidden>Accès API</a>
+      <a data-s="affil" hidden>Programme d'affiliation</a>
     </nav>
   </aside>
 
@@ -99,15 +101,15 @@
     <section data-p="secu" hidden>
       <h2>Sécurité</h2>
       <div class="card">
-        <b style="font-size:15px">Mot de passe</b>
-        <p class="muted" style="margin:6px 0 12px">Modifiez votre mot de passe régulièrement.</p>
-        <button class="secondary" onclick="alert('Modification du mot de passe, disponible au lancement.')">Changer le mot de passe</button>
+        <b style="font-size:15px">Mot de passe <span class="small muted">· bientôt disponible</span></b>
+        <p class="muted" style="margin:6px 0 12px">La gestion du mot de passe arrive avec les comptes complets, au lancement.</p>
+        <button class="secondary" disabled style="opacity:.5;cursor:not-allowed">Changer le mot de passe</button>
       </div>
       <div class="card">
-        <b style="font-size:15px">Double authentification (2FA)</b>
-        <p class="muted" style="margin:6px 0 12px">Ajoutez une couche de sécurité supplémentaire à votre compte.</p>
-        <label class="switch"><input type="checkbox" id="f2fa" onchange="toggle2fa()"> Activer la double authentification</label>
-        <div id="f2faZone" class="notice" style="margin-top:12px" hidden>Scannez le QR code avec votre application (Google Authenticator, Authy...). <span class="small">Configuration réelle disponible au lancement.</span></div>
+        <b style="font-size:15px">Double authentification (2FA) <span class="small muted">· bientôt disponible</span></b>
+        <p class="muted" style="margin:6px 0 12px">Une couche de sécurité supplémentaire pour votre compte, disponible au lancement.</p>
+        <label class="switch" style="opacity:.5"><input type="checkbox" id="f2fa" disabled> Activer la double authentification</label>
+        <div id="f2faZone" class="notice" style="margin-top:12px" hidden></div>
       </div>
     </section>
 
@@ -120,8 +122,9 @@
         <div class="bar"><div class="fill" id="fill"></div></div>
       </div>
       <div class="card">
-        <div class="costline"><span>Formule</span><span>Pro · 50 € / mois</span></div>
+        <div class="costline"><span>Formule</span><span>Pro · 29 € / mois</span></div>
         <div class="costline"><span>Crédits inclus</span><span>8 000 / mois</span></div>
+        <div class="costline"><span>Recharge</span><span>5 € les 1 000 crédits</span></div>
         <div class="costline"><span>Renouvellement</span><span>le 1er du mois</span></div>
         <div style="margin-top:14px;display:flex;gap:10px"><button onclick="alert('Paiement disponible au lancement.')">Recharger</button><button class="secondary" onclick="resetCredits()">Réinitialiser (démo)</button></div>
       </div>
