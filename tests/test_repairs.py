@@ -178,3 +178,18 @@ def test_splitout_source():
     assert not any(l["node"] == "Séparer"
                    for l in wf["connections"]["Trig"]["main"][0])
     assert idem_fix.fix_splitout_source(wf) == 0   # idempotent
+
+
+def test_v4_accented_refs():
+    from validator import validate
+    wf = {"nodes": [
+        _n("Créer résumé", "n8n-nodes-base.code",
+           {"jsCode": "return [{json:{a:1}}];"}),
+        _n("Envoi", "n8n-nodes-base.set",
+           {"assignments": {"assignments": [
+               {"id": "1", "name": "x",
+                "value": "={{ $('Créer résumé').first().json.a }}", "type": "string"}]}})],
+        "connections": {"Créer résumé": {"main": [[{"node": "Envoi", "type": "main", "index": 0}]]}}}
+    fant = [i for i in validate(wf, {"n8n-nodes-base.code", "n8n-nodes-base.set"})
+            if "n'existe pas" in str(i.get("detail", ""))]
+    assert fant == [], f"faux positifs accents: {fant}"

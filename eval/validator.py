@@ -120,7 +120,11 @@ def validate(wf: dict, catalog: set[str] | None = None) -> list[dict]:
                                "fixable": False})
 
     # V4 expression references to nonexistent nodes
-    blob_per_node = {n.get("name"): json.dumps(n.get("parameters", {}))
+    # ensure_ascii=False : sans lui, « Créer » devient Cr\u00e9er dans le blob et
+    # CHAQUE référence $('nom accentué') est flaguée fantôme à tort (rapport Léo
+    # 19/07 : « quasi chaque build » — les noms français ont presque tous un accent).
+    blob_per_node = {n.get("name"): json.dumps(n.get("parameters", {}),
+                                               ensure_ascii=False)
                      for n in nodes}
     for nm, blob in blob_per_node.items():
         for ref in set(re.findall(r"\$\(\s*['\"]([^'\"]+)['\"]\s*\)", blob)):
