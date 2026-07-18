@@ -1115,8 +1115,20 @@ async function poll(job, seq){
   if(!d || d.error===undefined && !('log' in d)){
     // job inconnu du serveur (redémarré ?) : on n'attend pas dans le vide indéfiniment
     window._noJob=(window._noJob||0)+1;
-    if(window._noJob>4){ window._noJob=0; stopTimer(false); $('buildSpin').style.display='none';
+    if(window._noJob>2){ window._noJob=0; stopTimer(false); $('buildSpin').style.display='none';
       try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
+      if($('buildStop')) $('buildStop').hidden=true;
+      // le build est peut-être simplement DÉJÀ FINI (terminé dans un autre onglet, ou
+      // serveur relancé après la fin) : si l'automatisation est dans la liste, on bascule
+      // en Conversation dessus (message + Aperçu) au lieu d'un faux écran de construction
+      const saved=allRuns().find(r=>r.name===(window._runName||'') && r.workflow);
+      if(saved){
+        window._result=saved; window._buildResult=saved; window._runName=saved.name;
+        if('source' in saved) window._source=saved.source;
+        $('buildChat').innerHTML='';   // le chat de reprise était vide -> accueil propre
+        backToChat();
+        return;
+      }
       addBubble('ai','Le serveur a redémarré pendant la construction, elle n\'a pas pu aboutir. Relancez depuis le Plan — rien ne vous a été facturé.'); return; }
     setTimeout(()=>poll(job, seq),2000); return; }
   window._noJob=0;
@@ -1155,7 +1167,22 @@ async function poll(job, seq){
     // MODIFICATION depuis le studio : on retourne directement au studio de résultat
     if(isMod){ if(d.error){ showResult(d,{modified:true, failed:true}); } else { saveRun(d,{update:true}); showResult(d,{modified:true}); } window._isModify=false; return; }
     // CONSTRUCTION : on RESTE sur l'écran, l'aperçu se remplit, le déploiement s'ouvre au clic
-    if(d.error){ addBubble('ai', d.error); $('buildTitle').textContent='À revoir'; return; }
+    if(d.error){
+      // reprise d'un suivi périmé (« interrompu ») alors que l'automatisation est DÉJÀ
+      // enregistrée -> le build était simplement fini : Conversation, pas un faux échec
+      if(window._resumedFromActive){
+        window._resumedFromActive=false;
+        const saved=allRuns().find(r=>r.name===(window._runName||'') && r.workflow);
+        if(saved){
+          window._result=saved; window._buildResult=saved; window._runName=saved.name;
+          if('source' in saved) window._source=saved.source;
+          $('buildChat').innerHTML='';   // accueil propre (le chat de reprise était vide)
+          backToChat();
+          return;
+        }
+      }
+      addBubble('ai', d.error); $('buildTitle').textContent='À revoir'; return; }
+    window._resumedFromActive=false;
     window._buildResult=d; saveRun(d,{});
     $('buildTitle').textContent = d.gate_off ? 'Prête (garantie partielle)' : 'Prête';
     if(d.gate_off){ addBubble('ai','⚠️ Attention : cette automatisation n\'a PAS pu être exécutée pour de vrai avant livraison ('+d.gate_off+'). Elle est vérifiée sur la structure seulement — la garantie complète ne s\'applique pas à ce build.'); }
@@ -1838,6 +1865,7 @@ if(_newParam) localStorage.removeItem('fluxo_wizard');   // « + Créer » = vra
 if(_resumingBuild){
   window._runName=_activeBuild.name||'Automatisation';
   const _abSeq=(window._buildSeq=(window._buildSeq||0)+1);
+  window._resumedFromActive=true;   // si ce job s'avère fini/perdu, on basculera en Conversation
   setTimeout(()=>{
     show(5); resetBuildStudio(false); startTimer(_activeBuild.ts);   // chrono d'ORIGINE, pas remis à zéro
     addBubble('ai','Je reprends : la construction a continué pendant votre absence.');
