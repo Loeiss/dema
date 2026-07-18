@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SITE = pathlib.Path(__file__).parent
 EVAL = SITE.parent / "eval"
+DATA = SITE.parent / "data"
 sys.path.insert(0, str(EVAL))
 os.environ.setdefault("OPENROUTER_API_KEY",
                       (SITE.parent / ".env").read_text()
@@ -5569,6 +5570,29 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         j["dry_run"] = _dr
                         log(f"Test à blanc : {len(_dr.get('captures') or [])} envoi(s) "
                             "capturé(s) chez vous — rien n'est parti.")
+                        # PREUVE DE TERRAIN (question utilisateur 19/07) : l'exécution
+                        # chez le client fait progresser le SYSTÈME — on retient quels
+                        # SERVICES ont tourné en vrai et le verdict, JAMAIS ses données
+                        # (ni credentials, ni contenus, ni destinataires).
+                        try:
+                            _svcs = sorted({(n.get("type") or "").split(".")[-1]
+                                            for n in wf.get("nodes") or []
+                                            if n.get("credentials")})
+                            _rec = {"ts": int(time.time()),
+                                    "services": _svcs[:10],
+                                    "statut": _dr.get("statut"),
+                                    "verdict": (_dr.get("verdict_client") or {}).get("verdict"),
+                                    "captures": len(_dr.get("captures") or [])}
+                            with open(DATA / "field_proofs.jsonl", "a") as _fp:
+                                _fp.write(json.dumps(_rec, ensure_ascii=False) + "\n")
+                            # build prouvé VERT sur le terrain -> promotion squelette
+                            # (même chemin que les verts du banc, drapeau auto)
+                            if _dr.get("statut") == "success" and \
+                                    (_rec.get("verdict") in ("client_pret", None)):
+                                from skeleton_lib import store_skeleton_auto
+                                store_skeleton_auto(ask, wf, max_lib=250)
+                        except Exception:  # noqa: BLE001
+                            pass
                 except Exception:  # noqa: BLE001
                     pass
         except Exception:  # noqa: BLE001
