@@ -13,10 +13,11 @@
     if(user){
       // badge d'espace : on VOIT qu'on travaille dans l'organisation (cliquable -> réglages)
       const org = String(localStorage.fluxo_org||'').replace(/[<>&"]/g,'').slice(0,32);
+      // « Sécurité » quitte le nav principal (rien à y faire pendant la création) :
+      // il vit dans le menu du compte + le footer (décision du 18/07)
       links.innerHTML =
         (org ? `<a class="org-chip" href="profil.html" title="Espace de travail : ${org}">⌂ ${org}</a>` : '')+
         `<a href="projets.html"${act('projets.html')}>Mes automatisations</a>`+
-        `<a href="securite.html"${act('securite.html')}>Sécurité</a>`+
         `<a href="credits.html" class="credits" id="credits">${credits} crédits</a>`+
         `<span class="account" style="cursor:pointer;position:relative">
            <span class="av-mini">${(user[0]||'?').toUpperCase()}</span>
@@ -24,7 +25,7 @@
              <div class="acct-head"><b>${(localStorage.fluxo_name||user.split('@')[0])}</b><div class="small">${user}</div></div>
              <a href="profil.html">Mon profil</a>
              <a href="credits.html">Crédits et abonnement</a>
-             <a href="profil.html#affil">Programme d'affiliation</a>
+             <a href="securite.html">Sécurité et données</a>
              <a class="danger" id="logoutBtn">Se déconnecter</a>
            </div></span>`;
       const wrap = links.querySelector('.account'), menu = wrap.querySelector('.acct-menu');

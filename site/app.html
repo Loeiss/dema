@@ -67,7 +67,7 @@
       <h3>Quelques précisions</h3>
       <p class="muted" style="margin:8px 0 14px">Cochez, ou écrivez votre propre réponse dans « Autre ».</p>
       <div id="questions"></div>
-      <div style="margin-top:14px"><button onclick="makePlan()">Voir le plan</button></div>
+      <div id="qActions" style="margin-top:14px" hidden><button onclick="makePlan()">Voir le plan</button></div>
     </div>
   </div>
 
@@ -94,7 +94,7 @@
       <label class="small">Nom de l'automatisation <span class="muted">(modifiable, c'est lui qui apparaîtra partout)</span></label>
       <input type="text" id="runNameInput" placeholder="Ex : Veille concurrence quotidienne" maxlength="60" style="margin:6px 0 0;max-width:460px">
     </div>
-    <div style="display:flex;gap:12px">
+    <div id="planActions" style="display:flex;gap:12px" hidden>
       <button onclick="build()">C'est bien ça, construisez</button>
       <button class="secondary" onclick="show(3)">Modifier mes réponses</button>
     </div>
@@ -107,7 +107,7 @@
         <span class="small" id="timer">0:00</span>
       </div>
       <div class="btn-row">
-        <button class="ghost" id="buildStop" hidden onclick="stopBuild()">Arrêter</button>
+        <button class="secondary" id="buildStop" hidden onclick="stopBuild()">Arrêter la construction</button>
         <button class="primary" id="buildDeploy" hidden onclick="finishToStudio()">Ouvrir le déploiement</button>
       </div>
     </div>
@@ -281,13 +281,19 @@ function renderCosts(c){
     if(c.fix_n) bits.push(c.fix_n+' réparation'+(c.fix_n>1?'s':''));
     $('cMeta').textContent=bits.join(' · ');
   }
-  // barre de progression pilotée par les VRAIES phases (plus de « Finalisation » qui bloque)
-  let pct=25, lbl='Génération…';
-  if(c.gen_done){ pct=58; lbl='Vérification sur données réelles…'; }
-  if(c.verif_done){ pct=88; lbl='Réparations et finalisation…'; }
-  if(c.fix_done){ pct=100; lbl='Terminé'; }
-  if($('progfill')) $('progfill').style.width=pct+'%';
+  // les VRAIES phases relèvent le PLAFOND de la barre (qui, elle, avance en continu
+  // dans le timer — jamais de saut brutal ni de barre figée) + jalons dans le chat
+  let ceil=55, lbl='Génération de votre automatisation...';
+  if(c.gen_done){ ceil=82; lbl='Exécution de chaque étape sur données réelles...'; }
+  if(c.verif_done){ ceil=96; lbl='Réparations et finalisation...'; }
+  if(c.fix_done){ ceil=100; lbl='Terminé'; _pctNow=100; if($('progfill')) $('progfill').style.width='100%'; }
+  window._pctCeil=Math.max(window._pctCeil||0, ceil);
   if($('progLabel')) $('progLabel').textContent=lbl;
+  // jalons visibles : l'utilisateur SENT que ça avance, sans jargon technique
+  if(c.gen_done && !window._mileGen){ window._mileGen=true;
+    addBubble('ai','✓ La structure de votre automatisation est prête. Je l\'exécute maintenant, étape par étape, sur de vraies données.'); }
+  if(c.verif_done && !window._mileVerif){ window._mileVerif=true;
+    addBubble('ai','✓ Exécution réelle terminée. J\'applique les dernières réparations et je finalise.'); }
 }
 const $ = id => document.getElementById(id);
 function autoGrow(el){ el.style.height='auto'; el.style.height=Math.min(el.scrollHeight,160)+'px'; }
@@ -360,9 +366,9 @@ function optChanged(inp){
   // option qui promet une valeur à fournir (« une adresse que je vous donnerai », « mes
   // propres mots-clés », « un canal spécifique »...) : on ouvre le champ libre TOUT DE
   // SUITE pour la saisir — sinon la vraie valeur n'arrivait jamais au moteur
-  if(inp.checked && /donnerai|préciser|préciserai|indiquerai|communiquerai|fournirai|vous donne|à définir|mes propres|personnalis|spécifique|de mon choix|que je choisi|au choix|autre chose|particuli/i.test(inp.value)){
+  if(inp.checked && /donnerai|préciser|préciserai|indiquerai|communiquerai|fournirai|vous donne|à définir|mes propres|personnalis|personnel|spécifique|de mon choix|que je choisi|au choix|autre chose|particuli|adresse|e-?mail|gmail|numéro|téléphone|canal|mon compte|entreprise|équipe/i.test(inp.value)){
     const qb=inp.closest('.qblock'), f=qb && qb.querySelector('.otherField');
-    if(f){ f.hidden=false; f.placeholder='Précisez ici la valeur exacte (adresse, mots-clés, nom du canal...)'; f.focus(); }
+    if(f){ f.hidden=false; f.placeholder='Précisez ici la valeur exacte (ex : l\'adresse email, les mots-clés, le canal...)'; f.focus(); }
   }
   styleOpts();
 }
@@ -443,10 +449,12 @@ async function askQuestions(){
     qDefs=wPrev.qDefs; show(3);
     $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
     if(wPrev.answers) fillProfile('#questions', qDefs, wPrev.answers);
+    $('qActions').hidden=false;
     return;
   }
   if(credits<20){ toast('Crédits épuisés : rechargez pour créer une nouvelle automatisation.'); location.href='credits.html'; return; }
   show(3);
+  $('qActions').hidden=true;   // « Voir le plan » n'apparaît que quand les questions sont là
   $('questions').innerHTML='<span class="spin"></span>Préparation des questions...';
   // on ne débite les 20 crédits QUE si le moteur a vraiment répondu (jamais payer pour un échec)
   let d; try{ d=await api('questions',{ask, profile}); }catch(e){ d=null; }
@@ -465,6 +473,7 @@ async function askQuestions(){
     qDefs=[];
     $('questions').innerHTML=`<div style="white-space:pre-wrap;font-size:15px">${d.text}</div><textarea id="answersText" rows="4" style="margin-top:12px" placeholder="Vos réponses..."></textarea>`;
   }
+  $('qActions').hidden=false;   // questions prêtes -> le bouton apparaît
 }
 function answersString(){
   if(qDefs.length){ const r=collect('#questions',qDefs); return Object.entries(r).map(([k,v])=>`${k}: ${v}`).join(' | '); }
@@ -476,6 +485,7 @@ async function makePlan(){
   show(4);
   if(qDefs.length) saveWizard({answers: collect('#questions', qDefs)});   // réponses conservées pour le retour arrière
   if($('runNameInput') && !$('runNameInput').value) $('runNameInput').value=cleanName(runName());   // nom proposé, modifiable
+  $('planActions').hidden=true;   // « C'est bien ça, construisez » n'apparaît que quand le plan EST là
   $('plan').innerHTML='<span class="spin"></span>Rédaction du plan...';
   const ask=$('ask').value, answers=answersString();
   // plan + reality-check des sources EN PARALLÈLE. Le check des sources reste ACTIF
@@ -485,7 +495,7 @@ async function makePlan(){
     api('plan',{ask, answers, profile}),
     api('source-check',{ask, answers}).catch(()=>({sources:[]}))  // ne bloque jamais le plan
   ]);
-  if(d && d.text){ $('plan').textContent=d.text; saveWizard({plan:d.text}); }
+  if(d && d.text){ $('plan').textContent=d.text; saveWizard({plan:d.text}); $('planActions').hidden=false; }
   else { $('plan').innerHTML='<b>Notre moteur n\'a pas répondu.</b> Rien ne vous a été facturé pour cette étape. <a style="cursor:pointer" onclick="makePlan()">Réessayer</a>'; }
   window._sources=(sc&&sc.sources)||[];   // gardées pour la génération (forme réelle des données)
 }
@@ -557,20 +567,26 @@ async function verifySourceKey(idx){
 }
 
 // ---- Construction ----
-let _timer=null, _t0=0;
-function startTimer(){
-  _t0=Date.now();
-  const phases=[[0,'Recherche d\'exemples vérifiés...'],[30,'Génération...'],
-                [60,'Vérification structurelle...'],[85,'Finalisation...']];
+let _timer=null, _t0=0, _pctNow=0;
+// baseTs : reprendre un build en cours NE remet PAS le chrono à zéro (on passe
+// l'heure de départ d'origine, notée dans fluxo_activeBuild — retour du 18/07)
+function startTimer(baseTs){
+  _t0=baseTs||Date.now();
   _timer=setInterval(()=>{
     const s=Math.floor((Date.now()-_t0)/1000);
     $('timer').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
-    if(window._realCosts) return;   // dès que les coûts RÉELS arrivent, ils pilotent la barre
-    // avant les premiers coûts réels : barre indéterminée douce (pas de faux crédits)
-    const pct=Math.min(22, Math.round(100*(1-Math.exp(-s/15))));
-    $('progfill').style.width=pct+'%';
-    let lbl=phases[0][1]; phases.forEach(p=>{ if(pct>=p[0]) lbl=p[1]; });
-    $('progLabel').textContent=lbl;
+    // la barre AVANCE TOUJOURS un peu — jamais figée, jamais l'impression d'un bug.
+    // Elle tend vers le plafond de la phase en cours (relevé par les coûts réels).
+    const ceil=window._pctCeil||30;
+    if(_pctNow<ceil && $('progfill')){
+      _pctNow=Math.min(ceil, _pctNow+Math.max(0.12,(ceil-_pctNow)*0.025));
+      $('progfill').style.width=_pctNow.toFixed(1)+'%';
+    }
+    if(!window._realCosts && $('progLabel')){
+      $('progLabel').textContent = s<8 ? 'Recherche d\'exemples vérifiés proches de votre besoin...'
+        : s<45 ? 'Génération de votre automatisation...'
+        : 'Génération toujours en cours — les automatisations riches prennent quelques minutes...';
+    }
   },500);
 }
 function stopTimer(done){
@@ -588,7 +604,8 @@ function runName(){
 let _logLines=[], _buildDone=false, _queuedChange='';
 function resetBuildStudio(first){
   _logLines=[]; _buildDone=false; window._previewShown=false; window._keysAsked=false;
-  window._realCosts=false;
+  window._realCosts=false; _pctNow=0; window._pctCeil=30; window._mileGen=window._mileVerif=false;
+  if($('progfill')) $('progfill').style.width='0%';
   $('buildSpin').style.display=''; $('buildTitle').textContent='Construction';
   $('buildDeploy').hidden=true; $('buildChat').innerHTML='';
   $('buildlog').innerHTML=''; $('buildGraph').innerHTML='';
@@ -685,6 +702,8 @@ function chatModifyGo(btn, qid){
 // relance la progression SANS toucher au chat ni au bouton déploiement
 function resetBuildProgress(title){
   _logLines=[]; _buildDone=false; window._previewShown=false; window._realCosts=false;
+  _pctNow=0; window._pctCeil=30; window._mileGen=window._mileVerif=false;
+  if($('progfill')) $('progfill').style.width='0%';
   $('buildSpin').style.display=''; $('buildTitle').textContent=title||'Modification en cours';
   $('buildlog').innerHTML='';
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
@@ -1744,7 +1763,7 @@ if(_activeBuild && !new URLSearchParams(location.search).get('demo')){
   window._runName=_activeBuild.name||'Automatisation';
   const _abSeq=(window._buildSeq=(window._buildSeq||0)+1);
   setTimeout(()=>{
-    show(5); resetBuildStudio(false); startTimer();
+    show(5); resetBuildStudio(false); startTimer(_activeBuild.ts);   // chrono d'ORIGINE, pas remis à zéro
     addBubble('ai','Je reprends : la construction a continué pendant votre absence.');
     window._job=_activeBuild.job; poll(_activeBuild.job, _abSeq);
   }, 80);
@@ -1792,9 +1811,10 @@ if(_seed && !resumeId && !_activeBuild){
       qDefs=w.qDefs;
       $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
       if(w.answers) fillProfile('#questions', qDefs, w.answers);
+      $('qActions').hidden=false;
       window._maxStep=Math.max(window._maxStep||1,3);
     }
-    if(w.plan){ $('plan').textContent=w.plan; window._maxStep=Math.max(window._maxStep||1,4); }
+    if(w.plan){ $('plan').textContent=w.plan; $('planActions').hidden=false; window._maxStep=Math.max(window._maxStep||1,4); }
     if(w.name && $('runNameInput') && !$('runNameInput').value) $('runNameInput').value=w.name;
     // rend le fil d'étapes cliquable jusqu'à la plus haute étape restaurée
     document.querySelectorAll('.step').forEach(s=>{ const k=+s.dataset.s;
