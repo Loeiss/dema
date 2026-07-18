@@ -150,6 +150,8 @@ def lint(wf: dict) -> list[dict]:
                     import re as _re2
                     _keys = set(k.lower() for k in _re2.findall(
                         r"[{,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", _code))
+                    _keys -= {"json"}                 # enrobage n8n, pas une donnée
+                    _keys = {k for k in _keys if len(k) > 1}   # variables d'une lettre
                     if _keys and _keys <= _TECH:
                         _tech_only = True
             if _tech_only:
