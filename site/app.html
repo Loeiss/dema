@@ -353,7 +353,7 @@ function optionBlock(q, i, withOther){
   // (choix unique = on décoche simplement les autres réponses de la question)
   const clean = q.opts.filter(o=>String(o).trim().toLowerCase()!=='autre');   // pas de double « Autre »
   const opts = clean.map(o=>`<label class="opt"><input type="checkbox" ${q.multi?'':'data-single="1"'} name="q${i}" value="${o.replace(/"/g,'&quot;')}" onchange="optChanged(this)">${o}</label>`).join('');
-  const other = withOther ? `<label class="opt"><input type="checkbox" onchange="const f=this.closest('.qblock').querySelector('.otherField'); f.hidden=!this.checked; if(this.checked)f.focus(); styleOpts()">Autre</label>` : '';
+  const other = withOther ? `<label class="opt"><input type="checkbox" onchange="otherToggled(this)">Autre</label>` : '';
   const field = withOther ? `<input type="text" class="otherField" data-i="${i}" placeholder="Précisez votre réponse..." hidden style="margin-top:10px">` : '';
   return `<div class="qblock" style="margin-bottom:18px"><b style="font-size:15px">${q.q}</b>
     <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px">${opts}${other}</div>${field}</div>`;
@@ -363,12 +363,25 @@ function optChanged(inp){
   if(inp.checked && inp.dataset.single){
     document.querySelectorAll(`input[name="${inp.name}"]`).forEach(x=>{ if(x!==inp) x.checked=false; });
   }
-  // option qui promet une valeur à fournir (« une adresse que je vous donnerai », « mes
-  // propres mots-clés », « un canal spécifique »...) : on ouvre le champ libre TOUT DE
-  // SUITE pour la saisir — sinon la vraie valeur n'arrivait jamais au moteur
-  if(inp.checked && /donnerai|préciser|préciserai|indiquerai|communiquerai|fournirai|vous donne|à définir|mes propres|personnalis|personnel|spécifique|de mon choix|que je choisi|au choix|autre chose|particuli|adresse|e-?mail|gmail|numéro|téléphone|canal|mon compte|entreprise|équipe/i.test(inp.value)){
-    const qb=inp.closest('.qblock'), f=qb && qb.querySelector('.otherField');
-    if(f){ f.hidden=false; f.placeholder='Précisez ici la valeur exacte (ex : l\'adresse email, les mots-clés, le canal...)'; f.focus(); }
+  // TOUTE réponse cochée ouvre le champ de précision (optionnel) : fini les listes de
+  // mots-clés qui ratent des cas (« les comptes que j'ai listés », « mon adresse »...).
+  // Le curseur s'y place tout seul quand la réponse EXIGE clairement une valeur.
+  const qb=inp.closest('.qblock'), f=qb && qb.querySelector('.otherField');
+  if(f){
+    const anyChecked=[...qb.querySelectorAll('input[type="checkbox"]')].some(x=>x.checked);
+    if(anyChecked && f.hidden){ f.hidden=false; f.placeholder='Précisez ici si besoin (noms exacts, adresses, comptes, mots-clés...)'; }
+    if(!anyChecked && !f.value.trim()) f.hidden=true;   // tout décoché et rien d'écrit -> on replie
+    if(inp.checked && /donnerai|préciser|indiquerai|fournirai|à définir|listé|liste|que j'ai|mes |mon |ma |adresse|e-?mail|gmail|numéro|téléphone|canal|comptes?|spécifique|personnalis|personnel/i.test(inp.value)) f.focus();
+  }
+  styleOpts();
+}
+// case « Autre » : ne replie le champ que si RIEN d'autre n'est coché et qu'il est vide
+function otherToggled(box){
+  const qb=box.closest('.qblock'), f=qb && qb.querySelector('.otherField');
+  if(f){
+    const anyOther=[...qb.querySelectorAll('input')].some(x=>x!==box && x.checked);
+    f.hidden = !box.checked && !anyOther && !f.value.trim();
+    if(box.checked) f.focus();
   }
   styleOpts();
 }
