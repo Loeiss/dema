@@ -137,7 +137,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
         # VALIDATEUR CLIENT v1 (juge FIGÉ — décision du 18/07) : le verdict
         # représentatif de la réalité livrée, versionné pour comparabilité.
         try:
-            from validator import VALIDATOR_VERSION, validate
+            from validator_client import VALIDATOR_VERSION, validate
             _DELIV = (".gmail", ".slack", ".telegram", ".googlesheets", ".notion")
             _types = {n.get("name"): (n.get("type") or "").lower()
                       for n in (d.get("workflow") or {}).get("nodes") or []}
