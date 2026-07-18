@@ -2555,6 +2555,17 @@ def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
                    # pour un artefact propre ; un artefact périmé est mis à niveau)
     except Exception:  # noqa: BLE001
         pass
+    # GARDIEN : si le client a installé « Fluxo Gardien », chaque workflow déployé
+    # lui est relié (settings.errorWorkflow) -> les erreurs en production remontent
+    # et les classes connues se réparent automatiquement. Idée utilisateur 18/07.
+    try:
+        _st, _gl = n8n_api(url, key, "GET", "/workflows?limit=100")
+        for _w in ((_gl.get("data") or []) if _st == 200 else []):
+            if str(_w.get("name")) == "Fluxo Gardien":
+                wf.setdefault("settings", {})["errorWorkflow"] = str(_w.get("id"))
+                break
+    except Exception:  # noqa: BLE001
+        pass
     try:
         _idx = _client_cred_index(url, key)
         if _fix_service_substitution(wf, _idx):
@@ -5902,6 +5913,29 @@ class H(BaseHTTPRequestHandler):
                                 ("log", "done", "costs", "workflow", "modules",
                                  "guide", "changes", "error", "exec", "live",
                                  "escalated", "preview")})
+            elif p == "/api/heal":
+                # GARDIEN (idée utilisateur 18/07) : un workflow en erreur chez le
+                # client est envoyé ici ; les VIEILLES erreurs (classes fermées) se
+                # réparent DÉTERMINISTIQUEMENT, sans LLM, sans secret. Stateless.
+                _wfh = body.get("workflow") or {}
+                if isinstance(_wfh, str):
+                    try:
+                        _wfh = json.loads(_wfh)
+                    except Exception:  # noqa: BLE001
+                        _wfh = {}
+                _err = str(body.get("error") or "")[:300]
+                try:
+                    _nrep = _deterministic_reheal(_wfh)
+                except Exception:  # noqa: BLE001
+                    _nrep = 0
+                self._send({"workflow": _wfh, "reparations": _nrep,
+                            "connu": bool(_nrep),
+                            "message": ("Réparation automatique appliquée "
+                                        f"({_nrep} correction(s) déterministe(s))."
+                                        if _nrep else
+                                        "Erreur non reconnue par les classes fermées "
+                                        "— signalée, aucune modification."),
+                            "erreur_recue": _err})
             elif p == "/api/diagnose":
                 self._send({"issues": diagnose(body.get("workflow") or {})})
             elif p == "/api/source-check":

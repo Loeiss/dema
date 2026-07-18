@@ -29,6 +29,7 @@ _FR_EN = {
     "relance": ("follow", "reminder"), "relances": ("follow", "reminders"),
     "tableur": ("sheet", "sheets"), "feuille": ("sheet",),
     "courriel": ("email",), "mail": ("email", "gmail"), "email": ("gmail",),
+    "emails": ("gmail", "email"), "mails": ("gmail",),
     "quotidien": ("daily",), "hebdomadaire": ("weekly",),
     "réunion": ("meeting",), "rendez": ("appointment", "booking", "calendar"),
     "candidature": ("application", "applicant"), "recrutement": ("hiring", "recruitment"),
@@ -125,7 +126,9 @@ _OUT_NODES = ("gmail", "slack", "telegram", "googlesheets", "notion", "googledoc
 
 def facettes(entry: dict) -> dict:
     """Décompose la chaîne d'un template en facettes a/b/c/d."""
-    ch = [t for t in (entry.get("chaine") or "").split(">") if t]
+    # la chaîne garde la casse d'origine (scheduleTrigger, googleSheets) : tout
+    # en minuscules sinon « trigger »/« googlesheets » ne matchent jamais (vu au test)
+    ch = [t.lower() for t in (entry.get("chaine") or "").split(">") if t]
     decl = next((t for t in ch if "trigger" in t or t == "webhook"), "manuel")
     # position : un même type (sheets) est SOURCE en amont, SORTIE en aval
     mid = len(ch) / 2 or 1
@@ -153,12 +156,18 @@ def retrouver_par_facettes(ask: str, contexte: str = "", k: int = 1) -> dict:
     score = {f: 0.0 for f in best}
     for e in _entries():
         fx = facettes(e)
-        sc_d = (2.0 if recur and "scheduletrigger" in fx["declencheur"] else 0.0) \
-            + (1.0 if e.get("certifie") else 0.0)
+        # déclencheur : si la demande est récurrente, SEULS les templates planifiés
+        # concourent (calibrage : une démo manuelle certifiée gagnait à tort)
+        if recur and "scheduletrigger" not in fx["declencheur"] \
+                and "cron" not in fx["declencheur"]:
+            sc_d = 0.0
+        else:
+            sc_d = (2.0 if recur else 0.5) + (0.5 if e.get("certifie") else 0.0)
         sc_s = sum(2.0 for s in fx["sources"] if s in q or s[:5] in q or s in mots)
         sc_o = sum(2.0 for s in fx["sorties"] if s in q or s[:5] in q or s in mots)
         sc_t = 0.5 * len(mots & set(e.get("mots_cles") or []))
-        for f, sc in (("declencheur", sc_d + sc_t / 2), ("sources", sc_s + sc_t / 2),
+        _d_tot = 0.0 if (recur and sc_d == 0.0) else sc_d + sc_t / 2
+        for f, sc in (("declencheur", _d_tot), ("sources", sc_s + sc_t / 2),
                       ("transformations", sc_t), ("sorties", sc_o + sc_t / 2)):
             if sc > score[f]:
                 score[f] = sc
