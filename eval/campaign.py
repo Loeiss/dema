@@ -138,7 +138,13 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
         # représentatif de la réalité livrée, versionné pour comparabilité.
         try:
             from validator import VALIDATOR_VERSION, validate
-            _v = validate(c["prompt"], d.get("workflow") or {}, ex, "")
+            _DELIV = (".gmail", ".slack", ".telegram", ".googlesheets", ".notion")
+            _types = {n.get("name"): (n.get("type") or "").lower()
+                      for n in (d.get("workflow") or {}).get("nodes") or []}
+            _out = " | ".join(e.get("sample", "") for e in ex
+                              if e.get("sample")
+                              and _types.get(e.get("node"), "").endswith(_DELIV))[:2500]
+            _v = validate(c["prompt"], d.get("workflow") or {}, ex, _out)
             row["client"] = _v["verdict"]
             row["validator"] = VALIDATOR_VERSION
             row["exigences_ko"] = [e["exigence"] for e in _v["exigences"]

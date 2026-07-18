@@ -170,6 +170,10 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             needs_account.add(n.get("name", ""))
         # RESSOURCES DORÉES : un sélecteur laissé vide (choix client au déploiement)
         # est rempli avec la ressource de TEST pour que l'exécution puisse être jugée.
+        # TELEGRAM : le chatId des templates appartient à leurs AUTEURS (inexistant
+        # pour notre bot -> « chat not found »). Au banc, TOUJOURS le chat doré.
+        if t.endswith(".telegram") and res.get("telegramChatId"):
+            p["chatId"] = str(res["telegramChatId"])
         if t.endswith(".slack") and _rl_empty(p.get("channelId")) and res.get("slackChannelId"):
             p["select"] = "channel"
             p["channelId"] = {"__rl": True, "mode": "id", "value": res["slackChannelId"]}
@@ -410,7 +414,17 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
             else:
                 status = "ok" if n_items else "empty"
                 msg = f"{n_items} item(s) réel(s)"
-            nodes_report.append({"node": name, "status": status, "msg": msg})
+            entry = {"node": name, "status": status, "msg": msg}
+            # ÉCHANTILLON du contenu réellement produit (pour le validateur client :
+            # juger la FORME exige le texte livré, pas juste « 1 item réel »)
+            if status == "ok":
+                try:
+                    _it0 = next(it for o in outs for it in (o or []) if it)
+                    entry["sample"] = json.dumps(
+                        _it0.get("json", _it0), ensure_ascii=False)[:600]
+                except Exception:  # noqa: BLE001
+                    pass
+            nodes_report.append(entry)
         ran_names = {r["node"] for r in nodes_report}
         for n in wf["nodes"]:
             if n["name"] in ran_names or n["name"] == "Fluxo Live Webhook":
