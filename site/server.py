@@ -5466,6 +5466,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     "ré-appliquées sur le candidat final).")
             if _fix_trigger_intent(wf, ask):
                 log("Déclencheur manuel converti en planification (demande récurrente).")
+            try:
+                from idem_fix import fix_sheet_by_title
+                if fix_sheet_by_title(wf, ask):
+                    log("Classeur cité dans la demande : recherche par titre câblée "
+                        "(trouvé chez vous au déploiement).")
+            except Exception:  # noqa: BLE001
+                pass
         except Exception:  # noqa: BLE001
             pass
         bad, keymiss = _exec_split(report)
