@@ -132,6 +132,31 @@ def lint(wf: dict) -> list[dict]:
                 out.append({"sev": "haut", "cls": "config", "node": name,
                             "msg": "URL du nœud HTTP vide ou invalide -> « Invalid URL » "
                                    "garanti à l'exécution"})
+        # SHEET NOURRI DE MÉTADONNÉES (fichier Léo 19/07) : un append autoMap dont
+        # l'amont direct ne produit QUE des clés techniques (spreadsheetId, id, url...)
+        # écrit un tableau creux — les données réelles (liste produite ailleurs) ne
+        # l'atteignent jamais. Bloquant : la génération doit recâbler l'append sur les
+        # données, pas sur la chaîne d'identifiants.
+        if t.endswith(".googlesheets") and str(p.get("operation")) == "append" \
+                and (p.get("columns") or {}).get("mappingMode") == "autoMapInputData":
+            _TECH = {"spreadsheetid", "spreadsheeturl", "id", "name", "kind",
+                     "mimetype", "url", "webviewlink"}
+            _preds_c = _preds_of(wf, name)
+            _tech_only = False
+            for _pn in _preds_c:
+                _pnode = next((x for x in nodes if x.get("name") == _pn), None)
+                _code = str(((_pnode or {}).get("parameters") or {}).get("jsCode") or "")
+                if _code:
+                    import re as _re2
+                    _keys = set(k.lower() for k in _re2.findall(
+                        r"[{,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", _code))
+                    if _keys and _keys <= _TECH:
+                        _tech_only = True
+            if _tech_only:
+                out.append({"sev": "haut", "cls": "substance", "node": name,
+                            "msg": "le Sheet reçoit des identifiants techniques, pas les "
+                                   "données — recâbler l'append sur les éléments produits "
+                                   "(la liste), l'id du classeur passe en expression"})
         # 2) RETRY : tout appel HTTP externe sans réessai casse au premier 429/5xx/timeout.
         if _is_external_http(n) and not n.get("retryOnFail"):
             out.append({"sev": "moyen", "cls": "retry", "node": name,
