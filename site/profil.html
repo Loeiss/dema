@@ -236,14 +236,9 @@ const PLATFORMS=[
   {kind:'n8n', name:'n8n', tag:'Déploiement complet',
    desc:'Auto-hébergé ou n8n Cloud. Installation, vérification sur vos vraies données et mise à jour en place.',
    fields:[{k:'url',label:'Adresse de votre n8n',ph:'https://votre-espace.app.n8n.cloud'},
-           {k:'key',label:'Clé API n8n (Réglages → API)',ph:'n8n_api_...'}]},
-  {kind:'make', name:'Make', tag:'Connexion validée',
-   desc:'Jeton validé en direct contre l\'API Make. L\'export de scénario prêt-à-importer arrive.',
-   fields:[{k:'token',label:'Jeton d\'API Make (Make : Profil → API)',ph:'Jeton API Make'},
-           {k:'zone',label:'Zone Make',type:'select',opts:['eu2','eu1','us1','us2']}]},
-  {kind:'zapier', name:'Zapier', tag:'Export guidé',
-   desc:'Zapier n\'a pas d\'API publique pour créer des Zaps : pas de déploiement automatique possible. Fluxo produit un guide de montage pas à pas.',
-   fields:[]}
+           {k:'key',label:'Clé API n8n (Réglages → API)',ph:'n8n_api_...'}]}
+  // Make et Zapier retirés du parcours client (décision 16/07 : focus n8n).
+  // Pour les rebrancher, restaurer ici leurs deux entrées (voir l'historique git).
 ];
 function platforms(){ try{ return JSON.parse(localStorage.fluxo_platforms||'{}'); }catch(e){ return {}; } }
 function savePlatforms(o){ localStorage.fluxo_platforms=JSON.stringify(o); }

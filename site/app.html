@@ -299,18 +299,24 @@ function spend(n){ credits = Math.max(0, credits - n); refreshCredits(); }
 refreshCredits();
 
 function show(n){
+  // on retient la PLUS HAUTE étape atteinte : on peut revenir en arrière PUIS re-avancer
+  // (avant : une fois revenu à l'étape 2, impossible de re-cliquer « Résultat »)
+  window._maxStep=Math.max(window._maxStep||1, n);
   for(let i=1;i<=6;i++) $('p'+i).hidden = (i!==n);
   document.querySelectorAll('.step').forEach(s=>{
-    const k=+s.dataset.s; s.className='step'+(k<n?' done':k===n?' active':'');
-    s.title = k<n ? 'Revenir à cette étape' : '';
+    const k=+s.dataset.s;
+    s.className='step'+(k<n?' done':k===n?' active':'');
+    s.title = (k!==n && k<=(window._maxStep||1)) ? 'Aller à cette étape' : '';
+    s.style.cursor = (k!==n && k<=(window._maxStep||1)) ? 'pointer' : '';
   });
   window.scrollTo({top:0,behavior:'smooth'});
 }
-// fil d'étapes cliquable : on peut toujours REVENIR à une étape déjà passée
+// fil d'étapes cliquable : toute étape DÉJÀ ATTEINTE reste accessible, dans les deux sens
 document.querySelectorAll('.step').forEach(s=>{
   s.addEventListener('click', ()=>{
     const k=+s.dataset.s;
-    if(!s.classList.contains('done')) return;          // pas de saut en avant
+    if(k > (window._maxStep||1)) return;                                  // jamais atteinte -> pas de saut en avant
+    if(k===6 && !(window._result && window._result.workflow)) return;      // pas encore de résultat à montrer
     show(k);
   });
 });
@@ -340,6 +346,12 @@ function optChanged(inp){
   // choix unique : cocher une réponse décoche les autres (mais on peut tout décocher)
   if(inp.checked && inp.dataset.single){
     document.querySelectorAll(`input[name="${inp.name}"]`).forEach(x=>{ if(x!==inp) x.checked=false; });
+  }
+  // option du type « une adresse précise que je vous donnerai » : on ouvre le champ libre
+  // TOUT DE SUITE pour la donner — sinon la vraie valeur n'arrivait jamais au moteur
+  if(inp.checked && /donnerai|préciser|préciserai|indiquerai|communiquerai|fournirai|vous donne|à définir/i.test(inp.value)){
+    const qb=inp.closest('.qblock'), f=qb && qb.querySelector('.otherField');
+    if(f){ f.hidden=false; f.placeholder='Écrivez-la ici (ex : l\'adresse email exacte à utiliser)'; f.focus(); }
   }
   styleOpts();
 }
@@ -554,9 +566,9 @@ function resetBuildStudio(first){
   if($('cMeta')) $('cMeta').textContent=''; if($('cPlan')) $('cPlan').textContent='20 cr';
   pvTab('progress');
   if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
-  const plan=$('plan').textContent.trim();
-  if(plan) addBubble('ai', plan);
-  addBubble('ai','Je construis. Suivez l\'avancement dans « Progression » à droite — et dites-moi ici, à tout moment, un changement à prendre en compte : je l\'applique dès la fin de la construction.');
+  // PAS de re-collage du plan ici : il vient d'être validé à l'étape d'avant, le
+  // réafficher noyait le chat sous un pavé de texte (retour de test du 18/07).
+  addBubble('ai','C\'est parti, je construis votre automatisation — comptez 2 à 4 minutes. Dites-moi ici, à tout moment, un changement à prendre en compte : je l\'applique dès la fin. Le détail technique est dans « Progression », à droite.');
 }
 function addBubble(kind, text){
   const b=document.createElement('div'); b.className='bubble '+kind;
@@ -566,6 +578,10 @@ function addBubble(kind, text){
 function pvTab(t){
   document.querySelectorAll('.pv-tabs span').forEach(x=>x.classList.toggle('on',x.dataset.pv===t));
   $('pvProgress').hidden=(t!=='progress'); $('pvPreview').hidden=(t!=='preview');
+  // pendant la construction, l'aperçu n'existe pas encore : on l'explique au lieu de montrer du vide
+  if(t==='preview' && !_buildDone && !$('buildGraph').childElementCount){
+    $('buildGraph').innerHTML='<p class="small" style="padding:18px;color:var(--muted)">L\'aperçu s\'affiche à la fin de la construction : tant que l\'automatisation n\'est pas vérifiée, sa structure peut encore changer.</p>';
+  }
 }
 function renderProgress(log){
   const lines=(log||'').split(String.fromCharCode(10)).map(x=>x.trim()).filter(Boolean);
@@ -801,6 +817,9 @@ async function build(){
     n8n_url:localStorage.fluxo_n8n_url||'', api_key:localStorage.fluxo_n8n_key||''});
   if(seq !== window._buildSeq) return;   // un build plus récent a démarré pendant l'attente -> on abandonne celui-ci
   window._job=d.job;
+  // la construction SURVIT à la navigation : on note le job en cours, et si l'utilisateur
+  // va voir son profil (ou ferme l'onglet), on se raccroche au même job à son retour
+  try{ localStorage.fluxo_activeBuild=JSON.stringify({job:d.job, name:window._runName, ts:Date.now()}); }catch(e){}
   poll(d.job, seq);
 }
 // crée les credentials à CLÉ API dans n8n et les rattache aux étapes du workflow
@@ -914,21 +933,25 @@ async function poll(job, seq){
       addBubble('ai','La construction a été interrompue (connexion perdue). Vous pouvez relancer.'); return; }
     setTimeout(()=>poll(job, seq), 2000); return; }
   _pollFails=0;
-  if(!d || d.error===undefined && !('log' in d)){ setTimeout(()=>poll(job, seq),2000); return; }
+  if(!d || d.error===undefined && !('log' in d)){
+    // job inconnu du serveur (redémarré ?) : on n'attend pas dans le vide indéfiniment
+    window._noJob=(window._noJob||0)+1;
+    if(window._noJob>4){ window._noJob=0; stopTimer(false); $('buildSpin').style.display='none';
+      try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
+      addBubble('ai','Le serveur a redémarré pendant la construction, elle n\'a pas pu aboutir. Relancez depuis le Plan — rien ne vous a été facturé.'); return; }
+    setTimeout(()=>poll(job, seq),2000); return; }
+  window._noJob=0;
   try{
   renderProgress(d.log||'');
-  // APERÇU EN TEMPS RÉEL : dès que la structure est prête (avant la vérification), on la
-  // dessine nœud par nœud, et on demande les clés tout de suite (pendant que ça vérifie).
-  if(!d.done && !window._isModify && d.workflow && d.workflow.nodes && d.workflow.nodes.length && !window._previewShown){
-    window._previewShown=true;
-    $('buildTitle').textContent='Aperçu en direct';
-    pvTab('preview');
-    const wfp=d.workflow, modp=d.modules||[];
-    setTimeout(()=>{ try{ renderGraph(wfp, [], modp, 'buildGraph'); }catch(e){} }, 40);  // structure, statuts après
-    if(!window._keysAsked){ window._keysAsked=true; try{ askKeysInChat(d.workflow); }catch(e){} }
+  // L'APERÇU n'apparaît qu'à la FIN : pendant la construction l'IA peut encore tout
+  // réorganiser, montrer une structure provisoire faisait des « faux bonds » (test du 18/07).
+  // Les clés, elles, se demandent dès que la structure est connue (pendant que ça vérifie).
+  if(!d.done && !window._isModify && d.workflow && d.workflow.nodes && d.workflow.nodes.length && !window._keysAsked){
+    window._keysAsked=true; try{ askKeysInChat(d.workflow); }catch(e){}
   }
   if(d.costs){ renderCosts(d.costs); }
   if(d.done){ stopTimer(true); _buildDone=true; $('buildSpin').style.display='none';
+    try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
     if(d.costs){ const c=d.costs; const tot=(c.total!=null)?c.total:((c.plan||20)+(c.gen||0)+(c.verif||0)+(c.fix||0)); spend(tot); } refreshCredits();
     const isMod=window._isModify;
     // MODIFICATION lancée DEPUIS LA CONVERSATION : on RESTE dans le chat (historique
@@ -1048,6 +1071,11 @@ async function renderConnectors(wf){
   $('connList').innerHTML=html;
 }
 // étiquette technique d'un type de nœud
+// Un site qui renvoie 403/999 à notre TEST automatique n'est pas forcément cassé :
+// Reddit, LinkedIn & co bloquent les requêtes de test mais acceptent celles de n8n
+// (vu en réel le 18/07 : Reddit 403 au test, workflow parfait une fois déployé).
+// On l'affiche donc en « à confirmer », pas en erreur rouge.
+function isBlockedProbe(e){ return /HTTP\s*(403|999)|forbidden|anti[- ]?bot|cloudflare/i.test(String((e&&e.msg)||'')); }
 function nodeTag(t){ t=(t||'').toLowerCase();
   if(t.includes('scheduletrigger')||t.includes('cron')) return 'CRON';
   if(t.includes('webhook')) return 'HOOK';
@@ -1107,6 +1135,8 @@ function renderGraph(wf, exec, mods, boxId){
       let st='', corner='', extra='';
       if(e.status==='config'){ st='g-wait'; corner='<i class="g-corner g-corner-wait">•</i>';
         extra='<small class="g-wait-txt">à compléter : '+String(e.msg||'').replace(/</g,'&lt;').slice(0,80)+'</small>'; }
+      else if(BAD.includes(e.status) && isBlockedProbe(e)){ st='g-wait'; corner='<i class="g-corner g-corner-wait">•</i>';
+        extra='<small class="g-wait-txt">source protégée contre les tests automatiques — fonctionne souvent depuis votre n8n, à confirmer au premier vrai passage</small>'; }
       else if(BAD.includes(e.status)){ st='g-bad'; corner='<i class="g-corner g-corner-bad">!</i>';
         extra='<small class="g-err">'+String(e.msg||'étape à revoir').replace(/</g,'&lt;').slice(0,90)+'</small>'; }
       else if(e.status==='ok'){ st='g-ok'; corner='<i class="g-corner g-corner-ok">✓</i>'; }
@@ -1215,9 +1245,21 @@ function showResult(d, opts){
     }
   } else {
     // HONNÊTE : on ne dit "prête et vérifiée" QUE si l'exécution réelle est tout-OK.
+    // Nuance (18/07) : une source qui BLOQUE les tests automatiques (Reddit 403...) n'est
+    // pas une erreur du workflow — on la classe « à confirmer », pas « à revoir ».
     const ex=(d.exec||[]);
-    const bad=ex.filter(e=>['crash','empty','undefined','empty_field','error','config'].includes(e.status));
-    if(ex.length && bad.length){
+    const rawBad=ex.filter(e=>['crash','empty','undefined','empty_field','error','config'].includes(e.status));
+    const blocked=rawBad.filter(e=>e.status!=='config' && isBlockedProbe(e));
+    const bad=rawBad.filter(e=>!blocked.includes(e));
+    if(ex.length && !bad.length && blocked.length){
+      $('resTitle').textContent='✓ Prête — '+blocked.length+(blocked.length>1?' sources à confirmer':' source à confirmer')+' au premier passage';
+      $('resTitle').className='ok';
+      $('resDesc').textContent='Tout le reste est exécuté et vérifié sur vos vraies données. '+(blocked.length>1?'Ces sources ont':'Cette source a')+' refusé notre test automatique (protection anti-robot) : en pratique ça fonctionne généralement depuis votre n8n. Lancez l\'automatisation une fois après l\'installation pour confirmer.';
+      const b=$('modBanner'); b.style.display='flex'; b.style.flexDirection='column'; b.style.alignItems='stretch'; b.style.background='';
+      b.innerHTML='<b style="margin-bottom:6px">À confirmer au premier passage</b><ul class="clean" style="margin:0">'
+        +blocked.map(e=>'<li>• <b>'+String(e.node).replace(/</g,'&lt;')+'</b> — la source a bloqué notre test automatique</li>').join('')+'</ul>';
+    }
+    else if(ex.length && bad.length){
       $('resTitle').textContent='⚠ Automatisation construite, '+bad.length+(bad.length>1?' étapes à revoir':' étape à revoir');
       $('resTitle').className='';
       $('resDesc').textContent='On l\'a exécutée sur vos vraies données. La plupart fonctionne, mais certaines étapes ne sont pas encore complètes, détail ci-dessous. On ne vous dit pas « ça marche » tant que ce n\'est pas vrai.';
@@ -1493,22 +1535,28 @@ async function openModify(){
   iss.forEach(i=>grp[i.type||'structure'].push(i.text));
   const fixable=grp.remplir.length+grp.structure.length;
   let html='';
-  // Ce que Fluxo peut corriger tout seul (champs, structure)
+  // Ce que Fluxo peut corriger tout seul (champs, structure) — en langage HUMAIN
   if(fixable){
-    html+='<b style="font-size:15px">Ce qu\'on peut corriger et compléter automatiquement :</b><ul class="clean" style="margin:8px 0 12px">';
-    grp.structure.forEach(t=>html+=`<li>${t}</li>`);
-    grp.remplir.forEach(t=>html+=`<li>${t}</li>`);
-    html+='</ul><button onclick="auditFix()">Corriger et compléter automatiquement</button>';
+    html+='<b style="font-size:15px">Petits réglages détectés, corrigeables en un clic :</b><ul class="clean" style="margin:8px 0 12px">';
+    [...grp.structure, ...grp.remplir].forEach(t=>html+='<li>'+esc(humanizeIssue(t))+'</li>');
+    html+='</ul><button onclick="auditFix()">Corriger automatiquement</button>';
   } else {
     html+='<b class="ok">✓ Structure et champs complets, rien à corriger ici.</b>';
   }
-  // Ce qui se fait DANS n8n (autoriser les comptes), pas ici : purement informatif
-  if(grp.connecter.length){
-    html+='<div class="notice" style="margin-top:14px;font-size:13.5px"><b>À connecter vous-même dans n8n</b>, Fluxo ne peut pas le faire à votre place (l\'autorisation OAuth exige votre clic et votre mot de passe) :<ul class="clean" style="margin:6px 0 0">';
-    grp.connecter.forEach(t=>html+=`<li>${t}</li>`);
-    html+='</ul></div>';
-  }
+  // Le groupe « à connecter dans n8n » n'est PLUS affiché ici : la carte « Vos comptes »,
+  // juste en dessous, dit déjà la même chose — le doublon créait de la confusion, et un
+  // nœud HTTP y était marqué « compte à connecter » sans que ça ait de sens (test du 18/07).
   $('modifyDiag').innerHTML=html;
+}
+// textes techniques du diagnostic -> phrases compréhensibles par un non-technicien
+function humanizeIssue(t){
+  t=String(t||'').replace(/\\u([0-9a-fA-F]{4})/g,(m,h)=>String.fromCharCode(parseInt(h,16)));   // décode les é échappés
+  let m;
+  if((m=t.match(/expression référence \$\('(.+?)'\)/))) return 'Une étape fait référence à « '+m[1]+' » qui n\'existe plus dans l\'automatisation — on la recâble.';
+  if((m=t.match(/champ requis[^:]*:?\s*(\S+)/i))) return 'Un champ obligatoire est resté vide — on le complète.';
+  if(/code vide/i.test(t)) return 'Une étape de traitement est vide — on écrit son contenu.';
+  if(/n(œ|oe)ud inventé|type inconnu/i.test(t)) return 'Une étape utilise un module qui n\'existe pas — on la remplace par le bon.';
+  return t;
 }
 // mode AUDIT : corriger tous les problèmes détectés (pose d'abord les questions)
 function auditFix(){
@@ -1560,9 +1608,24 @@ function resumeLast(){
 }
 function dismissResume(){}
 
+// BUILD EN COURS : si on a quitté la page pendant une construction (profil, autre page,
+// onglet fermé...), on se raccroche au même job au retour — le serveur, lui, n'a jamais
+// cessé de construire. C'est ce qui permet de naviguer librement pendant la création.
+const _activeBuild=(()=>{ try{ const a=JSON.parse(localStorage.fluxo_activeBuild||'null');
+  return (a && a.job && Date.now()-(a.ts||0) < 30*60*1000) ? a : null; }catch(e){ return null; } })();
+if(_activeBuild && !new URLSearchParams(location.search).get('demo')){
+  window._runName=_activeBuild.name||'Automatisation';
+  const _abSeq=(window._buildSeq=(window._buildSeq||0)+1);
+  setTimeout(()=>{
+    show(5); resetBuildStudio(false); startTimer();
+    addBubble('ai','Je reprends : la construction a continué pendant votre absence.');
+    window._job=_activeBuild.job; poll(_activeBuild.job, _abSeq);
+  }, 80);
+}
+
 // si on arrive depuis "Mes automatisations", ouvrir directement le run choisi
 const resumeId=localStorage.fluxo_resumeId;
-if(resumeId){
+if(resumeId && !_activeBuild){
   localStorage.removeItem('fluxo_resumeId');
   const r=allRuns().find(x=>x.id===resumeId);
   if(r){ window._result=r; window._runName=r.name;
@@ -1583,7 +1646,7 @@ if(new URLSearchParams(location.search).get('demo')){
 
 // si on arrive de l'accueil avec une idée déjà tapée, on la reprend et on saute à « Décrire »
 const _seed=localStorage.fluxo_seed_ask;
-if(_seed && !resumeId){
+if(_seed && !resumeId && !_activeBuild){
   localStorage.removeItem('fluxo_seed_ask');
   setTimeout(()=>{ if($('ask')){ $('ask').value=_seed; } show(2); },30);
 }
@@ -1597,7 +1660,7 @@ fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},
       if(saved && Object.keys(saved).length){
         profile=saved; fillProfile('#profileForm', profileDefs, profile);
         // activité déjà connue : on saute l'étape métier au démarrage à froid
-        if(!resumeId && !_seed){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
+        if(!resumeId && !_seed && !_activeBuild){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
       }
     });
   });

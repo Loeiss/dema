@@ -140,9 +140,15 @@ window.fluxoAttachVoice = function(btn, target){
       const e = ev && ev.error;
       if(e === 'not-allowed' || e === 'service-not-allowed'){
         wantStop = true; listening = false; btn.classList.remove('listening');
-        window.toast && window.toast('Autorisez le micro pour dicter.');
+        window.toast && window.toast('Autorisez le micro pour dicter (icône micro dans la barre d\'adresse).');
       }
-      // 'no-speech' / 'aborted' / 'network' -> onend suit et relance tout seul
+      if(e === 'network'){
+        // le service vocal du navigateur ne répond pas : on ARRÊTE et on le DIT,
+        // au lieu de relancer en boucle silencieuse (l'utilisateur croyait le micro cassé)
+        wantStop = true; listening = false; btn.classList.remove('listening');
+        window.toast && window.toast('Dictée indisponible pour le moment (service vocal du navigateur injoignable).');
+      }
+      // 'no-speech' / 'aborted' -> onend suit et relance tout seul
     };
     rec.onresult = (ev)=>{
       let txt = '';

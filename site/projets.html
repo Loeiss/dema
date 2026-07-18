@@ -81,7 +81,8 @@ function tsOf(run){ const m=/^r(\d{10,})/.exec(run.id||''); return m?+m[1]:0; }
 let _sel = null;                 // id de l'automatisation ouverte, ou null = accueil
 
 /* ---- Plateformes : chaque automatisation tourne sur n8n (défaut), Make ou Zapier ---- */
-const PLATS=[['all','Toutes'],['n8n','n8n'],['make','Make'],['zapier','Zapier']];
+// Make/Zapier retirés du parcours client (16/07 : focus n8n) — remettre ici pour rebrancher
+const PLATS=[['all','Toutes'],['n8n','n8n']];
 const PLAT_LABEL={n8n:'n8n', make:'Make', zapier:'Zapier'};
 let _platFilter='all';
 function runPlatform(r){ return (r&&r.platform) || 'n8n'; }
@@ -144,10 +145,7 @@ function renderMain(){
       +'<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px">'
         +'<h1 style="font-size:26px;margin:0">'+esc(r.name||'Automatisation')+'</h1>'+chip+'</div>'
       +'<p class="pane-sub" style="margin-bottom:14px">'+n.length+' module'+(n.length>1?'s':'')+' · créée le '+esc(r.date||'·')+'</p>'
-      +'<div class="run-plat">Tourne sur&nbsp;'
-        +'<select onchange="setRunPlatform(\''+r.id+'\',this.value)">'
-        +['n8n','make','zapier'].map(p=>'<option value="'+p+'"'+(runPlatform(r)===p?' selected':'')+'>'+PLAT_LABEL[p]+'</option>').join('')
-        +'</select></div>'
+      +'<div class="run-plat">Tourne sur&nbsp;<b>n8n</b></div>'
       +'<div class="btn-row" style="display:flex;gap:10px;flex-wrap:wrap;margin:20px 0 26px">'
         +'<button class="primary" onclick="open_(\''+r.id+'\')">Ouvrir dans le studio</button>'
         +'<button class="secondary" id="dlBtn">Télécharger le fichier</button>'
@@ -173,8 +171,18 @@ function renderMain(){
       +'<div class="small" style="margin-top:4px">'+n+' module'+(n>1?'s':'')+' · '+esc(r.date||'·')+'</div>'
       +'</div>';
   }).join('');
+  // CONSTRUCTION EN COURS : le serveur continue de construire même quand on navigue
+  // ailleurs — on l'affiche ici, avec un clic pour retrouver l'écran de suivi.
+  let activeBuild=null; try{ const a=JSON.parse(localStorage.fluxo_activeBuild||'null');
+    if(a && a.job && Date.now()-(a.ts||0) < 30*60*1000) activeBuild=a; }catch(e){}
+  const buildBanner=activeBuild
+    ? '<div class="card" style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;background:var(--accent-soft);margin-bottom:18px">'
+      +'<span><span class="spin"></span> <b>Workflow en cours de construction</b> — « '+esc(activeBuild.name||'Automatisation')+' ». Elle continue toute seule, vous pouvez naviguer librement.</span>'
+      +'<button class="primary" onclick="location.href=\'app.html\'">Voir l\'avancement</button></div>'
+    : '';
   b.innerHTML=
-    '<div id="n8nHost"></div>'
+    buildBanner
+    +'<div id="n8nHost"></div>'
     +'<h1 class="pane-hello">Bonjour '+esc(who||'')+'</h1>'
     +'<p class="pane-sub">Décrivez une automatisation, on la construit et on la teste sur vos vraies données avant de vous la livrer.</p>'
     +'<div class="home-ask">'
