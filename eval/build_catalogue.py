@@ -4,6 +4,7 @@ seulement les certifiés (l'hétérogénéité = couverture). Déterministe, 0 L
 import json, pathlib, re
 
 root = pathlib.Path("/opt/fluxo/data/templates")
+root2 = pathlib.Path("/opt/fluxo/data/templates_github")
 state = json.load(open("/opt/fluxo/data/certify_state.json"))
 certified = set(str(x) for x in state["certified"])
 OUT = "/opt/fluxo/data/catalogue_templates.jsonl"
@@ -47,7 +48,9 @@ def mots_cles(d, wf):
 
 n = 0
 with open(OUT, "w") as out:
-    for f in sorted(root.glob("*.json")):
+    _all = sorted(root.glob("*.json")) + (sorted(root2.glob("*.json"))
+                                          if root2.exists() else [])
+    for f in _all:
         try:
             d = json.load(open(f))
         except Exception:
