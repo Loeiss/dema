@@ -1581,3 +1581,87 @@ def fix_splitout_source(wf: dict) -> int:
         conns[prod]["main"][0].append({"node": n.get("name"), "type": "main", "index": 0})
         nfix += 1
     return nfix
+
+
+def fix_folder_find_or_create(wf: dict) -> int:
+    """Dossier Drive CRÉÉ à chaque run d'un workflow récurrent (classe détectée mais
+    jusqu'ici non réparable -> livrée avec avertissement, vu fichier Léo 19/07).
+    Réparation : recherche du dossier par NOM -> création seulement s'il est absent
+    -> les références aval $('Créer X') sont RETARGÉTÉES vers le nœud d'id fusionné.
+    Déterministe (nom littéral exigé), idempotent (marqueur idemf-)."""
+    types = [(n.get("type") or "").lower() for n in wf.get("nodes") or []]
+    if not _is_recurring(types):
+        return 0
+    if any(str(n.get("id", "")).startswith("idemf-") for n in wf.get("nodes") or []):
+        return 0
+    conns = wf.setdefault("connections", {})
+    nfix = 0
+    for C in list(wf.get("nodes") or []):
+        t = (C.get("type") or "").lower()
+        p = C.get("parameters") or {}
+        if not (t.endswith(".googledrive") and str(p.get("resource")) == "folder"
+                and str(p.get("operation") or "create") == "create"):
+            continue
+        nom = str(p.get("name") or "")
+        if not nom or "{{" in nom:
+            continue    # nom dynamique : on ne devine pas
+        cname = C["name"]
+        pos = C.get("position") or [0, 0]
+        s_name, r_name, if_name, m_name = (f"Trouver dossier {nfix+1}",
+                                           f"Id dossier {nfix+1}",
+                                           f"Dossier {nfix+1} existe ?",
+                                           f"Dossier (id) {nfix+1}")
+        cred = json.loads(json.dumps(C.get("credentials") or {}))
+        wf["nodes"] += [
+            {"id": f"idemf-s-{nfix}", "name": s_name,
+             "type": "n8n-nodes-base.googleDrive", "typeVersion": 3,
+             "position": [pos[0] - 480, pos[1]], "alwaysOutputData": True,
+             "credentials": cred,
+             "parameters": {"resource": "fileFolder", "operation": "search",
+                            "searchMethod": "query",
+                            "queryString": f"name = '{nom}' and mimeType = "
+                            "'application/vnd.google-apps.folder' and trashed = false",
+                            "returnAll": False, "limit": 1, "filter": {}, "options": {}}},
+            {"id": f"idemf-r-{nfix}", "name": r_name,
+             "type": "n8n-nodes-base.code", "typeVersion": 2,
+             "position": [pos[0] - 300, pos[1]],
+             "parameters": {"jsCode":
+                 "const f = $input.all().map(i => i.json).find(j => j && j.id);\n"
+                 "return [{json: {id: f ? f.id : '', name: " + json.dumps(nom) + "}}];"}},
+            {"id": f"idemf-i-{nfix}", "name": if_name,
+             "type": "n8n-nodes-base.if", "typeVersion": 2.3,
+             "position": [pos[0] - 140, pos[1]],
+             "parameters": {"conditions": {"combinator": "and", "conditions": [
+                 {"leftValue": "={{ $json.id }}", "rightValue": "",
+                  "operator": {"type": "string", "operation": "notEmpty"}}],
+                 "options": {"caseSensitive": True, "leftValue": "",
+                             "typeValidation": "loose", "version": 2}}, "options": {}}},
+            {"id": f"idemf-m-{nfix}", "name": m_name,
+             "type": "n8n-nodes-base.merge", "typeVersion": 3,
+             "position": [pos[0] + 220, pos[1]], "parameters": {"mode": "append"}},
+        ]
+        # prédécesseurs de C -> recherche ; C ne garde que la branche « absent »
+        for src_n, cc in conns.items():
+            for arr in (cc.get("main") or []):
+                for l in (arr or []):
+                    if l and l.get("node") == cname:
+                        l["node"] = s_name
+        conns[s_name] = {"main": [[{"node": r_name, "type": "main", "index": 0}]]}
+        conns[r_name] = {"main": [[{"node": if_name, "type": "main", "index": 0}]]}
+        conns[if_name] = {"main": [
+            [{"node": m_name, "type": "main", "index": 0}],
+            [{"node": cname, "type": "main", "index": 0}]]}
+        succ = conns.pop(cname, {}).get("main") or [[]]
+        conns[cname] = {"main": [[{"node": m_name, "type": "main", "index": 1}]]}
+        conns[m_name] = {"main": [list(succ[0]) if succ else []]}
+        # retarget des expressions aval $('Créer X') -> $('Dossier (id) N')
+        old_ref = f"$('{cname}')"
+        new_ref = f"$('{m_name}')"
+        for n2 in wf.get("nodes") or []:
+            if n2.get("name") in (cname, s_name, r_name, if_name, m_name):
+                continue
+            blob = json.dumps(n2.get("parameters") or {}, ensure_ascii=False)
+            if old_ref in blob:
+                n2["parameters"] = json.loads(blob.replace(old_ref, new_ref))
+        nfix += 1
+    return nfix

@@ -178,3 +178,37 @@ def test_splitout_source():
     assert not any(l["node"] == "Séparer"
                    for l in wf["connections"]["Trig"]["main"][0])
     assert idem_fix.fix_splitout_source(wf) == 0   # idempotent
+
+
+def test_v4_accented_refs():
+    from validator import validate
+    wf = {"nodes": [
+        _n("Créer résumé", "n8n-nodes-base.code",
+           {"jsCode": "return [{json:{a:1}}];"}),
+        _n("Envoi", "n8n-nodes-base.set",
+           {"assignments": {"assignments": [
+               {"id": "1", "name": "x",
+                "value": "={{ $('Créer résumé').first().json.a }}", "type": "string"}]}})],
+        "connections": {"Créer résumé": {"main": [[{"node": "Envoi", "type": "main", "index": 0}]]}}}
+    fant = [i for i in validate(wf, {"n8n-nodes-base.code", "n8n-nodes-base.set"})
+            if "n'existe pas" in str(i.get("detail", ""))]
+    assert fant == [], f"faux positifs accents: {fant}"
+
+
+def test_folder_find_or_create():
+    wf = {"nodes": [
+        _n("T", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Créer dossier", "n8n-nodes-base.googleDrive",
+           {"resource": "folder", "name": "Rapports"}),
+        _n("Suite", "n8n-nodes-base.code",
+           {"jsCode": "const d = $('Créer dossier').first().json.id; return [{json:{d}}];"})],
+        "connections": {
+            "T": {"main": [[{"node": "Créer dossier", "type": "main", "index": 0}]]},
+            "Créer dossier": {"main": [[{"node": "Suite", "type": "main", "index": 0}]]}}}
+    assert idem_fix.fix_folder_find_or_create(wf) == 1
+    noms = {n["name"] for n in wf["nodes"]}
+    assert {"Trouver dossier 1", "Dossier (id) 1"} <= noms
+    # la référence aval est retargetée vers le nœud d'id fusionné
+    code = next(n for n in wf["nodes"] if n["name"] == "Suite")["parameters"]["jsCode"]
+    assert "Dossier (id) 1" in code and "Créer dossier" not in code
+    assert idem_fix.fix_folder_find_or_create(wf) == 0
