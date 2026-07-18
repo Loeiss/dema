@@ -1519,3 +1519,65 @@ def fix_sheet_by_title(wf: dict, ask: str) -> int:
                            "value": f"={{{{ $('{r_name}').first().json.spreadsheetId }}}}"}
         nfix += 1
     return nfix
+
+
+def fix_splitout_source(wf: dict) -> int:
+    """splitOut branché sur une source qui ne PRODUIT PAS son champ (workflow Léo
+    19/07 : « Séparer les news » sur le déclencheur alors qu'allNews naît dans le
+    nœud Normaliser) -> branche entière à vide. Réparation : quand UN SEUL nœud
+    produit le champ (littéral `champ:` dans son code), on rebranche le splitOut
+    dessus. Déterministe (producteur unique exigé), idempotent."""
+    conns = wf.setdefault("connections", {})
+    nodes = {n.get("name"): n for n in wf.get("nodes") or []}
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".splitout"):
+            continue
+        champ = str((n.get("parameters") or {}).get("fieldToSplitOut") or "").strip()
+        if not champ or "{{" in champ:
+            continue
+        # producteurs du champ : nœuds Code dont le code écrit `champ:` ou "champ"
+        producteurs = [m.get("name") for m in wf.get("nodes") or []
+                       if (m.get("type") or "").lower().endswith(".code")
+                       and (f"{champ}:" in str((m.get("parameters") or {}).get("jsCode") or "")
+                            or f'"{champ}"' in str((m.get("parameters") or {}).get("jsCode") or ""))]
+        if not producteurs:
+            continue
+        if len(producteurs) > 1:
+            # plusieurs producteurs (ex: Normaliser crée allNews, Extraire le RE-porte) :
+            # on choisit celui qui est ANCÊTRE des autres (la source racine du champ).
+            def _ancetres(nom, vus=None):
+                vus = vus or set()
+                for s, cc in conns.items():
+                    for arr in (cc.get("main") or []):
+                        for l in (arr or []):
+                            if l and l.get("node") == nom and s not in vus:
+                                vus.add(s)
+                                _ancetres(s, vus)
+                return vus
+            racines = [p for p in producteurs
+                       if all(p == q or p in _ancetres(q) for q in producteurs)]
+            if len(racines) != 1:
+                continue
+            producteurs = racines
+        prod = producteurs[0]
+        # parents actuels du splitOut
+        parents = [s for s, cc in conns.items()
+                   for arr in (cc.get("main") or []) for l in (arr or [])
+                   if l and l.get("node") == n.get("name")]
+        if prod in parents:
+            continue    # déjà bien branché
+        # le parent actuel produit-il le champ ? (nœud Code contenant le champ) — si
+        # oui on ne touche pas ; sinon on REBRANCHE sur le producteur
+        ok_parent = any(p in producteurs for p in parents)
+        if ok_parent:
+            continue
+        for s in parents:
+            for arr in (conns.get(s, {}).get("main") or []):
+                arr[:] = [l for l in arr if not (l and l.get("node") == n.get("name"))]
+        conns.setdefault(prod, {}).setdefault("main", [[]])
+        if not conns[prod]["main"]:
+            conns[prod]["main"] = [[]]
+        conns[prod]["main"][0].append({"node": n.get("name"), "type": "main", "index": 0})
+        nfix += 1
+    return nfix
