@@ -90,6 +90,10 @@
       </div>
       <div id="gateMsg" class="small" style="margin-top:8px"></div>
     </div>
+    <div class="card">
+      <label class="small">Nom de l'automatisation <span class="muted">(modifiable, c'est lui qui apparaîtra partout)</span></label>
+      <input type="text" id="runNameInput" placeholder="Ex : Veille concurrence quotidienne" maxlength="60" style="margin:6px 0 0;max-width:460px">
+    </div>
     <div style="display:flex;gap:12px">
       <button onclick="build()">C'est bien ça, construisez</button>
       <button class="secondary" onclick="show(3)">Modifier mes réponses</button>
@@ -102,7 +106,10 @@
         <h3 style="font-size:18px;margin:0"><span class="spin" id="buildSpin"></span><span id="buildTitle">Construction</span></h3>
         <span class="small" id="timer">0:00</span>
       </div>
-      <div class="btn-row"><button class="primary" id="buildDeploy" hidden onclick="finishToStudio()">Ouvrir le déploiement</button></div>
+      <div class="btn-row">
+        <button class="ghost" id="buildStop" hidden onclick="stopBuild()">Arrêter</button>
+        <button class="primary" id="buildDeploy" hidden onclick="finishToStudio()">Ouvrir le déploiement</button>
+      </div>
     </div>
     <div class="studio">
       <div class="studio-left">
@@ -150,7 +157,7 @@
         <button class="link-btn" onclick="toggleGuide()">Aide au branchement</button>
         <button class="secondary" onclick="backToChat()">Revenir à la conversation</button>
         <button class="secondary" id="repairBtn" hidden onclick="repairReal()">Vérifier et réparer</button>
-        <button class="primary" onclick="document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'})">Déployer</button>
+        <button class="primary" id="deployTop" onclick="document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'})">Déployer</button>
       </div>
     </div>
     <div class="studio">
@@ -429,6 +436,15 @@ let qDefs=[];
 async function askQuestions(){
   const ask=$('ask').value.trim();
   if(ask.length<12){ toast('Décrivez un peu plus votre besoin.'); return; }
+  // MÊME demande qu'avant -> on REPOSE les mêmes questions (réponses intactes, rien re-payé).
+  // Sans ça, repasser par « Continuer » générait de NOUVELLES questions et « oubliait » tout.
+  const wPrev=loadWizard();
+  if(wPrev && wPrev.ask===ask && wPrev.qDefs && wPrev.qDefs.length){
+    qDefs=wPrev.qDefs; show(3);
+    $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
+    if(wPrev.answers) fillProfile('#questions', qDefs, wPrev.answers);
+    return;
+  }
   if(credits<20){ toast('Crédits épuisés : rechargez pour créer une nouvelle automatisation.'); location.href='credits.html'; return; }
   show(3);
   $('questions').innerHTML='<span class="spin"></span>Préparation des questions...';
@@ -459,6 +475,7 @@ function answersString(){
 async function makePlan(){
   show(4);
   if(qDefs.length) saveWizard({answers: collect('#questions', qDefs)});   // réponses conservées pour le retour arrière
+  if($('runNameInput') && !$('runNameInput').value) $('runNameInput').value=cleanName(runName());   // nom proposé, modifiable
   $('plan').innerHTML='<span class="spin"></span>Rédaction du plan...';
   const ask=$('ask').value, answers=answersString();
   // plan + reality-check des sources EN PARALLÈLE. Le check des sources reste ACTIF
@@ -579,6 +596,7 @@ function resetBuildStudio(first){
   ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
   if($('cMeta')) $('cMeta').textContent=''; if($('cPlan')) $('cPlan').textContent='20 cr';
   setPreviewTab(false);
+  if($('buildStop')) $('buildStop').hidden=false;
   if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
   // PAS de re-collage du plan ici : il vient d'être validé à l'étape d'avant, le
   // réafficher noyait le chat sous un pavé de texte (retour de test du 18/07).
@@ -648,6 +666,7 @@ function chatModify(instr){
       const qid='chatQ'+(++_chatQSeq);
       addBubbleHTML('ai','<p class="small" style="margin-bottom:6px">Quelques précisions pour bien faire :</p>'
         +'<div id="'+qid+'">'+q.questions.map((qq,i)=>optionBlock(qq,i,true)).join('')+'</div>'
+        +'<p class="small" style="margin:6px 0 0;color:var(--muted)">Vous ne savez pas quoi répondre ? Laissez vide et appliquez : on choisit des réglages sûrs pour vous.</p>'
         +'<button class="primary" style="margin-top:6px" onclick="chatModifyGo(this,\''+qid+'\')">Appliquer et re-vérifier</button>');
     } else { modQDefs=[]; runChatModify(instr,''); }
   }).catch(()=>{ modQDefs=[]; runChatModify(instr,''); });
@@ -672,6 +691,7 @@ function resetBuildProgress(title){
   ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
   if($('cMeta')) $('cMeta').textContent='';
   setPreviewTab(false);
+  if($('buildStop')) $('buildStop').hidden=false;
 }
 async function runChatModify(instr, answers){
   const base=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
@@ -761,6 +781,7 @@ function backToChat(){
   show(5);
   $('buildTitle').textContent='Conversation'; $('buildSpin').style.display='none';
   $('buildDeploy').hidden=false;                 // on garde l'accès au déploiement
+  if($('buildStop')) $('buildStop').hidden=true;
   setPreviewTab(true);                           // build fini -> l'aperçu existe
   // run repris (aucun historique de chat) -> on amorce avec le contexte
   if(!$('buildChat').children.length){
@@ -844,6 +865,20 @@ async function gateConnect(){
 }
 function gateSkip(){ window._n8nGateOk=true; $('n8nGate').hidden=true; build(); }
 
+// ── ARRÊTER une construction en cours : le suivi s'arrête, rien n'est facturé
+// (les crédits ne partent qu'à la livraison), et on peut ajuster le plan puis relancer.
+function stopBuild(){
+  if(_buildDone) return;
+  if(!confirm('Arrêter la construction en cours ?')) return;
+  window._buildSeq=(window._buildSeq||0)+1;    // invalide la boucle de suivi en cours
+  stopTimer(false); _buildDone=true;
+  $('buildSpin').style.display='none'; $('buildTitle').textContent='Arrêtée';
+  $('buildStop').hidden=true;
+  try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
+  addBubble('ai','Construction arrêtée — rien ne vous a été facturé. Ajustez le plan si besoin, puis relancez quand vous voulez.');
+  setTimeout(()=>show(4), 700);
+}
+
 async function build(){
   if(credits<=0){ toast('Crédits épuisés : rechargez pour construire une nouvelle automatisation.'); location.href='credits.html'; return; }
   if(!window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
@@ -851,7 +886,8 @@ async function build(){
   window._isModify=false; window._buildResult=null; window._imported=false; _creditsBefore=credits;
   window._source=null; window._deployedOnce=false;   // NOUVELLE automatisation = NOUVEAU workflow n8n (vu en réel : le build #20 a écrasé le #19)
   show(5); resetBuildStudio(true); startTimer();
-  window._runName=cleanName(runName());
+  window._runName=cleanName(($('runNameInput')&&$('runNameInput').value.trim())||runName());   // le nom CHOISI par l'utilisateur
+  saveWizard({name:window._runName});
   // COFFRE email : on capture l'email donné, et s'il manque on réutilise celui déjà enregistré
   let answers=answersString();
   saveEmailFrom($('ask').value+' '+answers);
@@ -933,6 +969,21 @@ function updateConnUI(){
   if(ok) $('connStatus').innerHTML='✓ Connecté à <b>'+esc(_hostOf(url)||url)+'</b> · <a style="cursor:pointer" onclick="showConnFields()">changer</a>';
 }
 function showConnFields(){ $('connFields').hidden=false; $('connStatus').hidden=true; }
+// le bouton bleu « Déployer » en haut n'a plus de sens une fois l'installation faite :
+// il devient « ✓ Déployée · ouvrir dans n8n » (la carte du bas sert aux mises à jour)
+function setDeployTop(deployed){
+  const b=$('deployTop'); if(!b) return;
+  if(deployed){
+    b.textContent='✓ Déployée · ouvrir dans n8n';
+    b.classList.remove('primary'); b.classList.add('secondary');
+    b.onclick=()=>{ const u=window._editorUrl||(window._result&&window._result.editor);
+      if(u) window.open(u,'_blank'); else document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'}); };
+  } else {
+    b.textContent='Déployer';
+    b.classList.add('primary'); b.classList.remove('secondary');
+    b.onclick=()=>document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'});
+  }
+}
 async function deploy(){
   const url=$('n8nUrl').value.trim(), key=$('n8nKey').value.trim();
   if(!url.startsWith('http')||!key){ toast('Renseignez l\'adresse de votre n8n et votre clé API.'); return; }
@@ -962,6 +1013,11 @@ async function deploy(){
     $('deployTitle').textContent='Mettre à jour dans votre n8n';
     $('deployBtn').textContent='Mettre à jour dans n8n';
     $('deployDesc').innerHTML='Déjà installée dans votre n8n : ce bouton met à jour <b>le même workflow</b>, sans créer de doublon.';
+    if(d.editor){ window._editorUrl=d.editor;
+      try{ const l2=allRuns(); const r2=(window._result&&window._result.id); const j=l2.findIndex(r=>r.id===r2);
+        if(j>=0){ l2[j].editor=d.editor; localStorage.fluxo_runs=JSON.stringify(l2); } }catch(e){}
+    }
+    setDeployTop(true);   // le bouton bleu du haut devient « ✓ Déployée · ouvrir dans n8n »
     try{ if($('buildChat')) addBubble('ai','Installée dans votre n8n. La conversation reste ouverte : dites-moi un changement, je l\'applique, je re-vérifie, et vous redéployez — ça mettra à jour le même workflow.'); }catch(_){}
     const recon=(d.reconciled||[]);
     box.innerHTML='<b class="ok">✓ '+((src&&src.id)?'Mise à jour effectuée':'Installé'+(d.active?' et activé':''))+' dans votre n8n.</b>'
@@ -1003,6 +1059,7 @@ async function poll(job, seq){
   }
   if(d.costs){ renderCosts(d.costs); }
   if(d.done){ stopTimer(true); _buildDone=true; $('buildSpin').style.display='none';
+    if($('buildStop')) $('buildStop').hidden=true;
     try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
     if(d.costs){ const c=d.costs; const tot=(c.total!=null)?c.total:((c.plan||20)+(c.gen||0)+(c.verif||0)+(c.fix||0)); spend(tot); } refreshCredits();
     const isMod=window._isModify;
@@ -1339,6 +1396,8 @@ function showResult(d, opts){
   else { if(localStorage.fluxo_n8n_url) $('n8nUrl').value=localStorage.fluxo_n8n_url;
          if(localStorage.fluxo_n8n_key) $('n8nKey').value=localStorage.fluxo_n8n_key; }
   updateConnUI();   // connexion connue -> « Connecté à ... », la clé n'apparaît plus en clair
+  if(d && d.editor) window._editorUrl=d.editor;
+  setDeployTop(!!(d && d.deployed));   // run déjà déployé -> « ✓ Déployée » au lieu du bouton bleu
   // mode "mise à jour en place" si le workflow vient de n8n
   if(src && src.id){
     $('deployTitle').textContent='Mettre à jour dans votre n8n';
@@ -1642,7 +1701,8 @@ async function applyModify(){
   if(q.questions && q.questions.length){
     modQDefs=q.questions;
     $('modifyQuestions').innerHTML='<p class="small" style="margin-bottom:6px">Quelques précisions pour bien faire :</p>'
-      + q.questions.map((qq,i)=>optionBlock(qq,i,true)).join('');
+      + q.questions.map((qq,i)=>optionBlock(qq,i,true)).join('')
+      + '<p class="small" style="margin-top:8px;color:var(--muted)">Vous ne savez pas quoi répondre ? Laissez vide et cliquez « Appliquer » : on choisit des réglages sûrs pour vous.</p>';
     $('modifyBtn').innerHTML='Appliquer et re-vérifier';
     $('modifyBtn').setAttribute('onclick','runModifyNow()');
   } else {
@@ -1735,6 +1795,7 @@ if(_seed && !resumeId && !_activeBuild){
       window._maxStep=Math.max(window._maxStep||1,3);
     }
     if(w.plan){ $('plan').textContent=w.plan; window._maxStep=Math.max(window._maxStep||1,4); }
+    if(w.name && $('runNameInput') && !$('runNameInput').value) $('runNameInput').value=w.name;
     // rend le fil d'étapes cliquable jusqu'à la plus haute étape restaurée
     document.querySelectorAll('.step').forEach(s=>{ const k=+s.dataset.s;
       if(k<=(window._maxStep||1) && !s.classList.contains('active')){ s.style.cursor='pointer'; s.title='Aller à cette étape'; } });
