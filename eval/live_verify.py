@@ -416,6 +416,16 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
                 msg = (err.get("message") or "")[:140]
                 status = ("needs_account" if any(h in msg.lower() for h in _CRED_HINTS)
                           else "error")
+                # RESSOURCE NOMMÉE PAR LE CLIENT introuvable sur le banc doré
+                # (canal #ventes, feuille « From List »...) : en réalité elle existe
+                # CHEZ LUI — c'est « à connecter », pas un échec moteur. Diff v3 :
+                # le banc punissait des builds PLUS justes que les vides-puis-doré.
+                _ml = msg.lower()
+                if status == "error" and any(h in _ml for h in
+                        ("channel_not_found", "can not get sheet",
+                         "the resource you are requesting could not be found")):
+                    status = "needs_account"
+                    msg = "ressource nommée du client absente du banc (légitime en "                           "production) : " + msg[:80]
                 # erreur d'un nœud IA absorbée par le montage (fantôme du banc,
                 # pas un défaut du workflow) -> déclassée
                 if status == "error" and name in (wf.get("__ia_soft") or []) \

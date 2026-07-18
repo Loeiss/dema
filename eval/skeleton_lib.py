@@ -151,7 +151,12 @@ def retrieve_skeleton(ask: str, answers: str = "") -> dict | None:
     # seuil : >= 3 mots-clés SIGNIFIANTS (les stopwords sont déjà exclus). Vu en réel :
     # avec 2 et les stopwords, une demande de veille CRYPTO recevait le squelette CRM
     # immobilier — le mauvais PRODUIT livré proprement.
-    if best and best_score >= 3:
+    # GARDE-FOU FLYWHEEL (diff v3 du 18/07 : 6/6 régressions routaient vers des
+    # squelettes AUTO-promus aimantant leurs voisins — p22 photo Telegram servi par
+    # le squelette CRM de p21). Un squelette APPRIS exige un match FORT (>= 5) ;
+    # un squelette du marché certifié garde le seuil 3.
+    _seuil = 5 if (best or {}).get("auto") else 3
+    if best and best_score >= _seuil:
         best = dict(best)
         best["_score"] = best_score
         return best
