@@ -625,6 +625,7 @@ function resetBuildStudio(first){
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
   ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
   if($('cMeta')) $('cMeta').textContent=''; if($('cPlan')) $('cPlan').textContent='20 cr';
+  setProgressTab(true);   // une construction (re)démarre -> la progression revient
   setPreviewTab(false);
   if($('buildStop')) $('buildStop').hidden=false;
   if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
@@ -647,6 +648,14 @@ function setPreviewTab(on){
   const s=document.querySelector('.pv-tabs [data-pv="preview"]');
   if(s) s.hidden=!on;
   if(!on) pvTab('progress');
+}
+// ... et symétriquement, l'onglet Progression disparaît en mode « Conversation »
+// (build fini : barre et coûts figés ne veulent plus rien dire — retour du 19/07).
+// Il REVIENT dès qu'une modification relance une construction.
+function setProgressTab(on){
+  const s=document.querySelector('.pv-tabs [data-pv="progress"]');
+  if(s) s.hidden=!on;
+  pvTab(on?'progress':'preview');
 }
 // Le journal serveur parle « cuisine interne » (squelettes, RAG, noms de modèles...).
 // L'utilisateur n'a pas à voir ça : on TRADUIT ce qui l'aide, on TAIT le reste.
@@ -722,6 +731,7 @@ function resetBuildProgress(title){
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
   ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
   if($('cMeta')) $('cMeta').textContent='';
+  setProgressTab(true);   // une modification (re)démarre -> la progression revient
   setPreviewTab(false);
   if($('buildStop')) $('buildStop').hidden=false;
 }
@@ -812,9 +822,17 @@ function backToChat(){
   if(window._result){ window._buildResult=window._result; }
   show(5);
   $('buildTitle').textContent='Conversation'; $('buildSpin').style.display='none';
+  if($('timer')) $('timer').textContent='';      // le vieux chrono n'a plus de sens ici
   $('buildDeploy').hidden=false;                 // on garde l'accès au déploiement
   if($('buildStop')) $('buildStop').hidden=true;
-  setPreviewTab(true);                           // build fini -> l'aperçu existe
+  setPreviewTab(true);
+  setProgressTab(false);                         // conversation : l'APERÇU remplace la progression figée
+  // le graphe du workflow terminé s'affiche (utile après une réouverture, où il était vide)
+  const _bw=(window._buildResult&&window._buildResult.workflow);
+  if(_bw && _bw.nodes && !$('buildGraph').childElementCount){
+    const _bd=window._buildResult;
+    setTimeout(()=>{ try{ renderGraph(_bw, _bd.exec||[], (_bd.modules&&_bd.modules.length)?_bd.modules:describeMods(_bw), 'buildGraph'); }catch(e){} }, 60);
+  }
   // run repris (aucun historique de chat) -> on amorce avec le contexte
   if(!$('buildChat').children.length){
     addBubble('ai','Voici « '+(window._runName||'votre automatisation')+' ». Dites-moi ce que vous voulez changer, ou une clé API à ajouter (ex : « ajoute ma clé de scraping pour l\'étape Extraire »), je l\'applique et je re-vérifie.');
