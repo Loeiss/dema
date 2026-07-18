@@ -11,7 +11,10 @@
     const credits = (+(localStorage.credits||8000)).toLocaleString('fr-FR');
     // on RECONSTRUIT entièrement le nav -> zéro doublon, cohérent sur toutes les pages
     if(user){
+      // badge d'espace : on VOIT qu'on travaille dans l'organisation (cliquable -> réglages)
+      const org = String(localStorage.fluxo_org||'').replace(/[<>&"]/g,'').slice(0,32);
       links.innerHTML =
+        (org ? `<a class="org-chip" href="profil.html" title="Espace de travail : ${org}">⌂ ${org}</a>` : '')+
         `<a href="projets.html"${act('projets.html')}>Mes automatisations</a>`+
         `<a href="securite.html"${act('securite.html')}>Sécurité</a>`+
         `<a href="credits.html" class="credits" id="credits">${credits} crédits</a>`+
@@ -102,6 +105,24 @@
   try{
     const ref = new URLSearchParams(location.search).get('ref');
     if(ref && !localStorage.fluxo_user) localStorage.fluxo_ref_pending = ref;
+  }catch(e){}
+})();
+
+/* Invitation d'organisation : OUVRIR le lien ?invite=...&org=... fait vraiment rejoindre
+   l'espace (badge dans le nav + rôle Membre), dès que la personne est connectée.
+   La synchronisation des membres entre appareils viendra avec les comptes serveur. */
+(function(){
+  try{
+    const p = new URLSearchParams(location.search);
+    const org = p.get('org'), inv = p.get('invite');
+    if(inv && org) localStorage.fluxo_org_invite = JSON.stringify({org, token: inv});
+    const pend = JSON.parse(localStorage.fluxo_org_invite || 'null');
+    if(pend && pend.org && localStorage.fluxo_user){
+      localStorage.fluxo_org = pend.org;
+      localStorage.fluxo_org_role = 'Membre';
+      localStorage.removeItem('fluxo_org_invite');
+      setTimeout(()=>{ window.toast && window.toast('Vous avez rejoint l\'espace « ' + pend.org + ' ».'); }, 400);
+    }
   }catch(e){}
 })();
 

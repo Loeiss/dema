@@ -53,6 +53,7 @@
         <svg viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
       <b id="topTitle" style="font-size:15px">Mes automatisations</b>
+      <a class="org-chip" id="orgChip" href="profil.html" hidden style="margin-left:10px"></a>
       <a href="credits.html" class="credits" id="navCredits" style="margin-left:auto">8 000 crédits</a>
       <button class="secondary" style="padding:8px 14px;font-size:13.5px" onclick="openN8n()">Connecter mon n8n</button>
       <a class="btn" style="padding:8px 16px;font-size:13.5px" href="app.html">+ Créer</a>
@@ -74,6 +75,9 @@ $('whoCredits').textContent=credits;
 $('navCredits').textContent=credits;
 $('logoutBtn').onclick=()=>{ localStorage.removeItem('fluxo_user'); location.href='index.html'; };
 
+// badge d'espace (organisation) dans la barre du haut — cette page n'utilise pas le nav standard
+(function(){ const o=String(localStorage.fluxo_org||'').replace(/[<>&"]/g,'').slice(0,32);
+  const c=document.getElementById('orgChip'); if(o&&c){ c.hidden=false; c.textContent='⌂ '+o; c.title='Espace de travail : '+o; } })();
 function runs(){ try{ return JSON.parse(localStorage.fluxo_runs||'[]'); }catch(e){ return []; } }
 function saveRuns(r){ localStorage.fluxo_runs=JSON.stringify(r.slice(0,30)); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -137,7 +141,7 @@ function renderMain(){
     if(!r){ _sel=null; return renderMain(); }
     $('topTitle').textContent=r.name||'Automatisation';
     const n=(r.workflow&&r.workflow.nodes)||[];
-    const chip=r.source?'<span class="chip-n8n">Lié à votre n8n</span>':'<span class="chip-ok">Vérifiée</span>';
+    const chip=r.deployed?'<span class="chip-n8n">Déployée dans n8n</span>':(r.source?'<span class="chip-n8n">Lié à votre n8n</span>':'<span class="chip-ok">Vérifiée</span>');
     const nodeChips=n.slice(0,14).map(x=>'<span class="node-chip">'+esc(x.name||x.type||'nœud')+'</span>').join('')
       +(n.length>14?'<span class="node-chip">+'+(n.length-14)+'</span>':'');
     b.innerHTML=
@@ -163,7 +167,7 @@ function renderMain(){
   const all=runs().slice().sort((a,b)=>tsOf(b)-tsOf(a));
   const recent=all.slice(0,6).map(r=>{
     const n=(r.workflow&&r.workflow.nodes?r.workflow.nodes.length:0);
-    const chip=r.source?'<span class="chip-n8n">Lié à n8n</span>':'<span class="chip-ok">Vérifiée</span>';
+    const chip=r.deployed?'<span class="chip-n8n">Déployée dans n8n</span>':(r.source?'<span class="chip-n8n">Lié à n8n</span>':'<span class="chip-ok">Vérifiée</span>');
     return '<div class="a-card" onclick="selectRun(\''+r.id+'\')">'
       +'<div class="ic">'+esc((r.name||'A')[0].toUpperCase())+'</div>'
       +'<div style="display:flex;align-items:center;gap:8px;justify-content:space-between">'

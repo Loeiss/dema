@@ -266,7 +266,10 @@ function renderCosts(c){
   const tot=(c.total!=null)?c.total:((c.plan||20)+(c.gen||0)+(c.verif||0)+(c.fix||0));
   showLiveTotal(tot);
   if($('cMeta')){
-    const bits=[]; if(c.model) bits.push('Moteur : '+c.model);
+    // le NOM du modèle ne s'affiche jamais (question d'image) : juste sa « classe »
+    const tier=m=>{ m=String(m||'').toLowerCase();
+      return /opus/.test(m)?'maximal':/sonnet|claude/.test(m)?'renforcé':'rapide'; };
+    const bits=[]; if(c.model) bits.push('Moteur : '+tier(c.model));
     const tk=(c.gen_tok||0)+(c.fix_tok||0); if(tk) bits.push(_fmtInt(tk)+' jetons réels');
     if(c.fix_n) bits.push(c.fix_n+' réparation'+(c.fix_n>1?'s':''));
     $('cMeta').textContent=bits.join(' · ');
@@ -347,11 +350,12 @@ function optChanged(inp){
   if(inp.checked && inp.dataset.single){
     document.querySelectorAll(`input[name="${inp.name}"]`).forEach(x=>{ if(x!==inp) x.checked=false; });
   }
-  // option du type « une adresse précise que je vous donnerai » : on ouvre le champ libre
-  // TOUT DE SUITE pour la donner — sinon la vraie valeur n'arrivait jamais au moteur
-  if(inp.checked && /donnerai|préciser|préciserai|indiquerai|communiquerai|fournirai|vous donne|à définir/i.test(inp.value)){
+  // option qui promet une valeur à fournir (« une adresse que je vous donnerai », « mes
+  // propres mots-clés », « un canal spécifique »...) : on ouvre le champ libre TOUT DE
+  // SUITE pour la saisir — sinon la vraie valeur n'arrivait jamais au moteur
+  if(inp.checked && /donnerai|préciser|préciserai|indiquerai|communiquerai|fournirai|vous donne|à définir|mes propres|personnalis|spécifique|de mon choix|que je choisi|au choix|autre chose|particuli/i.test(inp.value)){
     const qb=inp.closest('.qblock'), f=qb && qb.querySelector('.otherField');
-    if(f){ f.hidden=false; f.placeholder='Écrivez-la ici (ex : l\'adresse email exacte à utiliser)'; f.focus(); }
+    if(f){ f.hidden=false; f.placeholder='Précisez ici la valeur exacte (adresse, mots-clés, nom du canal...)'; f.focus(); }
   }
   styleOpts();
 }
@@ -414,6 +418,12 @@ function editProfile(){
   loadProfile().then(()=>{ fillProfile('#profileForm', profileDefs, profile); show(1); });
 }
 
+// ── MÉMOIRE DU PARCOURS (étapes 2→4) : tout ce que l'utilisateur écrit ou coche est
+// conservé dans son navigateur. Revenir en arrière depuis le Résultat — même après un
+// rechargement de page — ne fait plus rien perdre. (retour de test du 18/07)
+function loadWizard(){ try{ return JSON.parse(localStorage.fluxo_wizard||'null'); }catch(e){ return null; } }
+function saveWizard(patch){ try{ localStorage.fluxo_wizard=JSON.stringify(Object.assign(loadWizard()||{}, patch, {ts:Date.now()})); }catch(e){} }
+
 // ---- Étape 2 -> questions ----
 let qDefs=[];
 async function askQuestions(){
@@ -432,6 +442,9 @@ async function askQuestions(){
   if(d.questions){
     qDefs=d.questions;
     $('questions').innerHTML=d.questions.map((q,i)=>optionBlock(q,i,true)).join('');
+    const w=loadWizard();
+    if(w && w.ask===ask && w.answers) fillProfile('#questions', qDefs, w.answers);   // mêmes questions -> réponses restaurées
+    saveWizard({ask, qDefs});
   } else {
     qDefs=[];
     $('questions').innerHTML=`<div style="white-space:pre-wrap;font-size:15px">${d.text}</div><textarea id="answersText" rows="4" style="margin-top:12px" placeholder="Vos réponses..."></textarea>`;
@@ -445,6 +458,7 @@ function answersString(){
 // ---- Étape 4 : plan + connecteurs ----
 async function makePlan(){
   show(4);
+  if(qDefs.length) saveWizard({answers: collect('#questions', qDefs)});   // réponses conservées pour le retour arrière
   $('plan').innerHTML='<span class="spin"></span>Rédaction du plan...';
   const ask=$('ask').value, answers=answersString();
   // plan + reality-check des sources EN PARALLÈLE. Le check des sources reste ACTIF
@@ -454,7 +468,7 @@ async function makePlan(){
     api('plan',{ask, answers, profile}),
     api('source-check',{ask, answers}).catch(()=>({sources:[]}))  // ne bloque jamais le plan
   ]);
-  if(d && d.text){ $('plan').textContent=d.text; }
+  if(d && d.text){ $('plan').textContent=d.text; saveWizard({plan:d.text}); }
   else { $('plan').innerHTML='<b>Notre moteur n\'a pas répondu.</b> Rien ne vous a été facturé pour cette étape. <a style="cursor:pointer" onclick="makePlan()">Réessayer</a>'; }
   window._sources=(sc&&sc.sources)||[];   // gardées pour la génération (forme réelle des données)
 }
@@ -564,7 +578,7 @@ function resetBuildStudio(first){
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
   ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
   if($('cMeta')) $('cMeta').textContent=''; if($('cPlan')) $('cPlan').textContent='20 cr';
-  pvTab('progress');
+  setPreviewTab(false);
   if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
   // PAS de re-collage du plan ici : il vient d'être validé à l'étape d'avant, le
   // réafficher noyait le chat sous un pavé de texte (retour de test du 18/07).
@@ -578,16 +592,30 @@ function addBubble(kind, text){
 function pvTab(t){
   document.querySelectorAll('.pv-tabs span').forEach(x=>x.classList.toggle('on',x.dataset.pv===t));
   $('pvProgress').hidden=(t!=='progress'); $('pvPreview').hidden=(t!=='preview');
-  // pendant la construction, l'aperçu n'existe pas encore : on l'explique au lieu de montrer du vide
-  if(t==='preview' && !_buildDone && !$('buildGraph').childElementCount){
-    $('buildGraph').innerHTML='<p class="small" style="padding:18px;color:var(--muted)">L\'aperçu s\'affiche à la fin de la construction : tant que l\'automatisation n\'est pas vérifiée, sa structure peut encore changer.</p>';
-  }
+}
+// l'onglet Aperçu n'existe QUE quand l'automatisation est finie (avant : un onglet
+// vide qui ne servait à rien — retour de test du 18/07)
+function setPreviewTab(on){
+  const s=document.querySelector('.pv-tabs [data-pv="preview"]');
+  if(s) s.hidden=!on;
+  if(!on) pvTab('progress');
+}
+// Le journal serveur parle « cuisine interne » (squelettes, RAG, noms de modèles...).
+// L'utilisateur n'a pas à voir ça : on TRADUIT ce qui l'aide, on TAIT le reste.
+// (Les modèles IA ne sont JAMAIS nommés : au mieux « un moteur supérieur ».)
+function humanizeLog(l){
+  const t=String(l||'').trim(); if(!t) return null;
+  if(/escalade|moteur sup|modèle sup|renforc|upgrade/i.test(t)) return 'On passe sur un moteur supérieur pour fiabiliser la construction.';
+  if(/sonnet|opus|claude|deepseek|gemini|glm|qwen|gpt|mistral|flash|anthropic|openrouter|openai/i.test(t)) return null;   // jamais de nom de modèle
+  if(/squelette|skeleton|catalogue|RAG|recette|prompt|verrou|lint|dataflow|graphe prouvé|reheal|gate|score|alias|leçon|banc/i.test(t)) return null;   // cuisine interne
+  return t;
 }
 function renderProgress(log){
-  const lines=(log||'').split(String.fromCharCode(10)).map(x=>x.trim()).filter(Boolean);
+  const raw=(log||'').split(String.fromCharCode(10)).map(x=>x.trim()).filter(Boolean);
+  const lines=[]; raw.forEach(l=>{ const h=humanizeLog(l); if(h && lines[lines.length-1]!==h) lines.push(h); });
   $('buildlog').innerHTML=lines.map(l=>'<div class="logrow">'+esc(l)+'</div>').join('');
   $('buildlog').scrollTop=1e9;
-  _logLines=lines;   // le détail technique vit dans « Progression » ; le chat reste une conversation (plus de doublon)
+  _logLines=lines;   // le détail vit dans « Progression » ; le chat reste une conversation (plus de doublon)
 }
 function buildChatSend(){
   const t=$('buildMsg').value.trim(); if(!t) return;
@@ -643,7 +671,7 @@ function resetBuildProgress(title){
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
   ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
   if($('cMeta')) $('cMeta').textContent='';
-  pvTab('progress');
+  setPreviewTab(false);
 }
 async function runChatModify(instr, answers){
   const base=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
@@ -733,6 +761,7 @@ function backToChat(){
   show(5);
   $('buildTitle').textContent='Conversation'; $('buildSpin').style.display='none';
   $('buildDeploy').hidden=false;                 // on garde l'accès au déploiement
+  setPreviewTab(true);                           // build fini -> l'aperçu existe
   // run repris (aucun historique de chat) -> on amorce avec le contexte
   if(!$('buildChat').children.length){
     addBubble('ai','Voici « '+(window._runName||'votre automatisation')+' ». Dites-moi ce que vous voulez changer, ou une clé API à ajouter (ex : « ajoute ma clé de scraping pour l\'étape Extraire »), je l\'applique et je re-vérifie.');
@@ -747,13 +776,27 @@ window._chatKeys = window._chatKeys || {};
 async function askKeysInChat(wf){
   const plan = await api('cred-plan',{workflow:wf});
   window._credPlan = plan;
-  (plan.apikey||[]).forEach(c=>{
-    if((window._chatKeys[c.type]||{})[ (c.fields||[{}])[0].name ]) return;   // déjà fournie ce build
+  // AVANT de demander quoi que ce soit : on regarde ce que le n8n du client possède DÉJÀ.
+  // Une clé (Gemini, OpenAI...) déjà installée chez lui n'est JAMAIS redemandée — au
+  // déploiement, son credential existant est rattaché automatiquement (retour du 18/07).
+  let have=[];
+  const nUrl=localStorage.fluxo_n8n_url, nKey=localStorage.fluxo_n8n_key;
+  if(nUrl && nKey){
+    try{ const r=await api('n8n-creds',{n8n_url:nUrl, api_key:nKey});
+         if(r && r.ok && r.supported) have=r.types||[]; }catch(e){}
+  }
+  for(const c of (plan.apikey||[])){
+    if(have.includes(c.type)){
+      window._chatKeys[c.type]=window._chatKeys[c.type]||{};   // rien à demander
+      addBubble('ai','✓ Votre n8n a déjà un accès '+esc(c.label)+' : je le réutilise pour l\'étape « '+esc((c.nodes||[]).join(', '))+' ». Rien à faire.');
+      continue;
+    }
+    if((window._chatKeys[c.type]||{})[ (c.fields||[{}])[0].name ]) continue;   // déjà fournie ce build
     const saved=vaultGetCred(c.type);   // COFFRE : clé déjà donnée une fois -> on la réutilise
     if(saved && Object.keys(saved).length){
       window._chatKeys[c.type]=saved;
       addBubble('ai','✓ Clé '+esc(c.label)+' déjà enregistrée, je la réutilise pour l\'étape « '+esc((c.nodes||[]).join(', '))+' ». Rien à recoller.');
-      return;
+      continue;
     }
     const id='k'+Math.random().toString(36).slice(2,8);
     const fields=(c.fields||[]).map(f=>'<input type="password" autocomplete="off" data-k="'+id+'" data-field="'+f.name+'" placeholder="'+f.label+'" style="margin:6px 0;font-size:13px">').join('');
@@ -761,7 +804,7 @@ async function askKeysInChat(wf){
     addBubbleHTML('ai','<b>Il me faut ta clé '+esc(c.label)+'</b> pour l\'étape « '+esc((c.nodes||[]).join(', '))+' ».'+link
       +'<div class="small" style="margin-top:2px">Rien n\'est écrit dans le nœud tant que tu ne l\'as pas donnée.</div>'
       +fields+'<button class="primary" style="margin-top:4px;padding:8px 16px;font-size:13px" onclick="chatKeySave(\''+id+'\',\''+c.type+'\',\''+esc(c.label)+'\')">Enregistrer la clé</button>');
-  });
+  }
   (plan.oauth||[]).forEach(c=>{
     addBubbleHTML('ai','Pour <b>'+esc(c.label)+'</b>, l\'autorisation se fait en 1 clic dans ton n8n au déploiement (Google/Slack affichent leur vraie fenêtre). Rien à coller ici.');
   });
@@ -910,6 +953,15 @@ async function deploy(){
     // les prochains déploiements METTENT À JOUR ce workflow (un doublon volerait le webhook)
     if(d.id && !(src&&src.id)) window._source={n8n_url:url, api_key:key, id:d.id};
     window._deployedOnce=true;
+    // PERSISTÉ : rouvrir l'automatisation plus tard ne recrée PAS un doublon dans n8n —
+    // le prochain clic mettra à jour LE MÊME workflow (retour de test du 18/07)
+    try{ const list=allRuns(); const rid=(window._result&&window._result.id);
+      const i=list.findIndex(r=>r.id===rid);
+      if(i>=0){ list[i].source=window._source; list[i].deployed=true; localStorage.fluxo_runs=JSON.stringify(list); } }catch(e){}
+    if(window._result) window._result.source=window._source;
+    $('deployTitle').textContent='Mettre à jour dans votre n8n';
+    $('deployBtn').textContent='Mettre à jour dans n8n';
+    $('deployDesc').innerHTML='Déjà installée dans votre n8n : ce bouton met à jour <b>le même workflow</b>, sans créer de doublon.';
     try{ if($('buildChat')) addBubble('ai','Installée dans votre n8n. La conversation reste ouverte : dites-moi un changement, je l\'applique, je re-vérifie, et vous redéployez — ça mettra à jour le même workflow.'); }catch(_){}
     const recon=(d.reconciled||[]);
     box.innerHTML='<b class="ok">✓ '+((src&&src.id)?'Mise à jour effectuée':'Installé'+(d.active?' et activé':''))+' dans votre n8n.</b>'
@@ -963,7 +1015,7 @@ async function poll(job, seq){
       else {
         saveRun(d,{update:true}); window._buildResult=window._result;
         $('buildTitle').textContent='Prête';
-        if(d.workflow && d.workflow.nodes){ pvTab('preview'); const wfm=d.workflow;
+        if(d.workflow && d.workflow.nodes){ setPreviewTab(true); pvTab('preview'); const wfm=d.workflow;
           setTimeout(()=>renderGraph(wfm, d.exec||[], d.modules||[], 'buildGraph'),40); }
         $('buildDeploy').hidden=false;
         addBubble('ai','C\'est appliqué et re-vérifié. On continue ? Dites-moi le prochain changement'
@@ -980,6 +1032,7 @@ async function poll(job, seq){
     $('buildTitle').textContent = d.gate_off ? 'Prête (garantie partielle)' : 'Prête';
     if(d.gate_off){ addBubble('ai','⚠️ Attention : cette automatisation n\'a PAS pu être exécutée pour de vrai avant livraison ('+d.gate_off+'). Elle est vérifiée sur la structure seulement — la garantie complète ne s\'applique pas à ce build.'); }
     if(d.workflow && d.workflow.nodes){
+      setPreviewTab(true);
       pvTab('preview');                                    // l'onglet doit être VISIBLE avant de mesurer
       setTimeout(()=>renderGraph(d.workflow, d.exec||[], d.modules||[], 'buildGraph'), 40);
     }
@@ -1144,6 +1197,10 @@ function renderGraph(wf, exec, mods, boxId){
         extra='<small class="g-wait-txt">source vérifiée · débit atteint pendant le test</small>'; }
       else if(e.status==='auth'||nd.credentials){ st='g-wait'; corner='<i class="g-corner g-corner-wait">•</i>';
         extra='<small class="g-wait-txt">à connecter</small>'; }
+      else if((exec||[]).length){ st='g-ok'; corner='<i class="g-corner g-corner-ok">✓</i>'; }
+      // ^ build terminé : TOUT nœud a une couleur (vert par défaut = validé dans la
+      //   structure) — avant, les nœuds sans statut restaient blancs, on aurait dit
+      //   qu'un seul nœud était vérifié (retour de test du 18/07)
       const el=document.createElement('div'); el.className='g-node '+st;
       el.style.width=NODEW+'px';
       el.style.left=((i+0.5)*(innerW/n))+'px'; el.style.top=(PAD+d*ROW)+'px';
@@ -1185,6 +1242,9 @@ function addGraphZoom(box, inner){
   bar.addEventListener('click',e=>{ const b=e.target.closest('button'); if(!b)return; const a=b.dataset.z;
     if(a==='-') z=Math.max(.4,z-.1); else if(a==='+') z=Math.min(1.4,z+.1);
     else z=Math.min(1,(box.clientWidth-24)/inner.offsetWidth); apply(); });
+  // AJUSTÉ D'OFFICE à l'arrivée : le graphe tient dans le panneau dès le départ, et
+  // « + / − » partent de cet état (avant : graphe géant, puis saut brutal au 1er clic)
+  z=Math.min(1,(box.clientWidth-24)/Math.max(1,inner.offsetWidth)); apply();
 }
 
 let _npData={};
@@ -1537,8 +1597,13 @@ async function openModify(){
   let html='';
   // Ce que Fluxo peut corriger tout seul (champs, structure) — en langage HUMAIN
   if(fixable){
+    // lignes compréhensibles affichées telles quelles ; le jargon technique est REGROUPÉ
+    // en une seule ligne générique (l'utilisateur n'a pas à lire du code — retour du 18/07)
+    const nice=[], tech=[];
+    [...grp.structure, ...grp.remplir].forEach(t=>{ const h=humanizeIssue(t); if(h) nice.push(h); else tech.push(t); });
     html+='<b style="font-size:15px">Petits réglages détectés, corrigeables en un clic :</b><ul class="clean" style="margin:8px 0 12px">';
-    [...grp.structure, ...grp.remplir].forEach(t=>html+='<li>'+esc(humanizeIssue(t))+'</li>');
+    nice.forEach(t=>html+='<li>'+esc(t)+'</li>');
+    if(tech.length) html+='<li>'+tech.length+' réglage'+(tech.length>1?'s':'')+' technique'+(tech.length>1?'s':'')+' interne'+(tech.length>1?'s':'')+' — on s\'en occupe automatiquement.</li>';
     html+='</ul><button onclick="auditFix()">Corriger automatiquement</button>';
   } else {
     html+='<b class="ok">✓ Structure et champs complets, rien à corriger ici.</b>';
@@ -1556,6 +1621,8 @@ function humanizeIssue(t){
   if((m=t.match(/champ requis[^:]*:?\s*(\S+)/i))) return 'Un champ obligatoire est resté vide — on le complète.';
   if(/code vide/i.test(t)) return 'Une étape de traitement est vide — on écrit son contenu.';
   if(/n(œ|oe)ud inventé|type inconnu/i.test(t)) return 'Une étape utilise un module qui n\'existe pas — on la remplace par le bon.';
+  // du code, des accolades, du jargon ? -> null : la ligne sera REGROUPÉE en « réglage technique »
+  if(/[${}<>\\]|;|=>|typeVersion|json|node|\bid\b/i.test(t) || t.length>110) return null;
   return t;
 }
 // mode AUDIT : corriger tous les problèmes détectés (pose d'abord les questions)
@@ -1648,8 +1715,31 @@ if(new URLSearchParams(location.search).get('demo')){
 const _seed=localStorage.fluxo_seed_ask;
 if(_seed && !resumeId && !_activeBuild){
   localStorage.removeItem('fluxo_seed_ask');
+  localStorage.removeItem('fluxo_wizard');   // NOUVELLE automatisation : la mémoire du parcours repart à zéro
   setTimeout(()=>{ if($('ask')){ $('ask').value=_seed; } show(2); },30);
 }
+
+// RESTAURATION du parcours : ce qui a été écrit/coché aux étapes 2→4 est re-rempli au
+// chargement (sans changer d'écran) — revenir vers « Préciser » ou « Plan » depuis le
+// Résultat retrouve tout, même après un rechargement de page.
+(function(){
+  if(new URLSearchParams(location.search).get('demo')) return;
+  if(_seed) return;   // nouvelle automatisation : rien à restaurer
+  const w=loadWizard(); if(!w) return;
+  setTimeout(()=>{ try{
+    if(w.ask && $('ask') && !$('ask').value) $('ask').value=w.ask;
+    if(w.qDefs && w.qDefs.length){
+      qDefs=w.qDefs;
+      $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
+      if(w.answers) fillProfile('#questions', qDefs, w.answers);
+      window._maxStep=Math.max(window._maxStep||1,3);
+    }
+    if(w.plan){ $('plan').textContent=w.plan; window._maxStep=Math.max(window._maxStep||1,4); }
+    // rend le fil d'étapes cliquable jusqu'à la plus haute étape restaurée
+    document.querySelectorAll('.step').forEach(s=>{ const k=+s.dataset.s;
+      if(k<=(window._maxStep||1) && !s.classList.contains('active')){ s.style.cursor='pointer'; s.title='Aller à cette étape'; } });
+  }catch(e){} }, 150);
+})();
 
 // profil defs (mêmes clés que le backend)
 fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})

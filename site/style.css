@@ -626,6 +626,9 @@ body.prime{background:#fff}
 .chatbar .mic-btn{align-self:flex-end}   /* NE PAS cibler .chatbar button : ça écrasait le padding:0 du micro et cassait son icône */
 /* l'attribut hidden doit TOUJOURS gagner (sinon un display:flex le neutralise) */
 [hidden]{display:none !important}
+/* badge d'espace de travail (organisation) dans le nav */
+.org-chip{font-size:12.5px;font-weight:600;letter-spacing:.02em;padding:4px 12px;border-radius:99px;
+  background:var(--accent-soft);color:var(--accent-ink,var(--accent));border:1px solid var(--line);white-space:nowrap}
 /* footer TOUJOURS en bas de l'écran, même quand la page est courte (étape Préciser en chargement...) */
 body{min-height:100vh;display:flex;flex-direction:column}
 body>*{flex-shrink:0}

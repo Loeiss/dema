@@ -52,6 +52,7 @@
     <!-- ORGANISATION -->
     <section data-p="orga" hidden>
       <h2>Organisation</h2>
+      <div id="orgRole" class="notice" style="margin-bottom:14px;font-size:14px" hidden></div>
       <div class="card">
         <label class="small">Nom de l'organisation</label>
         <input type="text" id="fOrg" placeholder="Mon entreprise" style="margin:6px 0 4px">
@@ -176,6 +177,12 @@ $('avBig').textContent=(name[0]||'?').toUpperCase();
 $('sideName').textContent=name; $('sideMail').textContent=user;
 $('fName').value=localStorage.fluxo_name||''; $('fMail').value=user;
 $('fOrg').value=localStorage.fluxo_org||'';
+// membre invité : on lui montre clairement DANS QUEL espace il est, et son rôle
+if(localStorage.fluxo_org && localStorage.fluxo_org_role==='Membre'){
+  $('orgRole').hidden=false;
+  $('orgRole').innerHTML='Vous êtes dans l\'espace <b>« '+esc(localStorage.fluxo_org)+' »</b> en tant que <b>Membre</b> (badge visible en haut de chaque page). '
+    +'<a style="cursor:pointer" onclick="if(confirm(\'Quitter cet espace ?\')){localStorage.removeItem(\'fluxo_org\');localStorage.removeItem(\'fluxo_org_role\');location.reload();}">Quitter l\'espace</a>';
+}
 if(localStorage.fluxo_tz) $('fTz').value=localStorage.fluxo_tz;
 $('refLink').value=location.origin+'/?ref='+btoa(user).replace(/=/g,'').slice(0,10);   // lien réel, il marche dès maintenant
 
@@ -216,15 +223,19 @@ function renderMembers(){
 }
 function inviteMember(){
   const email=($('inviteMail').value||'').trim();
+  const org=(localStorage.fluxo_org||'').trim();
+  if(!org){ toast('Donnez d\'abord un nom à votre organisation (juste au-dessus).'); $('fOrg').focus(); return; }
   if(!/.+@.+\..+/.test(email)){ toast('Entrez un email valide.'); $('inviteMail').focus(); return; }
   if(members().some(m=>m.email===email)||email===user){ toast('Cette personne est déjà dans l\'équipe.'); return; }
   const token=btoa(email+':'+Date.now()).replace(/[^A-Za-z0-9]/g,'').slice(0,18);
   const m={email, name:email.split('@')[0], role:$('inviteRole').value, status:'pending', token, invitedAt:new Date().toLocaleDateString('fr-FR')};
   const l=members(); l.push(m); saveMembers(l); $('inviteMail').value=''; renderMembers();
-  const link=location.origin+'/?invite='+token;
-  $('inviteResult').innerHTML='Invitation créée pour <b>'+esc(email)+'</b>. '
-    +'L\'email automatique part au lancement ; en attendant, envoyez-lui ce lien :'
-    +'<br><input readonly value="'+esc(link)+'" style="margin-top:6px;font-size:12.5px" onclick="this.select()">';
+  // le lien PORTE l'organisation : l'ouvrir fait vraiment rejoindre l'espace (badge + rôle)
+  const link=location.origin+'/connexion.html?invite='+token+'&org='+encodeURIComponent(org);
+  $('inviteResult').innerHTML='Invitation créée pour <b>'+esc(email)+'</b>. Envoyez-lui ce lien : '
+    +'en l\'ouvrant puis en se connectant, il rejoint l\'espace « '+esc(org)+' ».'
+    +'<br><input readonly value="'+esc(link)+'" style="margin-top:6px;font-size:12.5px" onclick="this.select()">'
+    +'<div class="small" style="margin-top:6px;color:var(--muted)">La liste des membres se synchronisera entre appareils à l\'arrivée des comptes serveur ; l\'email automatique part au lancement.</div>';
 }
 function removeMember(i){ const l=members(); if(i<0||i>=l.length) return;
   if(!confirm('Retirer '+(l[i].name||l[i].email)+' de l\'équipe ?')) return;
