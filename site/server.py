@@ -5941,6 +5941,90 @@ class H(BaseHTTPRequestHandler):
                                 ("log", "done", "costs", "workflow", "modules",
                                  "guide", "changes", "error", "exec", "live",
                                  "escalated", "preview")})
+            elif p == "/api/dry-run":
+                # TEST À BLANC CHEZ LE CLIENT (spec utilisateur 18/07) : SES comptes,
+                # SES vraies données en lecture, ZÉRO envoi — les nœuds d'envoi sont
+                # remplacés par des capteurs, l'output « comme si reçu » est renvoyé.
+                # Éphémère : le workflow de test est supprimé après l'exécution.
+                import sys as _s
+                import time as _t
+                import uuid as _u
+                _s.path.insert(0, str(EVAL))
+                from sandbox import extraire_captures, sandboxifier
+                _wf = body.get("workflow") or {}
+                _url = (body.get("n8n_url") or "").rstrip("/")
+                _key2 = body.get("api_key") or ""
+                if not (_wf.get("nodes") and _url and _key2):
+                    self._send({"ok": False, "error": "workflow, n8n_url et api_key requis"})
+                    return
+                try:
+                    _idx = _client_cred_index(_url, _key2)
+                    _fix_service_substitution(_wf, _idx)
+                    reconcile_credentials(_url, _key2, _wf)
+                except Exception:  # noqa: BLE001
+                    pass
+                _wfs, _caps = sandboxifier(_wf)
+                # déclencheur -> webhook de test (comme au banc)
+                _path = f"fluxo-dry-{_u.uuid4().hex[:10]}"
+                _trigs = [n for n in _wfs["nodes"]
+                          if "trigger" in (n.get("type") or "").lower()
+                          or (n.get("type") or "").endswith(".webhook")]
+                _roots = []
+                for _tg in _trigs:
+                    for arr in (_wfs.get("connections", {}).pop(_tg["name"], {})
+                                .get("main") or []):
+                        _roots += [l["node"] for l in (arr or []) if l.get("node")]
+                _wfs["nodes"] = [n for n in _wfs["nodes"] if n not in _trigs]
+                _wfs["nodes"].insert(0, {"id": "dry-wh", "name": "Fluxo Dry Webhook",
+                    "type": "n8n-nodes-base.webhook", "typeVersion": 2,
+                    "position": [-300, 0], "webhookId": str(_u.uuid4()),
+                    "parameters": {"httpMethod": "GET", "path": _path,
+                                   "responseMode": "lastNode", "options": {}}})
+                _wfs.setdefault("connections", {})["Fluxo Dry Webhook"] = {
+                    "main": [[{"node": r, "type": "main", "index": 0}
+                              for r in _roots]]}
+                _clean = {k: _wfs[k] for k in ("name", "nodes", "connections",
+                                               "settings") if k in _wfs}
+                _clean.setdefault("name", "Fluxo test à blanc")
+                _clean.setdefault("settings", {})
+                _st, _d = n8n_api(_url, _key2, "POST", "/workflows", _clean)
+                if _st not in (200, 201):
+                    self._send({"ok": False, "error": f"création refusée HTTP {_st}: "
+                                + str(_d)[:160]})
+                    return
+                _wid = (_d.get("data") or _d).get("id")
+                try:
+                    n8n_api(_url, _key2, "POST", f"/workflows/{_wid}/activate")
+                    import urllib.request as _ur
+                    try:
+                        _ur.urlopen(f"{_url}/webhook/{_path}", timeout=60,
+                                    context=CTX if "CTX" in globals() else None)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    _t.sleep(2)
+                    _se, _ex = n8n_api(_url, _key2, "GET",
+                                       f"/executions?workflowId={_wid}&limit=1")
+                    _run, _caps_out, _status = {}, [], "inconnu"
+                    if _se == 200 and (_ex.get("data") or []):
+                        _eid = _ex["data"][0]["id"]
+                        _sd, _dd = n8n_api(_url, _key2, "GET",
+                                           f"/executions/{_eid}?includeData=true")
+                        _status = _dd.get("status") or _ex["data"][0].get("status")
+                        _run = (((_dd.get("data") or {}).get("resultData") or {})
+                                .get("runData") or {})
+                        _caps_out = extraire_captures(_run)
+                    self._send({"ok": True, "statut": _status,
+                                "captures": _caps_out,
+                                "envois_neutralises": _caps,
+                                "message": f"{len(_caps_out)} envoi(s) capturé(s) — "
+                                           "rien n'est parti, voici ce qui SERAIT "
+                                           "arrivé."})
+                finally:
+                    try:
+                        n8n_api(_url, _key2, "POST", f"/workflows/{_wid}/deactivate")
+                        n8n_api(_url, _key2, "DELETE", f"/workflows/{_wid}")
+                    except Exception:  # noqa: BLE001
+                        pass
             elif p == "/api/cancel":
                 # ARRÊT RÉEL d'un build (le front n'abandonnait que le suivi — tokens
                 # gaspillés). Coopératif : la boucle vérifie le drapeau à chaque étape.
