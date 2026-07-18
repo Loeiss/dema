@@ -168,6 +168,17 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             n["parameters"] = {}
             n.pop("credentials", None)
             needs_account.add(n.get("name", ""))
+        # httpRequest en AUTH GÉNÉRIQUE/PRÉDÉFINIE sans compte attaché : n8n meurt
+        # GLOBALEMENT (« Credentials not found », 10x/4h, exécution 45932). Au banc :
+        # auth 'none' -> les API publiques passent ; les privées font un 401 déclassé
+        # en « compte à connecter ». En prod le client attache sa clé, légitime.
+        if t.endswith(".httprequest") and not n.get("credentials") \
+                and p.get("authentication") in ("genericCredentialType",
+                                               "predefinedCredentialType"):
+            p["authentication"] = "none"
+            p.pop("genericAuthType", None)
+            p.pop("nodeCredentialType", None)
+            needs_account.add(n.get("name", ""))
         # RESSOURCES DORÉES : un sélecteur laissé vide (choix client au déploiement)
         # est rempli avec la ressource de TEST pour que l'exécution puisse être jugée.
         # TELEGRAM : le chatId des templates appartient à leurs AUTEURS (inexistant
