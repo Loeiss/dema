@@ -83,22 +83,31 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
     # La référence est l'INVENTAIRE VIVANT (GET /credentials), pas golden_creds.json :
     # l'instance a plus de comptes que le fichier (purge contre le fichier = 52%->17%,
     # des ids VALIDES jetés — vu tranche 2 du 18/07). Échec de listing => pas de purge.
-    _ok_ids = {str((v or {}).get("id")) for v in creds.values()}
+    # id->TYPE de l'instance : un id gardé doit exister SOUS LE BON TYPE. Le générateur
+    # copie des ids réels (banque de nœuds) sous le mauvais type (nœud Zoho avec l'id
+    # Airtable) -> « Credential with ID does not exist for type X », TOUT le workflow
+    # meurt (reproduit le 18/07 — le noyau dur des 7 échecs credentials). Échec de
+    # listing => pas de purge (comportement d'avant, jamais pire).
+    _ok = {(k, str((v or {}).get("id"))): True for k, v in creds.items()}
+    _live_types: dict | None = {}
     try:
         _d, _st = _api("GET", "/credentials")
         _items = _d.get("data") if isinstance(_d, dict) else _d
-        _live = {str(c.get("id")) for c in (_items or []) if isinstance(c, dict)}
-        if _live:
-            _ok_ids |= _live
-        else:
-            _ok_ids = None
+        for c in (_items or []):
+            if isinstance(c, dict):
+                _live_types[str(c.get("id"))] = str(c.get("type") or "")
+        if not _live_types:
+            _live_types = None
     except Exception:  # noqa: BLE001
-        _ok_ids = None
+        _live_types = None
     for n in wf.get("nodes") or []:
         t = (n.get("type") or "").lower()
-        if _ok_ids is not None and isinstance(n.get("credentials"), dict):
-            kept = {k: v for k, v in n["credentials"].items()
-                    if str((v or {}).get("id")) in _ok_ids}
+        if _live_types is not None and isinstance(n.get("credentials"), dict):
+            kept = {}
+            for ctype, v in n["credentials"].items():
+                cid = str((v or {}).get("id"))
+                if _live_types.get(cid) == ctype or (ctype, cid) in _ok:
+                    kept[ctype] = v
             if kept:
                 n["credentials"] = kept
             else:
@@ -142,6 +151,13 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                     break
         # type de nœud absent du catalogue vérifié (quickBooks...) : l'instance le
         # refuserait à l'activation -> désactivé pour le test, signalé à part
+        # nœud WAIT : le banc ne peut PAS mettre une exécution en attente (« Cannot
+        # put execution to wait », vu 2x) — en prod il marche ; au TEST on le
+        # neutralise en passe-plat pour juger le reste du graphe.
+        if t.endswith(".wait"):
+            n["type"] = "n8n-nodes-base.noOp"
+            n["typeVersion"] = 1
+            n["parameters"] = {}
         if n.get("type") and n["type"] not in SCHEMAS \
                 and not n["type"].startswith("n8n-nodes-base.webhook"):
             # désactiver ne suffit PAS : n8n refuse l'IMPORT entier sur type inconnu
