@@ -160,3 +160,21 @@ def test_sheet_by_title():
     wf2 = {"nodes": [_n("L", "n8n-nodes-base.googleSheets",
                         {"documentId": ""})], "connections": {}}
     assert idem_fix.fix_sheet_by_title(wf2, "lis ma feuille de ventes") == 0
+
+
+def test_splitout_source():
+    wf = {"nodes": [
+        _n("Trig", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Normaliser", "n8n-nodes-base.code",
+           {"jsCode": "return [{json:{allNews: [1,2], count: 2}}];"}),
+        _n("Séparer", "n8n-nodes-base.splitOut", {"fieldToSplitOut": "allNews"})],
+        "connections": {
+            "Trig": {"main": [[{"node": "Normaliser", "type": "main", "index": 0},
+                                {"node": "Séparer", "type": "main", "index": 0}]]}}}
+    assert idem_fix.fix_splitout_source(wf) == 1
+    # le splitOut est rebranché sur le producteur
+    assert any(l["node"] == "Séparer"
+               for l in wf["connections"]["Normaliser"]["main"][0])
+    assert not any(l["node"] == "Séparer"
+                   for l in wf["connections"]["Trig"]["main"][0])
+    assert idem_fix.fix_splitout_source(wf) == 0   # idempotent
