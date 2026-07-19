@@ -159,6 +159,50 @@ def lint(wf: dict) -> list[dict]:
                             "msg": "le Sheet reçoit des identifiants techniques, pas les "
                                    "données — recâbler l'append sur les éléments produits "
                                    "(la liste), l'id du classeur passe en expression"})
+        # BOUCLE splitInBatches SANS RETOUR (fichier Poisson 19/07) : la chaîne de
+        # traitement ne revient jamais au nœud de lot -> la boucle ne tourne qu'une
+        # fois, silencieusement. Bloquant : le générateur doit recâbler le retour.
+        if t.endswith(".splitinbatches"):
+            _adj = {}
+            for _s, _cc in (wf.get("connections") or {}).items():
+                for _arr in (_cc.get("main") or []):
+                    for _l in (_arr or []):
+                        if _l:
+                            _adj.setdefault(_s, set()).add(_l["node"])
+            _vus, _pile = set(), list(_adj.get(name, set()))
+            _retour = False
+            while _pile:
+                _c = _pile.pop()
+                if _c == name:
+                    _retour = True
+                    break
+                if _c in _vus:
+                    continue
+                _vus.add(_c)
+                _pile.extend(_adj.get(_c, set()))
+            if not _retour:
+                out.append({"sev": "haut", "cls": "structure", "node": name,
+                            "msg": "boucle par lots SANS retour vers le nœud de lot "
+                                   "-> un seul tour s'exécute ; recâbler la fin de la "
+                                   "chaîne de traitement vers ce nœud"})
+        # URL-EXPRESSION NON-URL (fichier Poisson : l'URL de l'appel API = le NOM du
+        # championnat « Ligue 1 ») : l'expression pointe un champ dont les valeurs
+        # littérales amont ne sont pas des URLs -> « Invalid URL » garanti.
+        if t.endswith(".httprequest") and not n.get("disabled"):
+            _u = str(p.get("url") or "")
+            _m = re.search(r"\{\{\s*\$(?:\('[^']+'\)\.item\.)?json\.([A-Za-z_]\w*)", _u)
+            if _u.startswith("=") and _m:
+                _champ = _m.group(1)
+                for _n2 in nodes:
+                    _code = str(((_n2.get("parameters") or {}).get("jsCode")) or "")
+                    _lit = re.search(_champ + r"\s*:\s*\[([^\]]{1,200})\]", _code)                         or re.search(_champ + r"\s*:\s*'([^']{1,120})'", _code)
+                    if _lit and "http" not in _lit.group(1):
+                        out.append({"sev": "haut", "cls": "config", "node": name,
+                                    "msg": f"l'URL vient du champ « {_champ} » dont les "
+                                           "valeurs ne sont pas des URLs (ex: "
+                                           + _lit.group(1)[:40].strip()
+                                           + ") -> Invalid URL garanti"})
+                        break
         # 2) RETRY : tout appel HTTP externe sans réessai casse au premier 429/5xx/timeout.
         if _is_external_http(n) and not n.get("retryOnFail"):
             out.append({"sev": "moyen", "cls": "retry", "node": name,
