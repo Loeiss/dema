@@ -212,3 +212,26 @@ def test_folder_find_or_create():
     code = next(n for n in wf["nodes"] if n["name"] == "Suite")["parameters"]["jsCode"]
     assert "Dossier (id) 1" in code and "Créer dossier" not in code
     assert idem_fix.fix_folder_find_or_create(wf) == 0
+
+
+def test_append_data_source():
+    wf = {"nodes": [
+        _n("Normaliser", "n8n-nodes-base.code",
+           {"jsCode": "return [{json:{allNews: [1], count: 1}}];"}),
+        _n("Séparer", "n8n-nodes-base.splitOut", {"fieldToSplitOut": "allNews"}),
+        _n("Ids", "n8n-nodes-base.code",
+           {"jsCode": "return [{json:{spreadsheetId: 'x', spreadsheetUrl: 'y'}}];"}),
+        _n("Écrire", "n8n-nodes-base.googleSheets",
+           {"operation": "append",
+            "documentId": {"__rl": True, "mode": "id",
+                           "value": "={{ $('Ids').first().json.spreadsheetId }}"},
+            "columns": {"mappingMode": "autoMapInputData"}})],
+        "connections": {
+            "Normaliser": {"main": [[{"node": "Séparer", "type": "main", "index": 0}]]},
+            "Ids": {"main": [[{"node": "Écrire", "type": "main", "index": 0}]]}}}
+    assert idem_fix.fix_append_data_source(wf) == 1
+    assert any(l["node"] == "Écrire"
+               for l in wf["connections"]["Séparer"]["main"][0])
+    assert not any(l["node"] == "Écrire"
+                   for l in wf["connections"]["Ids"]["main"][0])
+    assert idem_fix.fix_append_data_source(wf) == 0

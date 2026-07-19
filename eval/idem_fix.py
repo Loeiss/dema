@@ -1671,3 +1671,62 @@ def fix_folder_find_or_create(wf: dict) -> int:
                 n2["parameters"] = json.loads(blob.replace(old_ref, new_ref))
         nfix += 1
     return nfix
+
+
+def fix_append_data_source(wf: dict) -> int:
+    """Append Sheets nourri d'IDENTIFIANTS techniques (spreadsheetId...) au lieu des
+    DONNÉES (classe du fichier Léo : le Sheet reçoit des ids, les news n'y arrivent
+    jamais). Réparation CONTRAINTE (0 FP) : si (a) l'amont direct de l'append ne
+    produit que des clés techniques, (b) il existe EXACTEMENT UN splitOut de liste
+    dans le graphe, (c) le documentId de l'append est déjà une EXPRESSION (donc
+    indépendant de son entrée) — alors l'append est rebranché sur le splitOut :
+    les items de données y passent, l'id du classeur continue de se résoudre par
+    expression. Déterministe, idempotent."""
+    _TECH = {"spreadsheetid", "spreadsheeturl", "id", "name", "kind", "mimetype",
+             "url", "webviewlink", "json"}
+    conns = wf.setdefault("connections", {})
+    nodes = {n.get("name"): n for n in wf.get("nodes") or []}
+    splitouts = [n for n in wf.get("nodes") or []
+                 if (n.get("type") or "").lower().endswith(".splitout")]
+    if len(splitouts) != 1:
+        return 0
+    so_name = splitouts[0].get("name")
+    nfix = 0
+    for n in wf.get("nodes") or []:
+        if not (n.get("type") or "").lower().endswith(".googlesheets"):
+            continue
+        p = n.get("parameters") or {}
+        if str(p.get("operation")) != "append" \
+                or (p.get("columns") or {}).get("mappingMode") != "autoMapInputData":
+            continue
+        doc = p.get("documentId")
+        docval = doc.get("value") if isinstance(doc, dict) else doc
+        if not (isinstance(docval, str) and docval.startswith("=")):
+            continue    # documentId dépend de l'entrée : rebrancher casserait
+        preds = [s for s, cc in conns.items()
+                 for arr in (cc.get("main") or []) for l in (arr or [])
+                 if l and l.get("node") == n.get("name")]
+        if not preds or so_name in preds:
+            continue
+        tech_only = False
+        for pr in preds:
+            code = str(((nodes.get(pr) or {}).get("parameters") or {})
+                       .get("jsCode") or "")
+            if code:
+                keys = {k.lower() for k in
+                        re.findall(r"[{,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", code)}
+                keys = {k for k in keys - {"json"} if len(k) > 1}
+                if keys and keys <= _TECH:
+                    tech_only = True
+        if not tech_only:
+            continue
+        for pr in preds:
+            for arr in (conns.get(pr, {}).get("main") or []):
+                arr[:] = [l for l in arr if not (l and l.get("node") == n.get("name"))]
+        conns.setdefault(so_name, {}).setdefault("main", [[]])
+        if not conns[so_name]["main"]:
+            conns[so_name]["main"] = [[]]
+        conns[so_name]["main"][0].append({"node": n.get("name"), "type": "main",
+                                          "index": 0})
+        nfix += 1
+    return nfix
