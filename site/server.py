@@ -5022,6 +5022,29 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         + " » : sa structure réelle guide la construction.")
         except Exception:  # noqa: BLE001
             skeleton = ""
+        # OPT-6 : les EXIGENCES DE FORME du juge deviennent des consignes de
+        # GÉNÉRATION (le juge extrait canaux/forme de la demande ; autant les donner
+        # au générateur AVANT plutôt que de recaler APRÈS — classes « en français »,
+        # « article complet », « champs mappés » vues aux mesures).
+        exigences = ""
+        try:
+            import sys as _s
+            _s.path.insert(0, str(EVAL))
+            from validator_client import derive_checklist
+            _ck = derive_checklist(ask)
+            _lignes = []
+            if _ck.get("canaux_sortie"):
+                _lignes.append("Canaux de sortie EXIGÉS : " + ", ".join(_ck["canaux_sortie"]))
+            if _ck.get("declencheur") not in (None, "", "non_dit"):
+                _lignes.append("Déclencheur exigé : " + _ck["declencheur"])
+            for _f in _ck.get("forme") or []:
+                _lignes.append("Forme du contenu : " + _f)
+            if _lignes:
+                exigences = ("\n\n=== CAHIER DES CHARGES DU CLIENT (le juge de "
+                             "livraison vérifiera CHAQUE ligne sur l'output réel) ===\n- "
+                             + "\n- ".join(_lignes))
+        except Exception:  # noqa: BLE001
+            exigences = ""
         shape = _shape_block(sources or [])
         if shape:
             log("Forme réelle des données récupérée, le traitement sera écrit dessus.")
@@ -5162,7 +5185,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             wf, report, fixes = _build_once(ask, answers, plan, recipes, shape,
                                             sources or [], feedback, log, model, _publish,
                                             meter=meter, deadline=deadline, avail=avail,
-                                            skeleton=skeleton, preassembled=_pre)
+                                            skeleton=skeleton + exigences,
+                                            preassembled=_pre)
             if not wf:
                 log("Génération incomplète, nouvelle tentative...")
                 continue

@@ -1471,12 +1471,15 @@ def fix_sheet_by_title(wf: dict, ask: str) -> int:
     noms = {n.get("name") for n in wf.get("nodes") or []}
     nfix = 0
     for n in list(wf.get("nodes") or []):
-        if not (n.get("type") or "").lower().endswith(".googlesheets"):
+        _t = (n.get("type") or "").lower()
+        if not _t.endswith((".googlesheets", ".googledocs")):
             continue
         p = n.setdefault("parameters", {})
-        if str(p.get("resource")) == "spreadsheet":
+        if str(p.get("resource")) == "spreadsheet" \
+                or str(p.get("operation")) == "create":
             continue
-        d = p.get("documentId")
+        d = p.get("documentId") if _t.endswith(".googlesheets") \
+            else (p.get("documentURL") or p.get("documentId"))
         vide = (d in (None, "") or (isinstance(d, dict)
                 and not str(d.get("value") or "").strip()))
         if not vide:
@@ -1515,8 +1518,11 @@ def fix_sheet_by_title(wf: dict, ask: str) -> int:
                         l["node"] = s_name
         conns[s_name] = {"main": [[{"node": r_name, "type": "main", "index": 0}]]}
         conns[r_name] = {"main": [[{"node": n["name"], "type": "main", "index": 0}]]}
-        p["documentId"] = {"__rl": True, "mode": "id",
-                           "value": f"={{{{ $('{r_name}').first().json.spreadsheetId }}}}"}
+        _champ = "documentId" if _t.endswith(".googlesheets") else "documentURL"
+        p[_champ] = {"__rl": True, "mode": "id",
+                     "value": f"={{{{ $('{r_name}').first().json.spreadsheetId }}}}"} \
+            if _t.endswith(".googlesheets") else \
+            f"={{{{ $('{r_name}').first().json.spreadsheetId }}}}"
         nfix += 1
     return nfix
 
