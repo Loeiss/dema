@@ -5573,6 +5573,11 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 log(f"L'exécution réelle signale encore {_n_live} étape(s) en échec — "
                     "listées honnêtement dans le résultat.")
                 _byname = {r0.get("node"): r0 for r0 in report}
+                # échantillons d'output -> report (OPT-7 jugeait à l'aveugle dans
+                # 15/28 cas, out_len=0 : les samples restaient dans le rapport live)
+                for _nd in (_lvr or {}).get("nodes") or []:
+                    if _nd.get("sample") and _nd.get("node") in _byname:
+                        _byname[_nd["node"]]["sample"] = _nd["sample"]
                 for _nd in (_lvr or {}).get("nodes") or []:
                     if _nd.get("status") != "error":
                         continue
