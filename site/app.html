@@ -1804,7 +1804,11 @@ async function openModify(){
   // 1) analyser l'état réel du workflow et l'afficher
   $('modifyDiag').innerHTML='<span class="spin"></span> Analyse de votre automatisation...';
   const d=await api('diagnose',{workflow:(window._result&&window._result.workflow)||{}});
-  const iss=d.issues||[];
+  // BRUIT CONNU filtré : « modelId doit être un resourceLocator » sort sur quasi chaque
+  // build, et le reheal moteur le répare de toute façon à la livraison/au déploiement.
+  // L'afficher n'apportait que du doute (retour du 19/07) — signalé à Loeis pour le
+  // corriger à la source côté générateur.
+  const iss=(d.issues||[]).filter(i=>!/doit être un resourceLocator/i.test(i.text||''));
   const grp={remplir:[],connecter:[],structure:[]};
   iss.forEach(i=>grp[i.type||'structure'].push(i.text));
   const fixable=grp.remplir.length+grp.structure.length;
@@ -1842,10 +1846,13 @@ function humanizeIssue(t){
   if(/[${}<>\\]|;|=>|typeVersion|json|node|\bid\b/i.test(t) || t.length>110) return null;
   return t;
 }
-// mode AUDIT : corriger tous les problèmes détectés (pose d'abord les questions)
+// mode AUDIT : réparation INTERNE et déterministe -> on n'a RIEN à demander à
+// l'utilisateur (avant : des questions absurdes « quel modèle d'IA ? », « nom exact
+// du dossier ? » sans bonnes réponses — retour du 19/07)
 function auditFix(){
-  $('modifyText').value="Corrige tous les problèmes détectés et complète les champs manquants pour que l'automatisation soit parfaite et prête à tourner.";
-  applyModify();
+  $('modifyText').value="Corrige tous les problèmes détectés et complète les champs manquants pour que l'automatisation soit parfaite et prête à tourner. Ne change rien d'autre : garde les choix existants (modèle d'IA, destinations, noms de dossiers et de feuilles) tels quels.";
+  modQDefs=[]; $('modifyQuestions').innerHTML='';
+  runModifyNow();
 }
 
 // étape 1 : demander des précisions si la modif est ambiguë
