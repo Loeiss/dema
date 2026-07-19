@@ -413,7 +413,8 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
             _gstatus = "error"
             if any(h in _gml for h in _CRED_HINTS) or any(h in _gml for h in
                     ("channel_not_found", "can not get sheet",
-                     "the resource you are requesting could not be found")):
+                     "the resource you are requesting could not be found",
+                     "the connection cannot be established")):
                 _gstatus = "needs_account"
                 _gmsg = "ressource/compte du client absent du banc (légitime en "                         "production) : " + _gmsg[:110]
             nodes_report.append({
@@ -439,7 +440,8 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
                 _ml = msg.lower()
                 if status == "error" and any(h in _ml for h in
                         ("channel_not_found", "can not get sheet",
-                         "the resource you are requesting could not be found")):
+                         "the resource you are requesting could not be found",
+                         "the connection cannot be established")):
                     status = "needs_account"
                     msg = "ressource nommée du client absente du banc (légitime en "                           "production) : " + msg[:80]
                 # erreur d'un nœud IA absorbée par le montage (fantôme du banc,
