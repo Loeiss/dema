@@ -6165,7 +6165,8 @@ class H(BaseHTTPRequestHandler):
                     self._send({k: j.get(k) for k in
                                 ("log", "done", "costs", "workflow", "modules",
                                  "guide", "changes", "error", "exec", "live",
-                                 "escalated", "preview")})
+                                 "escalated", "preview", "verdict_client",
+                                 "dry_run")})
             elif p == "/api/dry-run":
                 self._send(_client_dry_run(body.get("workflow") or {},
                                            body.get("n8n_url") or "",
