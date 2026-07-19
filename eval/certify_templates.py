@@ -215,7 +215,7 @@ def certify(limit: int, min_views: int, dry: bool) -> None:
             if (lv.get("ran") and not errs and not needs
                     and len(ran_ok) >= max(3, len(wf["nodes"]) // 2)):
                 ask = f"{d.get('name', '')} — {str(d.get('description', ''))[:160]}"
-                added = sk_mod.store_skeleton_auto(ask, wf, max_lib=200)
+                added = sk_mod.store_skeleton_auto(ask, wf, max_lib=400)
                 n_ok += 1
                 state["certified"].append(tid)
                 print(f"  CERTIFIÉ {tid} « {d.get('name', '')[:40]} » {views}v "
@@ -275,7 +275,7 @@ def certify(limit: int, min_views: int, dry: bool) -> None:
             else "rejeté"
         if verdict == "CERTIFIÉ":
             ask = f"{d.get('name', '')} — {str(d.get('description', ''))[:160]}"
-            added = sk_mod.store_skeleton_auto(ask, wf, max_lib=200)
+            added = sk_mod.store_skeleton_auto(ask, wf, max_lib=400)
             n_ok += 1
             state["certified"].append(tid)
             print(f"  CERTIFIÉ {tid} « {d.get('name', '')[:44]} » {views}v "
