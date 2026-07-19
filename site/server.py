@@ -5602,6 +5602,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["_c7"] = True
                     log("Cahier des charges non tenu (" + ", ".join(_kos[:3])
                         + ") — régénération ciblée avant livraison.")
+                    try:                       # instrumentation durable (OPT-7 non
+                        with open("/opt/fluxo/logs/opt7_fires.log", "a") as _f7:
+                            _f7.write(json.dumps({"t": int(time.time()),
+                                "kos": _kos[:4]}, ensure_ascii=False) + "\n")
+                    except Exception:  # noqa: BLE001
+                        pass
                     _fb7 = ("\n\n=== CAHIER DES CHARGES NON TENU (le juge de "
                             "livraison a recalé ce build) ===\nCorrige EXACTEMENT "
                             "ces points, garde tout le reste identique :\n- "
