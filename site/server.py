@@ -146,8 +146,16 @@ def _logic_gaps(wf: dict) -> list:
 
 def diagnose(wf: dict) -> list:
     """Analyse l'état réel du workflow (sans IA) : ce qui manque / ne va pas.
-    Renvoie une liste {type, text} en langage clair, SANS rouages techniques."""
+    Renvoie une liste {type, text} en langage clair, SANS rouages techniques.
+    Juge l'état POST-réparations déterministes (rapport Léo 19/07 : « modelId doit
+    être un resourceLocator » sur quasi chaque build alors que le reheal le corrige
+    à la livraison — diagnostiquer l'état pré-réparation était du bruit)."""
     import re as _re
+    try:
+        wf = json.loads(json.dumps(wf))
+        _deterministic_reheal(wf)
+    except Exception:  # noqa: BLE001
+        pass
     out = _logic_gaps(wf)
     for i in validate(wf, _catalog()):
         if i.get("severity") != "error":
@@ -6325,6 +6333,17 @@ class H(BaseHTTPRequestHandler):
                         "settings": w.get("settings", {})}})
             elif p == "/api/n8n-update":
                 wf = sanitize_wf(body.get("workflow") or {})
+                # MÊME RÉCONCILIATION QUE DEPLOY (rapport Léo 19/07 : la mise à jour
+                # en place perdait les comptes rattachés -> « Missing required
+                # credential » ; le front bricolait, la vraie place est ici).
+                try:
+                    if _deterministic_reheal(wf):
+                        pass
+                    _idxU = _client_cred_index(body["n8n_url"], body["api_key"])
+                    _fix_service_substitution(wf, _idxU)
+                    reconcile_credentials(body["n8n_url"], body["api_key"], wf)
+                except Exception:  # noqa: BLE001
+                    pass
                 st, d = n8n_api(body["n8n_url"], body["api_key"], "PUT",
                                 f"/workflows/{body['id']}", wf)
                 self._send({"ok": st in (200, 201),

@@ -155,6 +155,14 @@ DEMANDE ET CONTEXTE:
 UNIQUEMENT le tableau JSON."""
 
 MODIFY_Q_PROMPT = """
+RÈGLES ABSOLUES (rapport utilisateur 19/07) :
+- ZÉRO question si l'instruction est une réparation/correction automatique.
+- Une question n'existe QUE si tu peux proposer 2-4 OPTIONS CONCRÈTES et réelles
+  (des valeurs, pas « Je préciserai plus tard »). Pas d'options concrètes = pas de
+  question : le moteur choisit un défaut sûr.
+- Jamais de question technique (« quel modèle d'IA ? », « nom exact du dossier ? »,
+  format, méthode, authentification) — le moteur décide seul.
+
 INTERDICTION : aucune question d'authentification/technique (le moteur choisit —
 API publique sans clé d'abord, sinon le compte déjà présent chez le client). Une
 question seulement si un utilisateur MÉTIER peut y répondre ; sinon zéro question.
