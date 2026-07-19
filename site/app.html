@@ -1078,7 +1078,26 @@ async function deploy(){
   const oauthLeft=((window._credPlan||{}).oauth||[]).map(c=>c.label);
   box.innerHTML='<span class="spin"></span>Installation dans votre n8n...';
   let d;
-  if(src && src.id){ d=await api('n8n-update',{n8n_url:url, api_key:key, id:src.id, workflow:wf}); }
+  if(src && src.id){
+    // MISE À JOUR EN PLACE : le workflow modifié par Fluxo ne porte plus les comptes
+    // rattachés au 1er déploiement -> on RECOPIE les credentials du workflow live
+    // (par nom de nœud, sinon par type) avant d'envoyer, sinon n8n refuse
+    // (« Missing required credential », vu en réel le 19/07).
+    try{
+      const cur=await api('n8n-pull',{n8n_url:url, api_key:key, id:src.id});
+      const liveNodes=((cur&&cur.workflow)||{}).nodes||[];
+      const byName={}, byType={};
+      liveNodes.forEach(n=>{ if(n.credentials && Object.keys(n.credentials).length){
+        byName[n.name]=n.credentials; byType[n.type]=n.credentials; } });
+      (wf.nodes||[]).forEach(n=>{
+        if(!n.credentials || !Object.keys(n.credentials).length){
+          const c=byName[n.name]||byType[n.type];
+          if(c) n.credentials=JSON.parse(JSON.stringify(c));
+        }
+      });
+    }catch(e){}
+    d=await api('n8n-update',{n8n_url:url, api_key:key, id:src.id, workflow:wf});
+  }
   else { d=await api('deploy',{job:window._job, workflow:wf, n8n_url:url, api_key:key}); }
   if(d.ok){
     // les prochains déploiements METTENT À JOUR ce workflow (un doublon volerait le webhook)
@@ -1108,7 +1127,10 @@ async function deploy(){
         : '<div class="ok small" style="margin-top:8px">Tout est connecté, rien d'+"'"+'autre à faire.</div>')
       +'<a href="'+d.editor+'" target="_blank" style="display:inline-block;margin-top:8px">Ouvrir dans n8n →</a>';
   } else {
-    box.innerHTML='<b>Impossible d'+"'"+'installer :</b> '+(d.error||'erreur')+'<div class="small" style="margin-top:6px">Vérifiez l'+"'"+'adresse et la clé API n8n (Réglages → API).</div>';
+    const hint=/credential/i.test(d.error||'')
+      ? 'Un compte n\'était plus rattaché à une étape. Réessayez : on recopie les comptes du workflow déjà en place.'
+      : 'Vérifiez l\'adresse et la clé API n8n (Réglages → API).';
+    box.innerHTML='<b>Impossible d'+"'"+'installer :</b> '+(d.error||'erreur')+'<div class="small" style="margin-top:6px">'+hint+'</div>';
   }
 }
 let _pollFails=0;
