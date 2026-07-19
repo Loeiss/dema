@@ -195,7 +195,7 @@ def lint(wf: dict) -> list[dict]:
                 _champ = _m.group(1)
                 for _n2 in nodes:
                     _code = str(((_n2.get("parameters") or {}).get("jsCode")) or "")
-                    _lit = re.search(_champ + r"\s*:\s*\[([^\]]{1,200})\]", _code)                         or re.search(_champ + r"\s*:\s*'([^']{1,120})'", _code)
+                    _lit = re.search(_champ + r"s?\s*:\s*\[([^\]]{1,200})\]", _code)                         or re.search(_champ + r"s?\s*:\s*'([^']{1,120})'", _code)
                     if _lit and "http" not in _lit.group(1):
                         out.append({"sev": "haut", "cls": "config", "node": name,
                                     "msg": f"l'URL vient du champ « {_champ} » dont les "
