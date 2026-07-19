@@ -5594,17 +5594,29 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 j["verdict_client"] = _v7
                 _kos = [e7["exigence"] for e7 in _v7.get("exigences") or []
                         if e7.get("verdict") == "echec"]
-                if _kos and loop + 1 < MAX_LOOPS \
-                        and time.time() - t_start < _abs_max - 90:
+                if _kos and time.time() - t_start < _abs_max - 90:
                     j["_c7"] = True
                     log("Cahier des charges non tenu (" + ", ".join(_kos[:3])
                         + ") — régénération ciblée avant livraison.")
-                    feedback = ("\n\n=== CAHIER DES CHARGES NON TENU (le juge de "
-                                "livraison a recalé ce build) ===\nCorrige EXACTEMENT "
-                                "ces points, garde tout le reste identique :\n- "
-                                + "\n- ".join(_kos[:5]))
-                    best = None
-                    continue
+                    _fb7 = ("\n\n=== CAHIER DES CHARGES NON TENU (le juge de "
+                            "livraison a recalé ce build) ===\nCorrige EXACTEMENT "
+                            "ces points, garde tout le reste identique :\n- "
+                            + "\n- ".join(_kos[:5]))
+                    try:
+                        _wf7, _rep7, _fx7 = _build_once(
+                            ask, answers, plan, recipes, shape, sources or [],
+                            _fb7, log, model, _publish, meter=meter,
+                            deadline=deadline, avail=avail,
+                            skeleton=skeleton + exigences, preassembled=None)
+                        if _wf7:
+                            _bad7, _ = _exec_split(_rep7)
+                            if not _bad7:
+                                wf, report, fixes = _wf7, _rep7, _fx7
+                                _v7b = _vc7(ask, wf, _rep7, _out7)
+                                j["verdict_client"] = _v7b
+                                log("Cahier des charges retenté : build conforme adopté.")
+                    except Exception:  # noqa: BLE001
+                        pass
             except Exception:  # noqa: BLE001
                 pass
         # LE DÉTERMINISTE A LE DERNIER MOT : réparations ré-appliquées au candidat FINAL,
