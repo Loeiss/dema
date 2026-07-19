@@ -5572,6 +5572,41 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         report.append({"node": _nd.get("node"), "status": "error",
                                        "msg": _msg})
         wf, report, fixes, n_bad = best
+        # OPT-7 — LE JUGE AVANT LA LIVRAISON (mesure banc-25 : 8/39 builds VERTS
+        # recalés sur des détails de forme « colonnes exactes, résumé en 5 points,
+        # accroche+lien »...). On juge le candidat MAINTENANT ; un échec de forme
+        # vaut UNE régénération ciblée sur les exigences fautives, pas une livraison
+        # aveugle. _c7 borne à un seul essai.
+        if n_bad == 0 and not j.get("_c7"):
+            try:
+                import sys as _s
+                _s.path.insert(0, str(EVAL))
+                from validator_client import validate as _vc7
+                _lvn = (j.get("live") or {}).get("nodes") or report
+                _types7 = {n7.get("name"): (n7.get("type") or "").lower()
+                           for n7 in wf.get("nodes") or []}
+                _DELIV7 = (".gmail", ".slack", ".telegram", ".googlesheets", ".notion",
+                           ".googledocs", ".googledrive", ".emailsend", ".discord")
+                _out7 = " | ".join(e7.get("sample", "") for e7 in _lvn
+                                   if e7.get("sample")
+                                   and _types7.get(e7.get("node"), "").endswith(_DELIV7))[:2500]
+                _v7 = _vc7(ask, wf, _lvn, _out7)
+                j["verdict_client"] = _v7
+                _kos = [e7["exigence"] for e7 in _v7.get("exigences") or []
+                        if e7.get("verdict") == "echec"]
+                if _kos and loop + 1 < MAX_LOOPS \
+                        and time.time() - t_start < _abs_max - 90:
+                    j["_c7"] = True
+                    log("Cahier des charges non tenu (" + ", ".join(_kos[:3])
+                        + ") — régénération ciblée avant livraison.")
+                    feedback = ("\n\n=== CAHIER DES CHARGES NON TENU (le juge de "
+                                "livraison a recalé ce build) ===\nCorrige EXACTEMENT "
+                                "ces points, garde tout le reste identique :\n- "
+                                + "\n- ".join(_kos[:5]))
+                    best = None
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
         # LE DÉTERMINISTE A LE DERNIER MOT : réparations ré-appliquées au candidat FINAL,
         # quel que soit le chemin. Deux contournements RÉELS fermés ici (build #9 livré
         # avec un folder-create) : (a) un build jamais tout-vert en sandbox sautait TOUS
