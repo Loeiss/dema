@@ -5596,6 +5596,15 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                    and _types7.get(e7.get("node"), "").endswith(_DELIV7))[:2500]
                 _v7 = _vc7(ask, wf, _lvn, _out7)
                 j["verdict_client"] = _v7
+                try:                # relevé par JUGEMENT (débogage OPT-7 19/07 :
+                    with open("/opt/fluxo/logs/opt7_fires.log", "a") as _fj:
+                        _fj.write(json.dumps({"t": int(time.time()),
+                            "verdict": _v7.get("verdict"),
+                            "kos": len([e for e in _v7.get("exigences") or []
+                                        if e.get("verdict") == "echec"]),
+                            "out_len": len(_out7)}, ensure_ascii=False) + "\n")
+                except Exception:  # noqa: BLE001
+                    pass
                 _kos = [e7["exigence"] for e7 in _v7.get("exigences") or []
                         if e7.get("verdict") == "echec"]
                 if _kos and time.time() - t_start < _abs_max - 90:
