@@ -333,6 +333,15 @@ document.querySelectorAll('.step').forEach(s=>{
     const k=+s.dataset.s;
     if(k > (window._maxStep||1)) return;                                  // jamais atteinte -> pas de saut en avant
     if(k===6 && !(window._result && window._result.workflow)) return;      // pas encore de résultat à montrer
+    if(k===5){
+      // construction en COURS -> vue live ; workflow FINI -> mode Conversation (message
+      // d'accueil + Aperçu, sans la Progression figée). Avant : un écran jamais
+      // initialisé (chat vide, « Préparation... » gelé) — vu les 18 et 19/07.
+      if(!_buildDone && window._job){ show(5); return; }
+      const res=(window._result&&window._result.workflow)?window._result:window._buildResult;
+      if(res && res.workflow){ window._result=window._result||res; window._buildResult=res; backToChat(); }
+      return;
+    }
     show(k);
   });
 });
