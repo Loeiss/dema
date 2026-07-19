@@ -329,6 +329,10 @@ def _webhookify(wf: dict, seed: dict | None = None) -> str:
 def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dict:
     """Déploie -> exécute réellement -> juge chaque nœud -> nettoie."""
     wf = json.loads(json.dumps(wf))          # copie
+    # COUPERET ANTI-BOUCLE (banc à agents, 19/07) : toute copie de banc porte un
+    # executionTimeout — un agent cyclique qui boucle est TUÉ par n8n lui-même au
+    # lieu d'affamer le banc. Ce qui a tourné avant le couperet est jugé normalement.
+    wf.setdefault("settings", {})["executionTimeout"] = 120
     prod_defects = _prod_lint(wf)            # défauts prêt-pour-prod, sur le fichier LIVRÉ
     needs_account: set = set()
     n_att = _attach_golden(wf, needs_account)

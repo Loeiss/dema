@@ -115,8 +115,9 @@ def eligible(wf: dict) -> str | None:
         return "sous-workflow : le banc ne peut pas fournir le workflow appelé"
     if not 3 <= len(nodes) <= 60:
         return f"taille {len(nodes)}"
-    if _has_cycle(wf):
-        return "graphe cyclique (boucle d'agent) : exécution infinie au banc"
+    # graphes CYCLIQUES (boucles d'agent) : ACCEPTÉS depuis le 19/07 — le banc
+    # porte un executionTimeout=120s (prouvé sur boucle infinie volontaire : le banc
+    # survit et rend la main). Le couperet juge ce qui a tourné.
     for n in nodes:
         t = n.get("type") or ""
         if t not in SCHEMAS and not t.startswith("n8n-nodes-base.stickyNote"):
