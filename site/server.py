@@ -5671,6 +5671,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         "(trouvé chez vous au déploiement).")
             except Exception:  # noqa: BLE001
                 pass
+            try:
+                from idem_fix import fix_notion_by_title
+                if fix_notion_by_title(wf, ask):
+                    log("Base/page Notion citée dans la demande : recherche par titre "
+                        "câblée (databaseId/pageId résolu chez vous au déploiement).")
+            except Exception:  # noqa: BLE001
+                pass
             # TEST À BLANC AUTOMATIQUE chez le client connecté (décision 19/07) :
             # ses comptes, ses vraies données, zéro envoi — SES conditionnels se
             # vident, pas seulement ceux couverts par notre banc doré.

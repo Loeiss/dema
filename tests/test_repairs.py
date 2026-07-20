@@ -162,6 +162,59 @@ def test_sheet_by_title():
     assert idem_fix.fix_sheet_by_title(wf2, "lis ma feuille de ventes") == 0
 
 
+def test_notion_by_title():
+    # base Notion citée -> databaseId vide résolu par database:search
+    ask = "Chaque matin, crée une tâche dans ma base Notion « Tâches »"
+    wf = {"nodes": [
+        _n("T", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Créer", "n8n-nodes-base.notion",
+           {"resource": "databasePage", "operation": "create",
+            "databaseId": {"__rl": True, "mode": "list", "value": ""}})],
+        "connections": {"T": {"main": [[{"node": "Créer", "type": "main", "index": 0}]]}}}
+    assert idem_fix.fix_notion_by_title(wf, ask) == 1
+    srch = next(n for n in wf["nodes"] if n["name"] == "Trouver Notion « Tâches »")
+    assert srch["parameters"]["resource"] == "database"       # databaseId -> database:search
+    assert srch["parameters"]["operation"] == "search"
+    assert srch["parameters"]["text"] == "Tâches"
+    v = wf["nodes"][1]["parameters"]["databaseId"]["value"]
+    assert "notionId" in v
+    assert wf["connections"]["T"]["main"][0][0]["node"] == "Trouver Notion « Tâches »"
+    assert idem_fix.fix_notion_by_title(wf, ask) == 0          # idempotent
+
+    # page Notion citée -> pageId vide résolu par page:search
+    ask2 = "Ajoute un bloc sous ma page « Journal »"
+    wf2 = {"nodes": [_n("B", "n8n-nodes-base.notion",
+        {"resource": "block", "operation": "append",
+         "pageId": {"__rl": True, "mode": "url", "value": ""}})], "connections": {}}
+    assert idem_fix.fix_notion_by_title(wf2, ask2) == 1
+    srch2 = next(n for n in wf2["nodes"] if n["name"] == "Trouver Notion « Journal »")
+    assert srch2["parameters"]["resource"] == "page"          # pageId -> page:search
+
+    # sans titre cité : ne touche à rien
+    wf3 = {"nodes": [_n("C", "n8n-nodes-base.notion",
+        {"resource": "databasePage", "operation": "create",
+         "databaseId": {"__rl": True, "mode": "list", "value": ""}})], "connections": {}}
+    assert idem_fix.fix_notion_by_title(wf3, "crée une page dans mon espace Notion") == 0
+
+    # id déjà rempli : jamais retouché (0 faux positif)
+    wf4 = {"nodes": [_n("D", "n8n-nodes-base.notion",
+        {"resource": "databasePage", "operation": "create",
+         "databaseId": {"__rl": True, "mode": "id", "value": "abc123"}})], "connections": {}}
+    assert idem_fix.fix_notion_by_title(wf4, ask) == 0
+
+    # 0-FP sur squelettes certifiés, MÊME avec un titre cité qui pourrait aimanter
+    store = HERE / "data" / "skeletons.jsonl"
+    if store.exists():
+        touched = 0
+        for line in open(store):
+            if not line.strip():
+                continue
+            skel = json.loads(line).get("workflow") or {}
+            touched += idem_fix.fix_notion_by_title(copy.deepcopy(skel),
+                                                    "écris dans « Tâches »")
+        assert touched == 0, f"{touched} retouche(s) notion sur squelettes certifiés"
+
+
 def test_splitout_source():
     wf = {"nodes": [
         _n("Trig", "n8n-nodes-base.scheduleTrigger", {}),

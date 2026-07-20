@@ -1527,6 +1527,83 @@ def fix_sheet_by_title(wf: dict, ask: str) -> int:
     return nfix
 
 
+def fix_notion_by_title(wf: dict, ask: str) -> int:
+    """La demande NOMME une base/page Notion (« Tâches », « CRM ») mais le nœud Notion
+    part avec databaseId/pageId VIDE -> n8n refuse à l'activation (« champ requis vide :
+    pageId »). C'est la classe n°1 des agents (ag014 « Créer tâche Notion », ag008
+    « Envoyer vers Notion » : pageId/databaseId vides, 40 % client-prêt). Jumeau exact de
+    fix_sheet_by_title, côté Notion : recherche par TITRE CITÉ (database:search si le champ
+    vide est databaseId, page:search s'il est pageId) -> résolution d'id -> le nœud écrit
+    dans CETTE base/page. Au banc, ressource introuvable => id vide => déclassé « à
+    connecter » (comme le twin quand le classeur est absent) ; chez le client, SA base est
+    trouvée au déploiement. Ne se déclenche QUE sur un champ présent-et-vide avec un titre
+    cité entre « » -> zéro faux positif. Déterministe, idempotent.
+
+    Ordre : passe APRÈS fix_notion_database_page (qui a déjà remis la forme et enveloppé un
+    databaseId nu en resourceLocator ; une valeur vide « » y survit et est remplie ici)."""
+    titres = [t.strip() for t in re.findall(r"«\s*([^»]{2,40})\s*»", ask or "")]
+    titres = [t for t in titres if t]
+    if not titres:
+        return 0
+    conns = wf.setdefault("connections", {})
+    noms = {n.get("name") for n in wf.get("nodes") or []}
+    nfix = 0
+    for n in list(wf.get("nodes") or []):
+        _t = (n.get("type") or "").lower()
+        if not _t.endswith(".notion"):
+            continue
+        p = n.setdefault("parameters", {})
+        if str(p.get("operation") or "") == "search":   # une recherche n'a pas de parent
+            continue
+        field = search_res = None                        # champ parent requis, vide ?
+        for _f, _sr in (("databaseId", "database"), ("pageId", "page")):
+            if _f not in p:
+                continue
+            d = p.get(_f)
+            vide = (d in (None, "") or (isinstance(d, dict)
+                    and not str(d.get("value") or "").strip()))
+            if vide:
+                field, search_res = _f, _sr
+                break
+        if not field:
+            continue
+        titre = titres[0]
+        s_name = f"Trouver Notion « {titre} »"
+        r_name = f"Id Notion « {titre} »"
+        expr = f"={{{{ $('{r_name}').first().json.notionId }}}}"
+        if s_name in noms:              # déjà posé (idempotence) : réutiliser
+            p[field] = {"__rl": True, "mode": "id", "value": expr}
+            nfix += 1
+            continue
+        noms.update({s_name, r_name})
+        pos = n.get("position") or [0, 0]
+        wf["nodes"] += [
+            {"id": f"nbt-s-{nfix}", "name": s_name,
+             "type": "n8n-nodes-base.notion", "typeVersion": 2.2,
+             "position": [pos[0] - 420, pos[1]], "alwaysOutputData": True,
+             "parameters": {"resource": search_res, "operation": "search",
+                            "text": titre, "returnAll": False, "limit": 1,
+                            "options": {}}},
+            {"id": f"nbt-r-{nfix}", "name": r_name,
+             "type": "n8n-nodes-base.code", "typeVersion": 2,
+             "position": [pos[0] - 220, pos[1]],
+             "parameters": {"jsCode":
+                 "const f = $input.all().map(i => i.json).find(j => j && j.id);\n"
+                 "return [{json: {notionId: f ? f.id : ''}}];"}},
+        ]
+        # câblage : prédécesseurs de n -> recherche -> résolution -> n
+        for src_n, cc in conns.items():
+            for arr in (cc.get("main") or []):
+                for l in (arr or []):
+                    if l and l.get("node") == n.get("name"):
+                        l["node"] = s_name
+        conns[s_name] = {"main": [[{"node": r_name, "type": "main", "index": 0}]]}
+        conns[r_name] = {"main": [[{"node": n["name"], "type": "main", "index": 0}]]}
+        p[field] = {"__rl": True, "mode": "id", "value": expr}
+        nfix += 1
+    return nfix
+
+
 def fix_splitout_source(wf: dict) -> int:
     """splitOut branché sur une source qui ne PRODUIT PAS son champ (workflow Léo
     19/07 : « Séparer les news » sur le déclencheur alors qu'allNews naît dans le
