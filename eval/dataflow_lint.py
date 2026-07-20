@@ -750,3 +750,35 @@ def dead_prompt_refs(wf: dict) -> list[dict]:
                                     "msg": f"le prompt IA lit $json.{key} produit par "
                                            "aucun nœud -> l'IA analysera « undefined »"})
     return out
+
+
+# ── cascade de compte transitive (partagée avec le sandbox _ce_execute) ───────────
+_FLOW_SUFFIXES = (".set", ".merge", ".if", ".filter", ".noop", ".splitinbatches",
+                  ".wait", ".stickynote", ".code")
+
+
+def _auth_ancestor(start: str, parents: dict, by: dict, pstat: dict) -> str | None:
+    """Remonte TOUTE l'ascendance de `start` (au-delà des nœuds de flux merge/if/code…)
+    et renvoie le 1er ancêtre bloqué par un COMPTE non connecté : statut 'auth', ou 'skip'
+    sur un nœud de SERVICE (HubSpot, Shopify, Stripe… — jamais un simple nœud de flux).
+
+    Sert à déclasser une sortie vide / agrégation vide qui, au banc, découle en réalité
+    d'une source sans données (compte à connecter) — « vérifiable après connexion », pas un
+    défaut. Le sandbox ne déclassait que sur le PARENT DIRECT ; un agrégateur derrière un
+    Merge (nœud de flux) ratait la cascade et comptait rouge à tort (classe agrégation-vide,
+    ag011/ag028). Pur et testable : `parents` nom->[parents directs], `by` nom->nœud,
+    `pstat` nom->statut déjà calculé. None si aucune source à compte en amont."""
+    seen: set = set()
+    stack = list(parents.get(start, []))
+    while stack:
+        a = stack.pop()
+        if a in seen:
+            continue
+        seen.add(a)
+        st = pstat.get(a)
+        if st == "auth" or (st == "skip" and not any(
+                (by.get(a, {}).get("type") or "").lower().endswith(x)
+                for x in _FLOW_SUFFIXES)):
+            return a
+        stack.extend(parents.get(a, []))
+    return None

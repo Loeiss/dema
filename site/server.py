@@ -1976,8 +1976,23 @@ def _ce_execute(wf: dict, keyed: list | None = None, seed: dict | None = None):
                 report.append({"node": name, "status": "undefined",
                                "msg": "champ(s) vide(s) à l'exécution : " + ", ".join(r["undef"][:6])})
             elif empties:
-                report.append({"node": name, "status": "empty_field",
-                               "msg": "donnée non récupérée (tableau vide) : " + ", ".join(empties[:5])})
+                # CASCADE DE COMPTE TRANSITIVE : listes vides parce qu'une SOURCE en amont
+                # (HubSpot, Shopify… à compte non connecté) n'a rien renvoyé au banc ->
+                # l'agrégation est vide À BON DROIT (vérifiable après connexion), pas un
+                # défaut. On remonte TOUTE l'ascendance, au-delà du Merge/IF (classe
+                # agrégation-vide, ag011/ag028). Sinon, vraie donnée manquante -> rouge.
+                from dataflow_lint import _auth_ancestor as _aa
+                _blk = _aa(name, parents, by,
+                           {r0["node"]: r0.get("status") for r0 in report})
+                if _blk:
+                    report.append({"node": name, "status": "auth",
+                                   "msg": f"agrégation vide car « {_blk} » (compte à "
+                                          "connecter) n'a pas de données ici ; vérifiable "
+                                          "après connexion"})
+                else:
+                    report.append({"node": name, "status": "empty_field",
+                                   "msg": "donnée non récupérée (tableau vide) : "
+                                          + ", ".join(empties[:5])})
             else:
                 report.append({"node": name, "status": "ok", "msg": f"{len(items)} élément(s), tous remplis"})
             node_outputs[name] = items; continue

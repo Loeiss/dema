@@ -267,6 +267,43 @@ def test_apify_call_declassified():
     assert mism == 0, f"{mism} incohérence(s) détecteur Apify sur corpus"
 
 
+def test_agg_empty_auth_cascade():
+    from dataflow_lint import _auth_ancestor
+
+    # structure ag011 : HubSpot(auth) -> Calculer(code) -> Merge(flux) -> Agréger(code)
+    by = {
+        "HubSpot": {"type": "n8n-nodes-base.httpRequest"},
+        "Calculer": {"type": "n8n-nodes-base.code"},
+        "Merge": {"type": "n8n-nodes-base.merge"},
+        "Agréger": {"type": "n8n-nodes-base.code"},
+    }
+    parents = {"HubSpot": [], "Calculer": ["HubSpot"],
+               "Merge": ["Calculer"], "Agréger": ["Merge"]}
+
+    # source HubSpot à connecter -> l'agrégat vide DÉCOULE d'elle : déclassé (au-delà du Merge)
+    pstat = {"HubSpot": "auth", "Calculer": "auth", "Merge": "ok", "Agréger": "empty_field"}
+    assert _auth_ancestor("Agréger", parents, by, pstat) in ("HubSpot", "Calculer")
+
+    # aucune source à compte en amont -> reste rouge (vrai défaut, pas déclassé)
+    pstat2 = {"HubSpot": "ok", "Calculer": "ok", "Merge": "ok", "Agréger": "empty_field"}
+    assert _auth_ancestor("Agréger", parents, by, pstat2) is None
+
+    # parent DIRECT à compte -> trouvé
+    assert _auth_ancestor("Calculer", parents, by, {"HubSpot": "auth"}) == "HubSpot"
+
+    # un nœud de FLUX 'skip' n'est jamais un bloqueur ; un nœud de SERVICE 'skip' l'est
+    by_svc = {"Shopify": {"type": "n8n-nodes-base.shopify"}, "M": {"type": "n8n-nodes-base.merge"},
+              "A": {"type": "n8n-nodes-base.code"}}
+    par_svc = {"Shopify": [], "M": ["Shopify"], "A": ["M"]}
+    assert _auth_ancestor("A", par_svc, by_svc, {"Shopify": "skip", "M": "skip"}) == "Shopify"
+    assert _auth_ancestor("A", {"A": ["M"], "M": []},
+                          {"M": {"type": "n8n-nodes-base.merge"}, "A": {}},
+                          {"M": "skip"}) is None   # merge 'skip' seul -> pas de bloqueur
+
+    # pas de boucle infinie sur un cycle
+    assert _auth_ancestor("A", {"A": ["B"], "B": ["A"]}, {"A": {}, "B": {}}, {}) is None
+
+
 def test_splitout_source():
     wf = {"nodes": [
         _n("Trig", "n8n-nodes-base.scheduleTrigger", {}),
