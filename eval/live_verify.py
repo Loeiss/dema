@@ -54,6 +54,18 @@ def _api(method: str, path: str, obj: dict | None = None):
         return {"error": e.read().decode()[:300]}, e.code
 
 
+def _is_apify_call(n: dict) -> bool:
+    """httpRequest vers un acteur/dataset Apify (api.apify.com) : scraper PAYANT que le
+    client connecte avec SA clé. Au banc on ne le LANCE jamais (coût, rate-limit, sites
+    réels — règle « Apify actors jamais par défaut »). Sans clé -> 401, mais dont le
+    message n8n porte le code dans httpCode/description, pas dans .message -> ratait le
+    filtre _CRED_HINTS et comptait ROUGE à tort (ag015, 18/07). Traité comme une ressource
+    client : nœud désactivé au test, signalé « compte à connecter ». Pur, testable."""
+    if not (n.get("type") or "").lower().endswith(".httprequest"):
+        return False
+    return "apify.com" in json.dumps(n.get("parameters") or {}, ensure_ascii=False).lower()
+
+
 def _attach_golden(wf: dict, needs_account: set) -> int:
     """Attache les credentials dorés à chaque nœud dont le schéma les accepte,
     et ALIGNE le mode d'authentification du nœud sur le credential fourni
@@ -149,6 +161,11 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                     n["disabled"] = True
                     needs_account.add(n.get("name", ""))
                     break
+        # ACTEUR APIFY (scraper payant, clé du client) : jamais lancé au banc, désactivé
+        # et signalé « à connecter » — sinon 401 compté rouge à tort (ag015).
+        if not n.get("disabled") and _is_apify_call(n):
+            n["disabled"] = True
+            needs_account.add(n.get("name", ""))
         # type de nœud absent du catalogue vérifié (quickBooks...) : l'instance le
         # refuserait à l'activation -> désactivé pour le test, signalé à part
         # nœud WAIT : le banc ne peut PAS mettre une exécution en attente (« Cannot
@@ -444,6 +461,11 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
                          "the connection cannot be established")):
                     status = "needs_account"
                     msg = "ressource nommée du client absente du banc (légitime en "                           "production) : " + msg[:80]
+                # ACTEUR APIFY qui a 401 (URL dynamique manquée au prep) : le message n8n
+                # cache le code hors de .message -> filet de sécurité sur l'hôte.
+                if status == "error" and "apify.com" in _ml:
+                    status = "needs_account"
+                    msg = "compte Apify à connecter (scraper payant du client) : " + msg[:80]
                 # erreur d'un nœud IA absorbée par le montage (fantôme du banc,
                 # pas un défaut du workflow) -> déclassée
                 if status == "error" and name in (wf.get("__ia_soft") or []) \

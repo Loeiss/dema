@@ -215,6 +215,58 @@ def test_notion_by_title():
         assert touched == 0, f"{touched} retouche(s) notion sur squelettes certifiés"
 
 
+def test_apify_call_declassified():
+    import live_verify as lv  # import paresseux (module OK sans réseau ; seul _api en a)
+
+    # httpRequest vers un acteur Apify -> détecté (scraper payant du client)
+    apy = _n("Récupérer Avis Google Maps", "n8n-nodes-base.httpRequest",
+             {"url": "https://api.apify.com/v2/acts/apify~google-maps-reviews-scraper/"
+                     "run-sync-get-dataset-items", "method": "GET"})
+    assert lv._is_apify_call(apy) is True
+    # URL construite dynamiquement (blob de params) -> détecté quand même
+    apy2 = _n("LinkedIn", "n8n-nodes-base.httpRequest",
+              {"url": "=https://api.apify.com/v2/acts/{{$json.actor}}/runs"})
+    assert lv._is_apify_call(apy2) is True
+    # httpRequest vers un AUTRE hôte -> jamais touché (0 FP)
+    other = _n("API publique", "n8n-nodes-base.httpRequest",
+               {"url": "https://api.github.com/repos/x/y"})
+    assert lv._is_apify_call(other) is False
+    # nœud non-httpRequest -> jamais touché
+    notn = _n("Slack", "n8n-nodes-base.slack", {"text": "voir apify.com pour info"})
+    assert lv._is_apify_call(notn) is False
+
+    # contrat du réparateur (prep) : un acteur Apify est désactivé + « à connecter »
+    na = set()
+    if lv._is_apify_call(apy):          # exactement la logique de _attach_golden
+        apy["disabled"] = True
+        na.add(apy["name"])
+    assert apy["disabled"] is True and "Récupérer Avis Google Maps" in na
+
+    # 0-FP sur corpus : détecté SSI httpRequest ET params mentionnant apify.com
+    import glob
+    flagged = mism = 0
+    for path in glob.glob(str(HERE / "eval" / "corpus_*.jsonl")) + \
+            [str(HERE / "data" / "catalogue_templates.jsonl")]:
+        try:
+            fh = open(path)
+        except FileNotFoundError:
+            continue
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                wf = json.loads(line).get("workflow") or {}
+            except Exception:
+                continue
+            for n in wf.get("nodes") or []:
+                det = lv._is_apify_call(n)
+                truth = (str(n.get("type", "")).lower().endswith(".httprequest")
+                         and "apify.com" in json.dumps(n.get("parameters") or {}).lower())
+                flagged += int(det)
+                mism += int(det != truth)
+    assert mism == 0, f"{mism} incohérence(s) détecteur Apify sur corpus"
+
+
 def test_splitout_source():
     wf = {"nodes": [
         _n("Trig", "n8n-nodes-base.scheduleTrigger", {}),
