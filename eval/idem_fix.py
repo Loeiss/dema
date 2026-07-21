@@ -1758,14 +1758,19 @@ _OUT_VERBS = (r"(?:envoie[sz]?|envoyer|envoi|transmet[s]?|transmettre|notifi\w+|
               r"|pr[ée]viens|pr[ée]venir|poste[rz]?|publie[rz]?|partage[rz]?|r[ée]pond\w*"
               r"|re[cç]ois|re[cç]evoir|cr[ée]\w+|ajout\w+|enregistr\w+|consign\w+"
               r"|maintien\w+|r[ée]dige\w*|[ée]cri[svt]\w*|aliment\w+|mets?\s+[àa]\s+jour)")
+# La fenêtre verbe->canal ne doit JAMAIS contenir un AUTRE canal : sinon le verbe d'une
+# vraie sortie enjambe une mention source (« réponds sur slack en allant chercher les
+# infos dans notion » validait notion via « réponds » — vu au test, et ag005 n'y avait
+# échappé qu'à 4 caractères près). Fenêtre « tempérée » : tout sauf . \n et noms de canaux.
+_GAP = r"(?:(?!slack|telegram|notion|e-?mail|courriel|gmail)[^.\n]){0,55}"
 _OUT_CHANNEL_PATTERNS = (
-    ("email", _OUT_VERBS + r"[^.\n]{0,60}par\s+(?:e-?)?mail\b"
-              r"|" + _OUT_VERBS + r"[^.\n]{0,60}par\s+courriel"
-              r"|" + _OUT_VERBS + r"[^.\n]{0,60}\bun\s+(?:e-?)?mail\b"
-              r"|envoie-(?:moi|nous)[^.\n]{0,50}\b(?:e-?)?mail\b"),
-    ("telegram", _OUT_VERBS + r"[^.\n]{0,50}(?:sur|vers|par|via)\s+telegram"),
-    ("slack", _OUT_VERBS + r"[^.\n]{0,50}(?:sur|dans|vers|par|via)\s+(?:le\s+canal\s+)?slack"),
-    ("notion", _OUT_VERBS + r"[^.\n]{0,50}(?:dans|sur|vers)\s+notion"),
+    ("email", _OUT_VERBS + _GAP + r"par\s+(?:e-?)?mail\b"
+              r"|" + _OUT_VERBS + _GAP + r"par\s+courriel"
+              r"|" + _OUT_VERBS + _GAP + r"\bun\s+(?:e-?)?mail\b"
+              r"|envoie-(?:moi|nous)" + _GAP + r"\b(?:e-?)?mail\b"),
+    ("telegram", _OUT_VERBS + _GAP + r"(?:sur|vers|par|via)\s+telegram"),
+    ("slack", _OUT_VERBS + _GAP + r"(?:sur|dans|vers|par|via)\s+(?:le\s+canal\s+)?slack"),
+    ("notion", _OUT_VERBS + _GAP + r"(?:dans|sur|vers)\s+notion"),
 )
 _OUT_NODE_SPEC = {
     # canal -> (suffixe type existant, type à créer, typeVersion, params par défaut)
