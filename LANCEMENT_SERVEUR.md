@@ -58,6 +58,10 @@ Dernière mise à jour : 2026-07-22.
 - **Vrai fix** : stockage des automatisations côté serveur, lié au compte. En attendant,
   un bouton **export/import** (sauvegarde locale) est faisable côté site — à faire si on
   retarde les comptes serveur.
+- **Type d'usage** (`fluxo_usage` = perso/pro, choisi à l'inscription + réglable dans le
+  profil) : dans le localStorage aussi → à rattacher au compte serveur pour qu'il suive
+  l'utilisateur sur tous ses appareils. Sans compte serveur, vider le cache le remet à
+  « perso » par défaut. Le moteur reçoit déjà `usage` (questions/plan/build) — voir brief Loeis.
 
 ## 5. Sécurité du compte
 - **2FA** et **changement de mot de passe** : boutons grisés « bientôt disponible » —
