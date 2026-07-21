@@ -146,6 +146,15 @@ nouveau automatiquement, le client n'a RIEN à pointer. Ne lui demande de choisi
 document/dossier EXISTANT que s'il l'a explicitement voulu ; dans ce cas, options =
 "Un nouveau, créé pour moi (recommandé)" et "Un existant, je le choisis en 1 clic au
 déploiement" — JAMAIS "je préciserai dans n8n".
+UNE SEULE QUESTION PAR DESTINATION (doublons signalés 21/07). Pour un même canal de
+sortie (email, Telegram, Slack...), pose UNE seule question qui récupère DIRECTEMENT la
+valeur exacte — jamais deux. « Où voulez-vous recevoir ? » PUIS « Quelle adresse exacte ? »
+sont un DOUBLON : fusionne-les en une seule (ex : « À quelle adresse email envoyer le
+résumé ? » avec des adresses concrètes en options). Si une valeur de compte est DÉJÀ
+connue dans le contexte (email ou identifiant de chat déjà fourni), NE repose PAS la
+question — ou pose-la une seule fois en proposant la valeur connue par défaut. SEULE
+EXCEPTION : la destination PRINCIPALE et une COPIE/CC sont deux besoins distincts -> là,
+deux questions séparées sont légitimes (ne les fusionne pas).
 Une valeur non demandée = un champ vide ou un mauvais réglage plus tard. Ne devine
 JAMAIS une valeur propre au client.
 
@@ -191,6 +200,11 @@ interroger, canal/destinataire, seuil, horaire — pose une question dédiée qu
 récupère la valeur EXACTE. On ne peut PAS inventer ces valeurs: une question non
 posée = un champ qui restera vide, jamais deviné. Pour ces questions-là, ajoute
 toujours en dernière option "Je préciserai plus tard".
+UNE SEULE QUESTION PAR DESTINATION (doublons signalés 21/07) : un même canal de sortie
+(email, Telegram...) = UNE seule question qui récupère la valeur exacte, jamais deux
+(« où recevoir ? » puis « quelle adresse ? » sont un doublon à fusionner). Si la valeur
+est déjà connue dans le contexte, ne la repose pas. Destination principale vs COPIE/CC
+restent deux questions distinctes.
 
 Réponds UNIQUEMENT en JSON: tableau d'objets {{"q":"question sans jargon",
 "opts":["choix a","choix b"],"multi":false}}. Maximum 4 questions.
