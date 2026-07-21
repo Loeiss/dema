@@ -803,7 +803,7 @@ function resetBuildStudio(first){
   if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
   // PAS de re-collage du plan ici : il vient d'être validé à l'étape d'avant, le
   // réafficher noyait le chat sous un pavé de texte (retour de test du 18/07).
-  addBubble('ai','C\'est parti, je construis votre automatisation — comptez 2 à 4 minutes. Dites-moi ici, à tout moment, un changement à prendre en compte : je l\'applique dès la fin. Le détail technique est dans « Progression », à droite.');
+  addBubble('ai','C\'est parti, je construis votre automatisation. Le temps varie selon sa complexité — laissez tourner, vous pouvez même naviguer ailleurs sans l\'interrompre. Le détail est dans « Progression », à droite, et vous pourrez me demander des changements dès qu\'elle sera prête.');
 }
 function addBubble(kind, text){
   const b=document.createElement('div'); b.className='bubble '+kind;
