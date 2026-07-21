@@ -433,6 +433,43 @@ def test_folder_find_or_create():
     assert idem_fix.fix_folder_find_or_create(wf) == 0
 
 
+def test_substance_spread_aware():
+    """Classe agents3 (S1.1) : le détecteur « Sheet nourri d'ids techniques » ne voyait
+    pas le SPREAD (`{...s, spreadsheetId: sid}`) et flaguait notre propre recombine doré
+    (3 FP mesurés : ag016/ag018/ag021, tous verts à l'exécution). Spread -> abstention ;
+    chaîne d'ids PURE (cas Léo d'origine) -> toujours flaguée."""
+    from prod_lint import lint
+
+    def mk(feeder_code):
+        return {"nodes": [
+            _n("T", "n8n-nodes-base.scheduleTrigger", {}),
+            _n("Recombiner", "n8n-nodes-base.code", {"jsCode": feeder_code}),
+            _n("Ajouter", "n8n-nodes-base.googleSheets",
+               {"operation": "append",
+                "documentId": {"__rl": True, "mode": "id",
+                               "value": "={{ $('Recombiner').first().json.spreadsheetId }}"},
+                "columns": {"mappingMode": "autoMapInputData"}})],
+            "connections": {
+                "T": {"main": [[{"node": "Recombiner", "type": "main", "index": 0}]]},
+                "Recombiner": {"main": [[{"node": "Ajouter", "type": "main", "index": 0}]]}}}
+
+    # spread = la donnée voyage -> PAS de flag substance (le motif doré exact d'ag018)
+    wf_ok = mk("let srcs = $('Extraction').all().map(i => i.json);\n"
+               "return srcs.map(s => ({ json: { ...s, spreadsheetId: sid, "
+               "spreadsheetUrl: surl } }));")
+    assert not [d for d in lint(wf_ok) if d.get("cls") == "substance"]
+
+    # chaîne d'ids PURE (aucun spread) -> flag conservé (vrai positif historique)
+    wf_bad = mk("return [{ json: { spreadsheetId: sid, spreadsheetUrl: surl } }];")
+    assert [d for d in lint(wf_bad) if d.get("cls") == "substance"]
+
+    # même garde côté réparateur : jamais de rebranchement sur un feeder à spread
+    wf_fx = mk("return srcs.map(s => ({ json: { ...s, spreadsheetId: sid } }));")
+    wf_fx["nodes"].append(_n("Séparer", "n8n-nodes-base.splitOut",
+                             {"fieldToSplitOut": "items"}))
+    assert idem_fix.fix_append_data_source(wf_fx) == 0
+
+
 def test_append_data_source():
     wf = {"nodes": [
         _n("Normaliser", "n8n-nodes-base.code",

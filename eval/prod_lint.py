@@ -148,6 +148,15 @@ def lint(wf: dict) -> list[dict]:
                 _code = str(((_pnode or {}).get("parameters") or {}).get("jsCode") or "")
                 if _code:
                     import re as _re2
+                    # SPREAD = passe-plat de données (`{...s, spreadsheetId: sid}`) : les
+                    # clés LITTÉRALES sont techniques mais la donnée VOYAGE par le spread.
+                    # C'est le motif de notre propre recombine doré (find-or-create) —
+                    # le flaguer forçait des régénérations sur des builds CORRECTS
+                    # (3 faux positifs mesurés agents3 : ag016/ag018/ag021, tous verts à
+                    # l'exécution). Au moindre spread -> abstention (doctrine 0 FP).
+                    if _re2.search(r"\.\.\.\s*[A-Za-z_$]", _code):
+                        _tech_only = False
+                        break
                     _keys = set(k.lower() for k in _re2.findall(
                         r"[{,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", _code))
                     _keys -= {"json"}                 # enrobage n8n, pas une donnée

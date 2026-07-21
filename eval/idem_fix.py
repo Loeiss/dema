@@ -1790,6 +1790,12 @@ def fix_append_data_source(wf: dict) -> int:
             code = str(((nodes.get(pr) or {}).get("parameters") or {})
                        .get("jsCode") or "")
             if code:
+                # spread (`{...s, spreadsheetId: sid}`) = la donnée voyage même si les
+                # clés littérales sont techniques (motif recombine doré) -> abstention,
+                # rebrancher casserait un flux CORRECT (même garde que prod_lint).
+                if re.search(r"\.\.\.\s*[A-Za-z_$]", code):
+                    tech_only = False
+                    break
                 keys = {k.lower() for k in
                         re.findall(r"[{,]\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", code)}
                 keys = {k for k in keys - {"json"} if len(k) > 1}
