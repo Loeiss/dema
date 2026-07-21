@@ -45,6 +45,17 @@
   function initFooter(){
     const foot = document.querySelector('footer');
     if(!foot) return;
+    // pages de TRAVAIL (création d'automatisation) : footer MINI d'une ligne — le grand
+    // footer marketing y mangeait un tiers de l'écran (retour du 21/07)
+    const page = (location.pathname.split('/').pop() || 'index.html');
+    if(page === 'app.html'){
+      foot.className = 'site-footer foot-mini';
+      foot.innerHTML = `<div class="foot-mini-row">
+        <span>© 2026 Fluxo</span>
+        <span><a href="securite.html">Sécurité et données</a> · <a href="conditions.html">Conditions</a> · <a href="mailto:contact@fluxo.fr">Contact</a></span>
+      </div>`;
+      return;
+    }
     foot.className = 'site-footer';
     foot.innerHTML = `
       <div class="foot-grid">
