@@ -356,6 +356,16 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
     # lieu d'affamer le banc. Ce qui a tourné avant le couperet est jugé normalement.
     wf.setdefault("settings", {})["executionTimeout"] = 120
     prod_defects = _prod_lint(wf)            # défauts prêt-pour-prod, sur le fichier LIVRÉ
+    # S1.4 — porte n8n-mcp en OBSERVATION : erreurs de schéma que nos linters ne voient
+    # pas, émises en sev « moyen » (inertes pour la cascade/compteur qui ne lisent que
+    # « haut ») + journal logs/nmcp_gate.jsonl. Outil KO => None => rien d'ajouté.
+    try:
+        from nmcp_gate import validate as _nmcp_validate
+        _nm = _nmcp_validate(wf)
+        if _nm:
+            prod_defects = list(prod_defects) + _nm
+    except Exception:  # noqa: BLE001
+        pass
     needs_account: set = set()
     n_att = _attach_golden(wf, needs_account)
     path = _webhookify(wf, seed)

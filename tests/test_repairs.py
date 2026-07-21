@@ -433,6 +433,26 @@ def test_folder_find_or_create():
     assert idem_fix.fix_folder_find_or_create(wf) == 0
 
 
+def test_nmcp_gate_mapping():
+    """S1.4 : conversion n8n-mcp -> défauts Fluxo. Observation stricte : erreurs en sev
+    « moyen » (jamais bloquant), warnings ignorés, illisible/None -> None (rien d'ajouté)."""
+    from nmcp_gate import defects_from
+
+    res = json.dumps({
+        "valid": False,
+        "errors": [{"node": "IF X", "message": "Operation 'larger' is not valid"},
+                   {"node": "Slack", "message": "Required property cannot be empty"}],
+        "warnings": [{"node": "Y", "message": "executeOnce is enabled"}]})
+    d = defects_from(res)
+    assert len(d) == 2
+    assert all(x["sev"] == "moyen" and x["cls"] == "nmcp" for x in d)
+    assert "larger" in d[0]["msg"]
+
+    assert defects_from(json.dumps({"valid": True, "errors": []})) == []
+    assert defects_from(None) is None
+    assert defects_from("pas du json") is None
+
+
 def test_runtime_substance_defects():
     """S1.3 PBT-lite : le livrable RÉELLEMENT produit au banc est contrôlé — placeholder
     arrivé par le flux ou valeurs toutes vides = défaut ; contenu réel = silence."""
