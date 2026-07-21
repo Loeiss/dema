@@ -1756,9 +1756,16 @@ function showResult(d, opts){
       b.innerHTML='<span>'+(d.error||'Aucun changement.')+'</span>';
     } else {
       b.style.background='';
-      const chg=(d.changes&&d.changes.length)?d.changes:['(aucun changement visible)'];
+      // changements TRADUITS en langage humain (le moteur les décrit techniquement :
+      // « queryParameters renseigné → {...} »). On regroupe le jargon restant. (Léo 22/07)
+      const raw=(d.changes&&d.changes.length)?d.changes:[];
+      const nice=[], techN=[];
+      raw.forEach(c=>{ const h=humanizeChange(c); if(h) nice.push(h); else techN.push(c); });
+      let items=[...new Set(nice)];   // dédoublonne (le moteur répète souvent la même étape)
+      if(techN.length) items.push(techN.length+' réglage'+(techN.length>1?'s':'')+' technique'+(techN.length>1?'s':'')+' interne'+(techN.length>1?'s':''));
+      if(!items.length) items=['Ajustement appliqué.'];
       b.innerHTML='<b style="margin-bottom:6px">Ce qui a changé</b><ul class="clean" style="margin:0">'
-        + chg.map(c=>'<li>'+String(c).replace(/</g,'&lt;')+'</li>').join('') + '</ul>'
+        + items.map(c=>'<li>'+esc(c)+'</li>').join('') + '</ul>'
         + '<a href="projets.html" style="margin-top:8px">Enregistrée dans Mes automatisations, voir →</a>';
     }
   } else {
@@ -2102,6 +2109,32 @@ function humanizeIssue(t){
   // du code, des accolades, du jargon ? -> null : la ligne sera REGROUPÉE en « réglage technique »
   if(/[${}<>\\]|;|=>|typeVersion|json|node|\bid\b/i.test(t) || t.length>110) return null;
   return t;
+}
+// TRADUIT un changement décrit techniquement par le moteur (« Étape « X » :
+// queryParameters renseigné → {...} ») en une phrase claire. Renvoie null pour le
+// jargon pur (sendQuery/sendHeaders...) -> il sera regroupé en « réglages internes ».
+function humanizeChange(t){
+  t=String(t||'').replace(/\\u([0-9a-fA-F]{4})/g,(m,h)=>String.fromCharCode(parseInt(h,16)));
+  const nm=t.match(/«\s*(.+?)\s*»/); const node=nm?nm[1]:'';        // nom de l'étape
+  const pre=node?'Étape « '+node+' » : ':'';
+  const low=t.toLowerCase();
+  // toggles/champs purement techniques -> null (regroupés)
+  if(/sendquery|sendheaders|sendbody|headerparameters|bodyparameters|options renseigné|typeversion|jsonparameters|specifyquery|specifybody/.test(low)) return null;
+  if(/credential/.test(low)) return pre+'compte préparé (à autoriser au déploiement).';
+  if(/\b(url|adresse à interroger|endpoint)\b/.test(low)) return pre+'l\'adresse de la source a été mise à jour.';
+  if(/queryparameters|paramètres de (la )?requête|param(è|e)tres? renseign/.test(low)) return pre+'les paramètres de la requête ont été complétés.';
+  if(/\b(jscode|code)\b/.test(low)) return pre+'le code de traitement a été mis à jour.';
+  if(/chatid|telegram/.test(low)) return pre+'la destination Telegram a été renseignée.';
+  if(/\b(sendto|to|recipient|destinataire|email|mail)\b/.test(low)) return pre+'le destinataire a été renseigné.';
+  if(/\b(subject|objet)\b/.test(low)) return pre+'l\'objet du message a été défini.';
+  if(/\b(text|message|body|corps)\b/.test(low)) return pre+'le contenu du message a été rédigé.';
+  if(/schedule|cron|interval|horaire|rule/.test(low)) return pre+'l\'horaire de déclenchement a été réglé.';
+  if(/sheet|document|folder|dossier|feuille|drive/.test(low)) return pre+'la destination (dossier/feuille) a été renseignée.';
+  if(/ajout|added|nouvelle étape|new node/.test(low)) return pre?('Étape « '+node+' » ajoutée.'):'Une étape a été ajoutée.';
+  if(/supprim|retir|removed|deleted/.test(low)) return pre?('Étape « '+node+' » retirée.'):'Une étape a été retirée.';
+  // reste : jargon (accolades, flèche technique, camelCase) -> regroupé
+  if(/[{}<>\[\]]|→\s*\{|→\s*True|→\s*False|[a-z][A-Z]/.test(t)) return null;
+  return t;   // phrase déjà lisible
 }
 // mode AUDIT : réparation INTERNE et déterministe -> on n'a RIEN à demander à
 // l'utilisateur (avant : des questions absurdes « quel modèle d'IA ? », « nom exact
