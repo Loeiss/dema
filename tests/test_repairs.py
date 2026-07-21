@@ -473,9 +473,15 @@ def test_missing_output_channel():
     for fp_ask in (
         "déduplication sur l'adresse email, jamais de doublon",          # champ
         "chercher le client dans QuickBooks Online par email",           # critère
-        "réponds sur Slack en allant chercher les infos dans Notion",    # source
     ):
         assert idem_fix.fix_missing_output(base(), fp_ask, "") == 0, fp_ask
+    # « réponds sur Slack en allant chercher dans Notion » : slack = VRAIE sortie
+    # (ajoutée), notion = SOURCE (jamais ajoutée) — la leçon ag005/ag039
+    w_mix = base()
+    assert idem_fix.fix_missing_output(
+        w_mix, "réponds sur Slack en allant chercher les infos dans Notion", "") == 1
+    added = [n["name"] for n in w_mix["nodes"] if n["name"].startswith("Sortie ")]
+    assert added == ["Sortie slack (exigée)"], added
     # ...et les vrais positifs du même scan tirent toujours
     for tp_ask, node in (
         ("crée une tâche pour mon équipe dans Notion", "Sortie notion (exigée)"),
