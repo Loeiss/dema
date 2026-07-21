@@ -152,8 +152,10 @@
     <div class="studio-top">
       <div class="crumb" style="margin:0">Fluxo <span>/</span> Mes automatisations <span>/</span> <b id="crumbName">Automatisation</b></div>
       <div class="btn-row">
-        <a class="link-btn" id="dl" download="automatisation.json">Télécharger</a>
-        <a class="link-btn" id="dlClient" href="#" onclick="exportClient(event)">Livrer au client</a>
+        <a class="link-btn" id="dl" download="automatisation.json">Télécharger le JSON</a>
+        <!-- « Livrer au client » (export sans credentials + checklist de revente) masqué
+             pour l'instant — fonction exportClient conservée pour plus tard (21/07) -->
+        <a class="link-btn" id="dlClient" href="#" onclick="exportClient(event)" hidden>Livrer au client</a>
         <button class="link-btn" onclick="toggleGuide()">Aide au branchement</button>
         <button class="secondary" onclick="backToChat()">Revenir à la conversation</button>
         <button class="secondary" id="repairBtn" hidden onclick="repairReal()">Vérifier et réparer</button>
@@ -740,6 +742,7 @@ function resetBuildStudio(first){
   setProgressTab(true);   // une construction (re)démarre -> la progression revient
   setPreviewTab(false);
   if($('buildStop')) $('buildStop').hidden=false;
+  setChatLocked(true);    // chat verrouillé pendant la construction
   if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
   // PAS de re-collage du plan ici : il vient d'être validé à l'étape d'avant, le
   // réafficher noyait le chat sous un pavé de texte (retour de test du 18/07).
@@ -787,14 +790,18 @@ function renderProgress(log){
   _logLines=lines;   // le détail vit dans « Progression » ; le chat reste une conversation (plus de doublon)
 }
 function buildChatSend(){
+  // PENDANT la construction/l'ajustement : aucun message. On ne discute qu'une fois
+  // l'automatisation prête (avant : la demande était mise en file — retour de Léo 21/07)
+  if(!_buildDone){ toast('Patientez : vous pourrez demander des changements dès que l\'automatisation est prête.'); return; }
   const t=$('buildMsg').value.trim(); if(!t) return;
   $('buildMsg').value=''; addBubble('user', t);
-  if(!_buildDone){
-    _queuedChange=(_queuedChange?_queuedChange+' ; ':'')+t;
-    addBubble('ai','Note. Je l\'applique des la fin de la construction.');
-  } else {
-    chatModify(t);
-  }
+  chatModify(t);
+}
+// verrouille/déverrouille la zone de chat selon l'état (construction en cours = verrouillé)
+function setChatLocked(locked){
+  const m=$('buildMsg'); if(m){ m.disabled=!!locked;
+    m.placeholder = locked ? 'Disponible une fois l\'automatisation prête…' : 'Un changement, ou une clé demandée…'; }
+  document.querySelectorAll('.chatbar button, .chatbar .mic-btn').forEach(b=>{ b.disabled=!!locked; b.style.opacity=locked?'.5':''; });
 }
 function finishToStudio(){ if(window._buildResult) showResult(window._buildResult, {modified:window._isModify}); }
 
@@ -846,6 +853,7 @@ function resetBuildProgress(title){
   setProgressTab(true);   // une modification (re)démarre -> la progression revient
   setPreviewTab(false);
   if($('buildStop')) $('buildStop').hidden=false;
+  setChatLocked(true);    // chat verrouillé pendant l'ajustement
 }
 async function runChatModify(instr, answers){
   const base=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
@@ -945,6 +953,7 @@ function backToChat(){
   if($('timer')) $('timer').textContent='';      // le vieux chrono n'a plus de sens ici
   $('buildDeploy').hidden=false;                 // on garde l'accès au déploiement
   if($('buildStop')) $('buildStop').hidden=true;
+  setChatLocked(false);                          // workflow prêt -> le chat s'ouvre
   setPreviewTab(true);
   setProgressTab(false);                         // conversation : l'APERÇU remplace la progression figée
   // le graphe du workflow terminé s'affiche (utile après une réouverture, où il était vide)
@@ -1057,15 +1066,21 @@ function stopBuild(){
   const job=window._job;
   window._buildSeq=(window._buildSeq||0)+1;    // invalide la boucle de suivi en cours
   stopTimer(false); _buildDone=true;
-  $('buildSpin').style.display='none'; $('buildTitle').textContent='Annulée';
+  $('buildSpin').style.display='none'; $('buildTitle').textContent='Arrêtée';
   $('buildStop').hidden=true;
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
-  saveWizard({step:4, done:false});   // retour au Plan -> reste marqué « en cours » là-bas
+  saveWizard({step:4, done:false});   // retour au Plan possible -> reste « en cours » sur Mes automatisations
   // VRAI stop côté serveur (endpoint de Loeis, BRIEF_LEO.md tâche 1) : le build cesse
   // de tourner — sans ça, on n'arrêtait que l'affichage et les tokens continuaient
   if(job){ api('cancel',{job}).catch(()=>{}); }
-  addBubble('ai','Construction annulée — rien ne vous a été facturé. Ajustez le plan si besoin, puis relancez quand vous voulez.');
-  setTimeout(()=>show(4), 700);
+  // ON RESTE sur l'écran 5 avec un message CLAIR (avant : page vide — retour de Léo 21/07)
+  if($('progfill')) $('progfill').style.width='0%';
+  if($('progLabel')) $('progLabel').textContent='';
+  if($('buildlog')) $('buildlog').innerHTML='<div class="notice" style="background:hsl(38 95% 92%)">'
+    +'<b>⏹ La création de l\'automatisation a été arrêtée.</b>'
+    +'<div class="small" style="margin-top:4px">Rien ne vous a été facturé. Vous pouvez ajuster le plan puis la relancer.</div>'
+    +'<button class="primary" style="margin-top:10px" onclick="show(4)">Revenir au plan</button></div>';
+  addBubble('ai','Construction arrêtée — rien ne vous a été facturé. Revenez au plan pour l\'ajuster, puis relancez quand vous voulez.');
 }
 
 async function build(){
@@ -1297,6 +1312,7 @@ async function poll(job, seq){
   if(d.costs){ renderCosts(d.costs); }
   if(d.done){ stopTimer(true); _buildDone=true; $('buildSpin').style.display='none';
     if($('buildStop')) $('buildStop').hidden=true;
+    setChatLocked(false);   // build/ajustement terminé -> le chat s'ouvre (toutes issues)
     try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
     if(d.costs){ const c=d.costs; const tot=(c.total!=null)?c.total:((c.plan||20)+(c.gen||0)+(c.verif||0)+(c.fix||0)); spend(tot); } refreshCredits();
     const isMod=window._isModify;
