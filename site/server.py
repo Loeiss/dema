@@ -3470,6 +3470,26 @@ def _exec_split(report: list) -> tuple[list, list]:
     return bad, keymiss
 
 
+def _gate_off_reason(report: list) -> str | None:
+    """PROMESSE « exécuté et prouvé » (Léo 21/07) : des builds partaient avec un exec
+    VIDE (ou 100 % skip/auth) sans aucun signal — « non testé » silencieux, et ça casse
+    chez le client. Ici on nomme la raison ; le caller la pose dans gate_off SI l'exécution
+    réelle (banc n8n) n'a pas prouvé le build par ailleurs. Pur, testable.
+    - exec [] : le banc local n'a pas tourné du tout (runtime `node` absent/HS côté
+      serveur — c'est le seul chemin qui renvoie [], via _has_node()).
+    - aucun nœud réellement exécuté : tout est skip/auth (workflow 100 % comptes), le
+      déclencheur seul ne prouve rien.
+    None dès qu'au moins un nœud a VRAIMENT produit au banc local."""
+    if not report:
+        return ("aucune vérification n'a pu tourner (banc local indisponible côté "
+                "serveur) — build livré NON exécuté")
+    if not any(r.get("status") == "ok" and r.get("msg") != "déclencheur"
+               for r in report):
+        return ("aucun nœud n'a pu être exécuté au banc local (tous demandent des "
+                "comptes) — à prouver au premier run après connexion de vos comptes")
+    return None
+
+
 # nodes « inertes » exclus du contrôle de configuration
 _GAP_EXEMPT = (".stickynote", ".noop", ".merge", ".splitinbatches", ".wait",
                ".manualtrigger", ".executeworkflowtrigger")
@@ -5811,10 +5831,21 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             j["guide"] = gp.stdout
         except Exception:  # noqa: BLE001
             j["guide"] = ""
+        # FILET « exécuté et prouvé » (Léo 21/07, point 1) : si RIEN n'a réellement
+        # tourné (exec vide = banc local HS, ou zéro nœud 'ok' = tout à comptes) et que
+        # le banc n8n réel n'a pas non plus prouvé ce build (pas de j["live"].ran), on
+        # le DIT via gate_off — le front l'affiche déjà. Fini l'exec vide silencieux.
+        # On n'écrase jamais une raison déjà posée ni un cas nœud-non-installé.
+        if not j.get("gate_off") and not j.get("node_unavailable"):
+            _lv = j.get("live")
+            if not (isinstance(_lv, dict) and _lv.get("ran")):
+                _gor = _gate_off_reason(report)
+                if _gor:
+                    j["gate_off"] = _gor
         if j.get("gate_off"):
-            log("⚠️ ATTENTION : cette automatisation est livrée SANS exécution réelle "
+            log("⚠️ ATTENTION : cette automatisation est livrée SANS exécution prouvée "
                 f"({j['gate_off']}). La garantie « exécuté et prouvé » ne s'applique "
-                "pas à ce build — réactivez la clé n8n du serveur puis reconstruisez.")
+                "pas à ce build.")
         if j.get("node_unavailable"):
             log("⚠️ NŒUD À INSTALLER : " + j["node_unavailable"])
         if not bad:

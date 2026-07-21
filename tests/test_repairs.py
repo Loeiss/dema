@@ -267,6 +267,34 @@ def test_apify_call_declassified():
     assert mism == 0, f"{mism} incohérence(s) détecteur Apify sur corpus"
 
 
+def test_gate_off_reason():
+    """Filet « exécuté et prouvé » (Léo 21/07 pt 1) : exec vide ou 100 % comptes -> raison
+    nommée pour gate_off ; dès qu'un nœud a VRAIMENT produit -> None (pas de faux drapeau)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("srv_go", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+    gor = srv._gate_off_reason
+
+    # exec vide (banc local HS) -> raison explicite
+    assert gor([]) is not None and "banc local" in gor([])
+    # tout skip/auth (workflow 100 % comptes) -> raison « à prouver après connexion »
+    r = gor([{"node": "T", "status": "ok", "msg": "déclencheur"},
+             {"node": "Gmail", "status": "auth", "msg": "compte requis"},
+             {"node": "Sheets", "status": "skip", "msg": "non exécuté"}])
+    assert r is not None and "comptes" in r
+    # le déclencheur seul ne compte JAMAIS comme preuve
+    assert gor([{"node": "T", "status": "ok", "msg": "déclencheur"}]) is not None
+    # un nœud a réellement produit -> None (aucun faux drapeau)
+    assert gor([{"node": "T", "status": "ok", "msg": "déclencheur"},
+                {"node": "HTTP", "status": "ok", "msg": "3 item(s) reçus"},
+                {"node": "Gmail", "status": "auth", "msg": "compte requis"}]) is None
+    # même avec des échecs à côté, une vraie exécution existe -> None (les échecs sont
+    # déjà signalés par le rapport, gate_off n'est pas leur canal)
+    assert gor([{"node": "HTTP", "status": "ok", "msg": "2 item(s)"},
+                {"node": "Code", "status": "crash", "msg": "boom"}]) is None
+
+
 def test_enforce_client_resources():
     """Ressources client réinjectées au build (Léo 21/07) : chat_id Telegram fourni dans
     answers -> imposé dans le nœud (comme l'email). Expression / absence -> jamais touché."""
