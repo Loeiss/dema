@@ -181,15 +181,24 @@ function renderMain(){
       +'<div class="small" style="margin-top:4px">'+n+' module'+(n>1?'s':'')+' · '+esc(r.date||'·')+'</div>'
       +'</div>';
   }).join('');
-  // CONSTRUCTION EN COURS : le serveur continue de construire même quand on navigue
-  // ailleurs — on l'affiche ici, avec un clic pour retrouver l'écran de suivi.
+  // EN COURS DE CRÉATION : dès l'étape « Préciser » (3), l'automatisation apparaît ici
+  // avec son étape exacte ; pendant la construction (5), le serveur continue tout seul.
   let activeBuild=null; try{ const a=JSON.parse(localStorage.fluxo_activeBuild||'null');
     if(a && a.job && Date.now()-(a.ts||0) < 30*60*1000) activeBuild=a; }catch(e){}
-  const buildBanner=activeBuild
-    ? '<div class="card" style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;background:var(--accent-soft);margin-bottom:18px">'
-      +'<span><span class="spin"></span> <b>Workflow en cours de construction</b> — « '+esc(activeBuild.name||'Automatisation')+' ». Elle continue toute seule, vous pouvez naviguer librement.</span>'
-      +'<button class="primary" onclick="location.href=\'app.html\'">Voir l\'avancement</button></div>'
-    : '';
+  let draft=null; try{ const w=JSON.parse(localStorage.fluxo_wizard||'null');
+    if(w && !w.done && (w.step||0)>=3 && Date.now()-(w.ts||0) < 7*24*3600*1000) draft=w; }catch(e){}
+  let buildBanner='';
+  if(activeBuild){
+    buildBanner='<div class="card" style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;background:var(--accent-soft);margin-bottom:18px">'
+      +'<span><span class="spin"></span> <b>'+esc(activeBuild.name||'Automatisation')+'</b> — en cours de création · étape : <b>Construction</b>. Elle continue toute seule, vous pouvez naviguer librement.</span>'
+      +'<button class="primary" onclick="location.href=\'app.html\'">Voir l\'avancement</button></div>';
+  } else if(draft){
+    const lbl=(draft.step>=5)?'Plan à valider (construction interrompue)':(draft.step===4?'Plan à valider':'Précisions à donner');
+    const nom=draft.name || (draft.ask ? (draft.ask.charAt(0).toUpperCase()+draft.ask.slice(1,60)+(draft.ask.length>60?'…':'')) : 'Automatisation');
+    buildBanner='<div class="card" style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;background:var(--accent-soft);margin-bottom:18px">'
+      +'<span>✏️ <b>'+esc(nom)+'</b> — en cours de création · étape : <b>'+lbl+'</b></span>'
+      +'<button class="primary" onclick="location.href=\'app.html\'">Reprendre</button></div>';
+  }
   b.innerHTML=
     buildBanner
     +'<div id="n8nHost"></div>'

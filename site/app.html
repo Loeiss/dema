@@ -472,6 +472,7 @@ async function askQuestions(){
     $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
     if(wPrev.answers) fillProfile('#questions', qDefs, wPrev.answers);
     $('qActions').hidden=false;
+    saveWizard({step:3, done:false});
     return;
   }
   if(credits<20){ toast('Crédits épuisés : rechargez pour créer une nouvelle automatisation.'); location.href='credits.html'; return; }
@@ -490,7 +491,7 @@ async function askQuestions(){
     $('questions').innerHTML=d.questions.map((q,i)=>optionBlock(q,i,true)).join('');
     const w=loadWizard();
     if(w && w.ask===ask && w.answers) fillProfile('#questions', qDefs, w.answers);   // mêmes questions -> réponses restaurées
-    saveWizard({ask, qDefs});
+    saveWizard({ask, qDefs, step:3, done:false});   // étape 3 atteinte -> visible « en cours » sur Mes automatisations
   } else {
     qDefs=[];
     $('questions').innerHTML=`<div style="white-space:pre-wrap;font-size:15px">${d.text}</div><textarea id="answersText" rows="4" style="margin-top:12px" placeholder="Vos réponses..."></textarea>`;
@@ -506,6 +507,7 @@ function answersString(){
 async function makePlan(){
   show(4);
   if(qDefs.length) saveWizard({answers: collect('#questions', qDefs)});   // réponses conservées pour le retour arrière
+  saveWizard({step:4, done:false});   // étape Plan atteinte
   if($('runNameInput') && !$('runNameInput').value) $('runNameInput').value=cleanName(runName());   // nom proposé, modifiable
   $('planActions').hidden=true;   // « C'est bien ça, construisez » n'apparaît que quand le plan EST là
   $('plan').innerHTML='<span class="spin"></span>Rédaction du plan...';
@@ -941,6 +943,7 @@ function stopBuild(){
   $('buildSpin').style.display='none'; $('buildTitle').textContent='Annulée';
   $('buildStop').hidden=true;
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
+  saveWizard({step:4, done:false});   // retour au Plan -> reste marqué « en cours » là-bas
   // VRAI stop côté serveur (endpoint de Loeis, BRIEF_LEO.md tâche 1) : le build cesse
   // de tourner — sans ça, on n'arrêtait que l'affichage et les tokens continuaient
   if(job){ api('cancel',{job}).catch(()=>{}); }
@@ -964,7 +967,7 @@ async function build(){
   window._source=null; window._deployedOnce=false;   // NOUVELLE automatisation = NOUVEAU workflow n8n (vu en réel : le build #20 a écrasé le #19)
   show(5); resetBuildStudio(true); startTimer();
   window._runName=cleanName(($('runNameInput')&&$('runNameInput').value.trim())||runName());   // le nom CHOISI par l'utilisateur
-  saveWizard({name:window._runName});
+  saveWizard({name:window._runName, step:5, done:false});
   // COFFRE email : on capture l'email donné, et s'il manque on réutilise celui déjà enregistré
   let answers=answersString();
   saveEmailFrom($('ask').value+' '+answers);
@@ -1215,6 +1218,7 @@ async function poll(job, seq){
       addBubble('ai', d.error); $('buildTitle').textContent='À revoir'; return; }
     window._resumedFromActive=false;
     window._buildResult=d; saveRun(d,{});
+    saveWizard({done:true});   // création terminée -> plus « en cours » sur Mes automatisations
     $('buildTitle').textContent = d.gate_off ? 'Prête (garantie partielle)' : 'Prête';
     if(d.gate_off){ addBubble('ai','⚠️ Attention : cette automatisation n\'a PAS pu être exécutée pour de vrai avant livraison ('+d.gate_off+'). Elle est vérifiée sur la structure seulement — la garantie complète ne s\'applique pas à ce build.'); }
     if(d.workflow && d.workflow.nodes){
@@ -1971,6 +1975,12 @@ if(_seed && !resumeId && !_resumingBuild){
     }
     if(w.plan){ $('plan').textContent=w.plan; $('planActions').hidden=false; window._maxStep=Math.max(window._maxStep||1,4); }
     if(w.name && $('runNameInput') && !$('runNameInput').value) $('runNameInput').value=w.name;
+    // BROUILLON en cours -> on rouvre DIRECTEMENT à l'étape où il en était (arrivée via
+    // « Reprendre » de Mes automatisations, ou simple retour sur la page)
+    if(!resumeId && !_resumingBuild && !w.done && (w.step||0)>=3){
+      window._draftNavigated=true;
+      show(Math.min(w.step,4));   // étape 5 sans construction active -> on repart du Plan
+    }
     // rend le fil d'étapes cliquable jusqu'à la plus haute étape restaurée
     document.querySelectorAll('.step').forEach(s=>{ const k=+s.dataset.s;
       if(k<=(window._maxStep||1) && !s.classList.contains('active')){ s.style.cursor='pointer'; s.title='Aller à cette étape'; } });
@@ -1986,7 +1996,7 @@ fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},
       if(saved && Object.keys(saved).length){
         profile=saved; fillProfile('#profileForm', profileDefs, profile);
         // activité déjà connue : on saute l'étape métier au démarrage à froid
-        if(!resumeId && !_seed && !_resumingBuild){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
+        if(!resumeId && !_seed && !_resumingBuild && !window._draftNavigated){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
       }
     });
   });
