@@ -821,7 +821,7 @@ function buildChatSend(){
 // verrouille/déverrouille la zone de chat selon l'état (construction en cours = verrouillé)
 function setChatLocked(locked){
   const m=$('buildMsg'); if(m){ m.disabled=!!locked;
-    m.placeholder = locked ? 'Disponible une fois l\'automatisation prête…' : 'Un changement, ou une clé demandée…'; }
+    m.placeholder = locked ? 'Disponible dès que c\'est prêt…' : 'Un changement, ou une clé demandée…'; }
   document.querySelectorAll('.chatbar button, .chatbar .mic-btn').forEach(b=>{ b.disabled=!!locked; b.style.opacity=locked?'.5':''; });
 }
 function finishToStudio(){ if(window._buildResult) showResult(window._buildResult, {modified:window._isModify}); }
