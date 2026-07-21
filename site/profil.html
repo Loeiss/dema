@@ -56,8 +56,8 @@
          fait la confiance. (demande de Léo, 21/07) -->
     <section data-p="infos" hidden>
       <h2>Mes informations mémorisées</h2>
-      <p class="muted" style="margin-bottom:16px">Ce que Fluxo retient pour remplir vos automatisations à votre place : donné une fois, réutilisé partout. Tout est modifiable et supprimable, et <b>tout reste dans ce navigateur</b> — rien n'est stocké sur nos serveurs.</p>
-      <div class="card"><div id="infosVault"></div></div>
+      <p class="muted" style="margin-bottom:16px">Ce que Fluxo retient pour remplir vos automatisations à votre place : donné une fois, réutilisé partout. Une carte par service, tout est modifiable et supprimable, et <b>tout reste dans ce navigateur</b> — rien n'est stocké sur nos serveurs.</p>
+      <div id="infosVault"></div>
       <p class="small" style="margin-top:12px;color:var(--muted)">Les autorisations Google, Slack ou Microsoft (OAuth) ne sont pas ici : elles vivent en sécurité <b>dans votre n8n</b>, jamais chez Fluxo. La connexion n8n elle-même se gère dans <a style="cursor:pointer" onclick="document.querySelector('[data-s=platf]').click()">Plateformes</a>.</p>
     </section>
 
@@ -332,10 +332,15 @@ function _maskVal(v){ v=String(v||''); return v.length>6? v.slice(0,3)+'••�
 // ── MES INFORMATIONS MÉMORISÉES : chaque valeur est visible (clés masquées par défaut,
 // affichables à la demande), MODIFIABLE et supprimable. Les autorisations OAuth ne sont
 // pas ici : elles vivent dans le n8n du client. (demande de Léo, 21/07)
-const CRED_LABEL={googlePalmApi:'Google Gemini', openAiApi:'OpenAI', telegramApi:'Telegram (bot)',
-  slackApi:'Slack', notionApi:'Notion', airtableTokenApi:'Airtable', hubspotApi:'HubSpot',
-  mistralCloudApi:'Mistral', anthropicApi:'Anthropic', httpHeaderAuth:'Clé de source (en-tête)',
-  httpQueryAuth:'Clé de source (URL)'};
+// carte par APPLICATION : email, Telegram, n8n, chaque connecteur... (demande de Léo 21/07)
+const CRED_META={
+  googlePalmApi:{app:'Google Gemini', emoji:'🔮'}, openAiApi:{app:'OpenAI', emoji:'🤖'},
+  slackApi:{app:'Slack', emoji:'💬'}, notionApi:{app:'Notion', emoji:'📓'},
+  airtableTokenApi:{app:'Airtable', emoji:'📊'}, hubspotApi:{app:'HubSpot', emoji:'🧲'},
+  mistralCloudApi:{app:'Mistral', emoji:'🌬️'}, anthropicApi:{app:'Anthropic', emoji:'🧠'}
+};
+function _credApp(type){ return (CRED_META[type]&&CRED_META[type].app)||type; }
+function _credEmoji(type){ return (CRED_META[type]&&CRED_META[type].emoji)||'🔑'; }
 let _showKeys={};   // clés temporairement affichées en clair (jamais par défaut)
 let _editRow=null;  // ligne en cours de modification
 function _row(label, sub, actions){
@@ -344,6 +349,10 @@ function _row(label, sub, actions){
     +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+actions+'</div></div>';
 }
 function _btn(txt, on, danger){ return '<button class="ghost" style="font-size:13px'+(danger?';color:#c0392b':'')+'" onclick="'+on+'">'+txt+'</button>'; }
+// une CARTE par application
+function _appCard(title, inner){
+  return '<div class="card" style="margin-bottom:14px"><b style="font-size:15px;display:block;margin-bottom:6px">'+title+'</b>'+inner+'</div>';
+}
 function renderInfos(){
   if(!$('infosVault')) return;
   const email=localStorage.fluxo_email||'';
@@ -351,34 +360,63 @@ function renderInfos(){
   const keys=_vaultObj('fluxo_keyvault');   // host -> {apiKey, authStyle}
   const creds=_vaultObj('fluxo_credvault'); // type -> {field: value}
   let h='';
+
+  // 📧 Email
+  let em;
   if(_editRow==='email'){
-    h+=_row('Email de livraison','<input type="email" id="editVal" value="'+esc(email)+'" style="font-size:13px;margin-top:4px">',
+    em=_row('Adresse email','<input type="email" id="editVal" value="'+esc(email)+'" style="font-size:13px;margin-top:4px;max-width:320px">',
       _btn('✓ Enregistrer','vaultSaveEdit(\'email\')')+_btn('Annuler','vaultCancelEdit()'));
   } else {
-    h+=_row('Email de livraison', email?esc(email):'aucun encore — capturé à votre première automatisation',
+    em=_row('Adresse email', email?esc(email):'aucune encore — capturée à votre première automatisation',
       _btn(email?'Modifier':'Ajouter','vaultEdit(\'email\')')+(email?_btn('Oublier','vaultForget(\'email\')',1):''));
   }
+  h+=_appCard('📧 Email', em);
+
+  // ✈️ Telegram (destination + token du bot)
+  let tgIn;
   if(_editRow==='tg'){
-    h+=_row('Chat ID Telegram','<input type="text" id="editVal" value="'+esc(tg)+'" style="font-size:13px;margin-top:4px;max-width:220px">',
+    tgIn=_row('Destination (Chat ID ou @canal)','<input type="text" id="editVal" value="'+esc(tg)+'" style="font-size:13px;margin-top:4px;max-width:260px">',
       _btn('✓ Enregistrer','vaultSaveEdit(\'tg\')')+_btn('Annuler','vaultCancelEdit()'));
   } else {
-    h+=_row('Chat ID Telegram', tg?esc(tg):'aucun encore — astuce : sur Telegram, écrivez à @userinfobot, il vous répond votre ID',
+    tgIn=_row('Destination (Chat ID ou @canal)', tg?esc(tg):'aucune encore — astuce : écrivez à @userinfobot sur Telegram, il vous répond votre Chat ID',
       _btn(tg?'Modifier':'Ajouter','vaultEdit(\'tg\')')+(tg?_btn('Oublier','vaultForget(\'tg\')',1):''));
   }
-  Object.entries(keys).forEach(([host,v])=>{
-    const shown=_showKeys['k:'+host];
-    h+=_row('Clé · '+esc(host), shown?esc(v.apiKey):_maskVal(v.apiKey),
-      _btn(shown?'Masquer':'Afficher','vaultShow(\'k:'+esc(host)+'\')')+_btn('Oublier','vaultForget(\'key\',\''+esc(host)+'\')',1));
-  });
+  if(creds.telegramApi){
+    const shown=_showKeys['c:telegramApi']; const val=Object.values(creds.telegramApi)[0]||'';
+    tgIn+=_row('Token du bot', shown?esc(val):_maskVal(val),
+      _btn(shown?'Masquer':'Afficher','vaultShow(\'c:telegramApi\')')+_btn('Oublier','vaultForget(\'cred\',\'telegramApi\')',1));
+  }
+  tgIn+='<p class="small" style="margin:6px 0 0;color:var(--muted)">Le Chat ID est un nombre (message privé) ; pour un canal public un @nomducanal marche aussi. Rempli automatiquement dans toutes vos automatisations Telegram.</p>';
+  h+=_appCard('✈️ Telegram', tgIn);
+
+  // un connecteur = une carte (Gemini, OpenAI, Slack, Notion...)
   Object.entries(creds).forEach(([type,v])=>{
+    if(type==='telegramApi') return;   // déjà dans la carte Telegram
     const shown=_showKeys['c:'+type]; const val=Object.values(v)[0]||'';
-    h+=_row(esc(CRED_LABEL[type]||type), shown?esc(val):_maskVal(val),
+    const inner=_row('Clé API', shown?esc(val):_maskVal(val),
       _btn(shown?'Masquer':'Afficher','vaultShow(\'c:'+esc(type)+'\')')+_btn('Oublier','vaultForget(\'cred\',\''+esc(type)+'\')',1));
+    h+=_appCard(_credEmoji(type)+' '+esc(_credApp(type)), inner);
   });
+
+  // 🌐 Sources de données (clés par site, regroupées)
+  const kEntries=Object.entries(keys);
+  if(kEntries.length){
+    let inner='';
+    kEntries.forEach(([host,v])=>{
+      const shown=_showKeys['k:'+host];
+      inner+=_row(esc(host), shown?esc(v.apiKey):_maskVal(v.apiKey),
+        _btn(shown?'Masquer':'Afficher','vaultShow(\'k:'+esc(host)+'\')')+_btn('Oublier','vaultForget(\'key\',\''+esc(host)+'\')',1));
+    });
+    h+=_appCard('🌐 Sources de données', inner);
+  }
+
+  // 🔗 n8n
   const nUrl=localStorage.fluxo_n8n_url;
-  h+=_row('Connexion n8n', nUrl?('✓ '+esc((()=>{ try{ return new URL(nUrl).host; }catch(e){ return nUrl; } })())):'non connectée',
-    _btn('Gérer','document.querySelector(\'[data-s=platf]\').click()'));
-  h+='<div style="margin-top:14px"><button class="secondary" style="font-size:13px" onclick="vaultForget(\'all\')">Tout oublier</button></div>';
+  const nHost=nUrl?(()=>{ try{ return new URL(nUrl).host; }catch(e){ return nUrl; } })():'';
+  h+=_appCard('🔗 n8n', _row('Connexion', nUrl?('✓ connecté à '+esc(nHost)):'non connectée',
+    _btn('Gérer','document.querySelector(\'[data-s=platf]\').click()')));
+
+  h+='<div style="margin-top:2px"><button class="secondary" style="font-size:13px" onclick="vaultForget(\'all\')">Tout oublier</button></div>';
   $('infosVault').innerHTML=h;
 }
 function vaultShow(id){ _showKeys[id]=!_showKeys[id]; renderInfos(); }
