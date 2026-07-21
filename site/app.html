@@ -283,17 +283,20 @@ function renderCosts(c){
   }
   // les VRAIES phases relèvent le PLAFOND de la barre (qui, elle, avance en continu
   // dans le timer — jamais de saut brutal ni de barre figée) + jalons dans le chat
-  let ceil=55, lbl='Génération de votre automatisation...';
-  if(c.gen_done){ ceil=82; lbl='Exécution de chaque étape sur données réelles...'; }
+  const M=!!window._isModify;   // AJUSTEMENT : autre vocabulaire (pas une reconstruction)
+  let ceil=55, lbl=M?'Application de votre ajustement...':'Génération de votre automatisation...';
+  if(c.gen_done){ ceil=82; lbl=M?'Re-vérification des étapes touchées sur données réelles...':'Exécution de chaque étape sur données réelles...'; }
   if(c.verif_done){ ceil=96; lbl='Réparations et finalisation...'; }
   if(c.fix_done){ ceil=100; lbl='Terminé'; _pctNow=100; if($('progfill')) $('progfill').style.width='100%'; }
   window._pctCeil=Math.max(window._pctCeil||0, ceil);
   if($('progLabel')) $('progLabel').textContent=lbl;
   // jalons visibles : l'utilisateur SENT que ça avance, sans jargon technique
   if(c.gen_done && !window._mileGen){ window._mileGen=true;
-    addBubble('ai','✓ La structure de votre automatisation est prête. Je l\'exécute maintenant, étape par étape, sur de vraies données.'); }
+    addBubble('ai', M?'✓ Ajustement appliqué. Je re-vérifie les étapes concernées sur de vraies données.'
+                    :'✓ La structure de votre automatisation est prête. Je l\'exécute maintenant, étape par étape, sur de vraies données.'); }
   if(c.verif_done && !window._mileVerif){ window._mileVerif=true;
-    addBubble('ai','✓ Exécution réelle terminée. J\'applique les dernières réparations et je finalise.'); }
+    addBubble('ai', M?'✓ Re-vérification terminée, je finalise votre ajustement.'
+                    :'✓ Exécution réelle terminée. J\'applique les dernières réparations et je finalise.'); }
 }
 const $ = id => document.getElementById(id);
 function autoGrow(el){ el.style.height='auto'; el.style.height=Math.min(el.scrollHeight,160)+'px'; }
@@ -310,6 +313,38 @@ function vaultGetKey(url){ return _vault('fluxo_keyvault')[_hostOf(url)]; }
 function vaultSaveCred(type,data){ if(!type||!data) return; const v=_vault('fluxo_credvault'); v[type]=data; _vaultSet('fluxo_credvault',v); }
 function vaultGetCred(type){ return _vault('fluxo_credvault')[type]; }
 function saveEmailFrom(txt){ const m=String(txt||'').match(/[\w.+-]+@[\w-]+\.[\w.-]{2,}/); if(m) localStorage.fluxo_email=m[0]; }
+// ── VALEUR personnelle mémorisée : le chat ID Telegram ne change JAMAIS pour un
+// utilisateur -> donné une seule fois, réutilisé partout (comme l'email). Sans ça,
+// chaque nœud Telegram sortait en erreur « chat ID manquant » (retour du 21/07).
+function harvestClientValues(wf){
+  ((wf&&wf.nodes)||[]).forEach(n=>{
+    if(/telegram/i.test(n.type||'')){
+      let cid=n.parameters && n.parameters.chatId;
+      cid=(cid && cid.value!==undefined)?cid.value:cid;
+      if(cid && String(cid).trim() && !/[{$]/.test(String(cid))) localStorage.fluxo_telegram_chat=String(cid).trim();
+    }
+  });
+}
+function applyClientValues(wf){
+  const cid=localStorage.fluxo_telegram_chat;
+  if(!cid || !wf || !wf.nodes) return;
+  wf.nodes.forEach(n=>{
+    if(/telegram/i.test(n.type||'')){
+      n.parameters=n.parameters||{};
+      let cur=n.parameters.chatId; cur=(cur&&cur.value!==undefined)?cur.value:cur;
+      if(!cur || !String(cur).trim()) n.parameters.chatId=cid;
+    }
+  });
+}
+function tgChatIdSave(){
+  const el=document.getElementById('tgChatIdInput');
+  const v=(el&&el.value.trim())||'';
+  if(!v){ toast('Entrez votre chat ID d\'abord.'); return; }
+  localStorage.fluxo_telegram_chat=v;
+  if(el) el.disabled=true;
+  [window._result, window._buildResult].forEach(r=>{ if(r&&r.workflow) applyClientValues(r.workflow); });
+  addBubble('ai','✓ Chat ID enregistré pour toujours : je le remplirai automatiquement dans toutes vos automatisations Telegram.');
+}
 function refreshCredits(){ $('credits').textContent = fmt(credits); localStorage.credits = credits; }
 function spend(n){ credits = Math.max(0, credits - n); refreshCredits(); }
 refreshCredits();
@@ -607,9 +642,14 @@ function startTimer(baseTs){
       $('progfill').style.width=_pctNow.toFixed(1)+'%';
     }
     if(!window._realCosts && $('progLabel')){
-      $('progLabel').textContent = s<8 ? 'Recherche d\'exemples vérifiés proches de votre besoin...'
-        : s<45 ? 'Génération de votre automatisation...'
-        : 'Génération toujours en cours — les automatisations riches prennent quelques minutes...';
+      // en AJUSTEMENT, le vocabulaire change : on ne « génère » pas, on applique un
+      // petit changement puis on re-vérifie (l'écran ne doit pas ressembler à une
+      // reconstruction complète — retour du 21/07)
+      $('progLabel').textContent = window._isModify
+        ? (s<10 ? 'Application de votre ajustement...' : 'Re-vérification des étapes touchées sur données réelles...')
+        : (s<8 ? 'Recherche d\'exemples vérifiés proches de votre besoin...'
+          : s<45 ? 'Génération de votre automatisation...'
+          : 'Génération toujours en cours — les automatisations riches prennent quelques minutes...');
     }
   },500);
 }
@@ -630,7 +670,8 @@ function resetBuildStudio(first){
   _logLines=[]; _buildDone=false; window._previewShown=false; window._keysAsked=false;
   window._realCosts=false; _pctNow=0; window._pctCeil=30; window._mileGen=window._mileVerif=false;
   if($('progfill')) $('progfill').style.width='0%';
-  $('buildSpin').style.display=''; $('buildTitle').textContent='Construction';
+  $('buildSpin').style.display='';
+  $('buildTitle').textContent=window._isModify?'Ajustement en cours':'Construction';   // un ajustement N'EST PAS une reconstruction (retour du 21/07)
   $('buildDeploy').hidden=true; $('buildChat').innerHTML='';
   $('buildlog').innerHTML=''; $('buildGraph').innerHTML='';
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
@@ -737,7 +778,7 @@ function resetBuildProgress(title){
   _logLines=[]; _buildDone=false; window._previewShown=false; window._realCosts=false;
   _pctNow=0; window._pctCeil=30; window._mileGen=window._mileVerif=false;
   if($('progfill')) $('progfill').style.width='0%';
-  $('buildSpin').style.display=''; $('buildTitle').textContent=title||'Modification en cours';
+  $('buildSpin').style.display=''; $('buildTitle').textContent=title||'Ajustement en cours';
   $('buildlog').innerHTML='';
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
   ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
@@ -895,6 +936,14 @@ async function askKeysInChat(wf){
   (plan.oauth||[]).forEach(c=>{
     addBubbleHTML('ai','Pour <b>'+esc(c.label)+'</b>, l\'autorisation se fait en 1 clic dans ton n8n au déploiement (Google/Slack affichent leur vraie fenêtre). Rien à coller ici.');
   });
+  // chat ID Telegram : pas un credential, mais indispensable et INVARIANT pour un
+  // utilisateur -> demandé UNE seule fois, rempli automatiquement partout ensuite
+  if(((wf&&wf.nodes)||[]).some(n=>/telegram/i.test(n.type||'')) && !localStorage.fluxo_telegram_chat){
+    addBubbleHTML('ai','<b>Votre chat ID Telegram</b> — donnez-le une fois, on le remplira ensuite automatiquement dans toutes vos automatisations.'
+      +'<div class="small" style="margin-top:2px">Pour le trouver : sur Telegram, envoyez n\'importe quel message à <b>@userinfobot</b>, il vous répond votre ID (un nombre).</div>'
+      +'<input type="text" id="tgChatIdInput" placeholder="Ex : 123456789" style="margin:6px 0;font-size:13px;max-width:220px">'
+      +'<button class="primary" style="margin-top:4px;padding:8px 16px;font-size:13px" onclick="tgChatIdSave()">Enregistrer</button>');
+  }
 }
 function chatKeySave(id,type,label){
   const data={};
@@ -972,6 +1021,9 @@ async function build(){
   let answers=answersString();
   saveEmailFrom($('ask').value+' '+answers);
   if(!/@/.test(answers) && localStorage.fluxo_email) answers += ' | email: '+localStorage.fluxo_email;
+  // chat ID Telegram mémorisé -> transmis au moteur pour qu'il le mette DIRECTEMENT dans les nœuds
+  if(localStorage.fluxo_telegram_chat && /telegram/i.test($('ask').value+' '+answers))
+    answers += ' | chat ID Telegram à utiliser: '+localStorage.fluxo_telegram_chat;
   const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, sources:window._sources||[],
     n8n_url:localStorage.fluxo_n8n_url||'', api_key:localStorage.fluxo_n8n_key||'',
     client_n8n:(localStorage.fluxo_n8n_url&&localStorage.fluxo_n8n_key)?{url:localStorage.fluxo_n8n_url, key:localStorage.fluxo_n8n_key}:null});
@@ -1493,6 +1545,9 @@ function showNodePanel(name){
   npTab('out');
 }
 function showResult(d, opts){
+  // chat ID Telegram : on APPLIQUE la valeur mémorisée aux nœuds où elle manque, et on
+  // APPREND celle que l'utilisateur a pu donner dans ce workflow (pour les suivants)
+  if(d && d.workflow){ applyClientValues(d.workflow); harvestClientValues(d.workflow); }
   window._runName=cleanName(window._runName||'Automatisation');
   const _cn=document.getElementById('crumbName'); if(_cn) _cn.textContent=window._runName;
   opts = opts || {};
