@@ -538,6 +538,9 @@ body.prime{background:#fff}
 .g-wait{border-color:hsl(38 80% 72%)}
 .g-err{color:hsl(4 72% 42%) !important;font-weight:550}
 .g-wait-txt{color:hsl(30 75% 35%) !important}
+/* nœud NON testé (aucune exécution réelle avant livraison) : gris rayé, bien visible — jamais blanc */
+.g-untested{border-color:hsl(220 12% 72%);background:repeating-linear-gradient(135deg,#fff,#fff 6px,hsl(220 16% 96%) 6px,hsl(220 16% 96%) 12px)}
+.g-corner-untested{background:hsl(220 9% 55%)}
 @media(max-width:560px){.g-node{position:static;transform:none;margin:12px auto;width:100%;max-width:320px}}
 
 /* Exécution en direct (remplace le rapport) */

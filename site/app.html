@@ -1485,9 +1485,11 @@ function renderGraph(wf, exec, mods, boxId){
       else if(e.status==='auth'||nd.credentials){ st='g-wait'; corner='<i class="g-corner g-corner-wait">•</i>';
         extra='<small class="g-wait-txt">à connecter</small>'; }
       else if((exec||[]).length){ st='g-ok'; corner='<i class="g-corner g-corner-ok">✓</i>'; }
-      // ^ build terminé : TOUT nœud a une couleur (vert par défaut = validé dans la
-      //   structure) — avant, les nœuds sans statut restaient blancs, on aurait dit
-      //   qu'un seul nœud était vérifié (retour de test du 18/07)
+      // ^ build EXÉCUTÉ : un nœud sans statut précis = validé (vert par défaut)
+      else { st='g-untested'; corner='<i class="g-corner g-corner-untested">?</i>';
+        extra='<small class="g-wait-txt">non testé</small>'; }
+      // ^ AUCUNE exécution (exec vide) : le nœud n'a PAS été prouvé -> gris rayé « non
+      //   testé », jamais blanc/fantôme. C'est le cas qui cassait en vrai dans n8n (21/07).
       const el=document.createElement('div'); el.className='g-node '+st;
       el.style.width=NODEW+'px';
       el.style.left=((i+0.5)*(innerW/n))+'px'; el.style.top=(PAD+d*ROW)+'px';
@@ -1624,11 +1626,22 @@ function showResult(d, opts){
       const b=$('modBanner'); b.style.display='flex'; b.style.flexDirection='column'; b.style.alignItems='stretch'; b.style.background='hsl(38 95% 92%)';
       b.innerHTML='<b style="margin-bottom:6px">Étapes à revoir (exécutées sur vos vraies données)</b><ul style="margin:0;list-style:none">'
         +bad.map(e=>'<li style="padding:5px 0">'+(e.status==='config'?'○':'✕')+' <b>'+String(e.node).replace(/</g,'&lt;')+'</b>, '+String(e.msg||'').replace(/</g,'&lt;')+'</li>').join('')+'</ul>';
-    } else {
-      $('resTitle').textContent= ex.length ? '✓ Prête, exécutée et vérifiée sur vos vraies données' : '✓ Votre automatisation est prête';
+    } else if(ex.length){
+      $('resTitle').textContent='✓ Prête, exécutée et vérifiée sur vos vraies données';
       $('resTitle').className='ok';
-      $('resDesc').textContent= ex.length ? 'Chaque étape a été exécutée sur vos vraies données et produit bien un résultat. Voici les modules :' : 'Voici chaque module et son rôle :';
+      $('resDesc').textContent='Chaque étape a été exécutée sur vos vraies données et produit bien un résultat. Voici les modules :';
       $('modBanner').style.display='none'; $('modBanner').style.background='';
+    } else {
+      // AUCUNE exécution -> l'automatisation N'A PAS été prouvée : on ne dit JAMAIS
+      // « prête et vérifiée », on avertit et on propose de la tester tout de suite.
+      // (c'est le cas des nœuds « sans couleur » qui cassaient dans n8n — 21/07)
+      $('resTitle').textContent='⚠ Construite, mais pas encore testée';
+      $('resTitle').className='';
+      $('resDesc').textContent='Cette automatisation n\'a pas pu être exécutée sur de vraies données avant livraison — on ne peut donc pas garantir qu\'elle tourne. Testez-la ci-dessous avant de l\'utiliser.';
+      const b=$('modBanner'); b.style.display='flex'; b.style.flexDirection='column'; b.style.alignItems='stretch'; b.style.background='hsl(38 95% 92%)';
+      b.innerHTML='<b style="margin-bottom:4px">À tester avant utilisation</b>'
+        +'<span style="margin-bottom:10px">On l\'exécute sur vos vraies données, on répare ce qui casse, puis on vous confirme que ça tourne.</span>'
+        +'<button class="primary" style="align-self:flex-start" onclick="repairReal()">Tester et réparer maintenant</button>';
     }
   }
   const src = window._source;
