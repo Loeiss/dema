@@ -1379,11 +1379,20 @@ async function renderConnectors(wf){
   $('connList').innerHTML=html;
 }
 // étiquette technique d'un type de nœud
-// Un site qui renvoie 403/999 à notre TEST automatique n'est pas forcément cassé :
-// Reddit, LinkedIn & co bloquent les requêtes de test mais acceptent celles de n8n
-// (vu en réel le 18/07 : Reddit 403 au test, workflow parfait une fois déployé).
-// On l'affiche donc en « à confirmer », pas en erreur rouge.
-function isBlockedProbe(e){ return /HTTP\s*(403|999)|forbidden|anti[- ]?bot|cloudflare/i.test(String((e&&e.msg)||'')); }
+// Un site qui refuse notre TEST automatique n'est pas forcément cassé : Reddit, IGN,
+// LinkedIn & co bloquent les requêtes de test (anti-bot Cloudflare) mais acceptent
+// celles de n8n (vu en réel : 403 ou « flux illisible » au test, workflow parfait une
+// fois déployé). On l'affiche en « à confirmer », pas en erreur rouge.
+// On reconnaît AUSSI la variante RSS sans code HTTP (« flux illisible », 21/07) et les
+// domaines connus pour bloquer les robots.
+function isBlockedProbe(e){
+  const msg=String((e&&e.msg)||'');
+  if(/HTTP\s*(401|403|429|503|999)|forbidden|interdit|anti[- ]?bot|cloudflare|captcha|blocked|bloqu/i.test(msg)) return true;
+  // flux/page illisible OU non résolu automatiquement pointant vers un domaine réputé anti-robot
+  if(/flux illisible|illisible|non r[ée]solu|unreadable|not a valid/i.test(msg)
+     && /reddit\.com|ign\.com|linkedin\.com|instagram\.com|facebook\.com|x\.com|twitter\.com|nytimes\.com|medium\.com|quora\.com/i.test(msg)) return true;
+  return false;
+}
 function nodeTag(t){ t=(t||'').toLowerCase();
   if(t.includes('scheduletrigger')||t.includes('cron')) return 'CRON';
   if(t.includes('webhook')) return 'HOOK';
