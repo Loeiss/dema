@@ -406,6 +406,10 @@ function optChanged(inp){
   // choix unique : cocher une réponse décoche les autres (mais on peut tout décocher)
   if(inp.checked && inp.dataset.single){
     document.querySelectorAll(`input[name="${inp.name}"]`).forEach(x=>{ if(x!==inp) x.checked=false; });
+    // ... et décoche « Autre » (choisir le compte enregistré exclut « un autre »)
+    const qb0=inp.closest('.qblock');
+    const autre=qb0 && [...qb0.querySelectorAll('.opt input')].find(x=>!x.name && (x.parentNode.textContent||'').trim()==='Autre');
+    if(autre && autre.checked){ autre.checked=false; const ff=qb0.querySelector('.otherField'); if(ff && !ff.value.trim()) ff.hidden=true; }
   }
   // TOUTE réponse cochée ouvre le champ de précision (optionnel) : fini les listes de
   // mots-clés qui ratent des cas (« les comptes que j'ai listés », « mon adresse »...).
@@ -422,6 +426,10 @@ function optChanged(inp){
 // case « Autre » : ne replie le champ que si RIEN d'autre n'est coché et qu'il est vide
 function otherToggled(box){
   const qb=box.closest('.qblock'), f=qb && qb.querySelector('.otherField');
+  // choix unique : cocher « Autre » (pour donner un AUTRE compte) décoche le reste
+  if(box.checked && qb.querySelector('input[data-single]')){
+    qb.querySelectorAll('input[name]').forEach(x=>{ x.checked=false; });
+  }
   if(f){
     const anyOther=[...qb.querySelectorAll('input')].some(x=>x!==box && x.checked);
     f.hidden = !box.checked && !anyOther && !f.value.trim();
@@ -494,6 +502,41 @@ function editProfile(){
 function loadWizard(){ try{ return JSON.parse(localStorage.fluxo_wizard||'null'); }catch(e){ return null; } }
 function saveWizard(patch){ try{ localStorage.fluxo_wizard=JSON.stringify(Object.assign(loadWizard()||{}, patch, {ts:Date.now()})); }catch(e){} }
 
+// ── COMPTE ENREGISTRÉ proposé DANS les questions : si une question porte sur l'email ou
+// la destination Telegram et qu'on a une valeur mémorisée en profil, on l'ajoute en 1ʳᵉ
+// option « Mon compte enregistré (X) », pré-cochée ; « Autre » ouvre le champ pour en
+// donner un différent. (demande de Léo 21/07)
+function _accountForQuestion(qtext){
+  const t=String(qtext||'').toLowerCase();
+  if(localStorage.fluxo_telegram_chat && /(telegram|chat ?id|canal)/.test(t))
+    return 'Ma destination Telegram enregistrée : '+localStorage.fluxo_telegram_chat;
+  if(localStorage.fluxo_email && /(e-?mail|courriel|adresse|mail|destinataire)/.test(t) && !/(telegram|slack|drive|sheet|dossier|canal)/.test(t))
+    return 'Mon email enregistré : '+localStorage.fluxo_email;
+  return null;
+}
+function augmentAccountQuestions(defs){
+  (defs||[]).forEach(q=>{
+    const acc=_accountForQuestion(q.q); if(!acc) return;
+    q.opts=Array.isArray(q.opts)?q.opts:[];
+    if(!q.opts.includes(acc)) q.opts.unshift(acc);   // idempotent (pas de doublon au re-rendu)
+    q._preselect=acc;
+  });
+  return defs;
+}
+// rend les questions, restaure les réponses OU pré-coche le compte enregistré
+function renderQuestions(savedAnswers){
+  augmentAccountQuestions(qDefs);
+  $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
+  if(savedAnswers){ fillProfile('#questions', qDefs, savedAnswers); }
+  else {
+    qDefs.forEach((q,i)=>{ if(!q._preselect) return;
+      const box=[...document.querySelectorAll('#questions input[name="q'+i+'"]')].find(x=>x.value===q._preselect);
+      if(box) box.checked=true;
+    });
+    styleOpts();
+  }
+}
+
 // ---- Étape 2 -> questions ----
 let qDefs=[];
 async function askQuestions(){
@@ -504,8 +547,7 @@ async function askQuestions(){
   const wPrev=loadWizard();
   if(wPrev && wPrev.ask===ask && wPrev.qDefs && wPrev.qDefs.length){
     qDefs=wPrev.qDefs; show(3);
-    $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
-    if(wPrev.answers) fillProfile('#questions', qDefs, wPrev.answers);
+    renderQuestions(wPrev.answers);
     $('qActions').hidden=false;
     saveWizard({step:3, done:false});
     return;
@@ -523,9 +565,8 @@ async function askQuestions(){
   spend(20);
   if(d.questions){
     qDefs=d.questions;
-    $('questions').innerHTML=d.questions.map((q,i)=>optionBlock(q,i,true)).join('');
     const w=loadWizard();
-    if(w && w.ask===ask && w.answers) fillProfile('#questions', qDefs, w.answers);   // mêmes questions -> réponses restaurées
+    renderQuestions((w && w.ask===ask && w.answers) ? w.answers : null);   // + option « compte enregistré » pré-cochée
     saveWizard({ask, qDefs, step:3, done:false});   // étape 3 atteinte -> visible « en cours » sur Mes automatisations
   } else {
     qDefs=[];
@@ -2079,8 +2120,7 @@ if(_seed && !resumeId && !_resumingBuild){
     if(w.ask && $('ask') && !$('ask').value) $('ask').value=w.ask;
     if(w.qDefs && w.qDefs.length){
       qDefs=w.qDefs;
-      $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
-      if(w.answers) fillProfile('#questions', qDefs, w.answers);
+      renderQuestions(w.answers);
       $('qActions').hidden=false;
       window._maxStep=Math.max(window._maxStep||1,3);
     }
