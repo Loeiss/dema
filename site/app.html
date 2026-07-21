@@ -506,17 +506,35 @@ function saveWizard(patch){ try{ localStorage.fluxo_wizard=JSON.stringify(Object
 // la destination Telegram et qu'on a une valeur mémorisée en profil, on l'ajoute en 1ʳᵉ
 // option « Mon compte enregistré (X) », pré-cochée ; « Autre » ouvre le champ pour en
 // donner un différent. (demande de Léo 21/07)
-function _accountForQuestion(qtext){
-  const t=String(qtext||'').toLowerCase();
-  if(localStorage.fluxo_telegram_chat && /(telegram|chat ?id|canal)/.test(t))
-    return 'Ma destination Telegram enregistrée : '+localStorage.fluxo_telegram_chat;
-  if(localStorage.fluxo_email && /(e-?mail|courriel|adresse|mail|destinataire)/.test(t) && !/(telegram|slack|drive|sheet|dossier|canal)/.test(t))
-    return 'Mon email enregistré : '+localStorage.fluxo_email;
+// de quoi parle une question ? (email / telegram) — d'après le texte ET les options
+function _qTarget(q){
+  const hay=(String(q.q||'')+' '+((q.opts||[]).join(' '))).toLowerCase();
+  if(/telegram|chat ?id/.test(hay)) return 'telegram';
+  if(/e-?mail|gmail|courriel|adresse (mail|email|gmail)|par mail|@/.test(hay)) return 'email';
+  return null;
+}
+function _isCC(q){ // question « copie / CC / en plus » : ce n'est PAS un doublon, on la garde
+  return /copie|cc\b|en plus|aussi|également|autre destinataire|second/.test((String(q.q||'')+' '+((q.opts||[]).join(' '))).toLowerCase());
+}
+// DÉDOUBLONNAGE : le moteur pose parfois 2 questions pour la même destination (« Où
+// recevoir ? » + « Quelle adresse exacte ? »). On n'en garde qu'UNE par service (la plus
+// précise = la dernière), sauf les questions de copie/CC. (retour de Léo 21/07)
+function dedupeAccountQuestions(defs){
+  const list=defs||[]; const lastPrimary={};
+  list.forEach((q,i)=>{ const t=_qTarget(q); if(t && !_isCC(q)) lastPrimary[t]=i; });
+  return list.filter((q,i)=>{ const t=_qTarget(q);
+    if(!t || _isCC(q)) return true;
+    return lastPrimary[t]===i; });
+}
+function _accountForQuestion(q){
+  const t=_qTarget(q);
+  if(t==='telegram' && localStorage.fluxo_telegram_chat) return 'Ma destination Telegram enregistrée : '+localStorage.fluxo_telegram_chat;
+  if(t==='email' && localStorage.fluxo_email) return 'Mon email enregistré : '+localStorage.fluxo_email;
   return null;
 }
 function augmentAccountQuestions(defs){
   (defs||[]).forEach(q=>{
-    const acc=_accountForQuestion(q.q); if(!acc) return;
+    const acc=_accountForQuestion(q); if(!acc) return;
     q.opts=Array.isArray(q.opts)?q.opts:[];
     if(!q.opts.includes(acc)) q.opts.unshift(acc);   // idempotent (pas de doublon au re-rendu)
     q._preselect=acc;
@@ -525,6 +543,7 @@ function augmentAccountQuestions(defs){
 }
 // rend les questions, restaure les réponses OU pré-coche le compte enregistré
 function renderQuestions(savedAnswers){
+  qDefs=dedupeAccountQuestions(qDefs);   // retire les questions de compte en double
   augmentAccountQuestions(qDefs);
   $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
   if(savedAnswers){ fillProfile('#questions', qDefs, savedAnswers); }
