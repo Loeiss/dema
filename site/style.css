@@ -112,7 +112,9 @@ textarea:focus,input:focus,select:focus{outline:none;border-color:var(--accent);
 .costline{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px dashed var(--line);font-size:14px}
 .costline:last-child{border-bottom:none;font-weight:700}
 
-.notice{background:var(--accent-soft);border-radius:var(--r-md);padding:14px 18px;font-size:14.5px;margin:14px 0}
+/* overflow-wrap:anywhere -> les longues URL (opendata.paris.fr/...) se coupent au lieu
+   de déborder du cadre (retour de Léo 22/07) */
+.notice{background:var(--accent-soft);border-radius:var(--r-md);padding:14px 18px;font-size:14.5px;margin:14px 0;overflow-wrap:anywhere;word-break:break-word}
 .ok{color:var(--ok);font-weight:600}
 
 /* ── Toast (remplace les alert() bruts) ─────────────────── */
