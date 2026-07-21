@@ -1750,6 +1750,133 @@ def fix_folder_find_or_create(wf: dict) -> int:
     return nfix
 
 
+# Verbes d'INTENTION DE SORTIE — un canal n'est exigé que si un de ces verbes précède sa
+# mention. Leçon du scan 171 builds réels (21/07) : la préposition nue faisait 50 % de FP
+# (« déduplication sur l'adresse email » = champ ; « chercher les infos dans notion » =
+# source ; « chercher le client par email » = critère de recherche). Verbe obligatoire.
+_OUT_VERBS = (r"(?:envoie[sz]?|envoyer|envoi|transmet[s]?|transmettre|notifi\w+|alerte[rz]?"
+              r"|pr[ée]viens|pr[ée]venir|poste[rz]?|publie[rz]?|partage[rz]?|r[ée]pond\w*"
+              r"|re[cç]ois|re[cç]evoir|cr[ée]\w+|ajout\w+|enregistr\w+|consign\w+"
+              r"|maintien\w+|r[ée]dige\w*|[ée]cri[svt]\w*|aliment\w+|mets?\s+[àa]\s+jour)")
+_OUT_CHANNEL_PATTERNS = (
+    ("email", _OUT_VERBS + r"[^.\n]{0,60}par\s+(?:e-?)?mail\b"
+              r"|" + _OUT_VERBS + r"[^.\n]{0,60}par\s+courriel"
+              r"|" + _OUT_VERBS + r"[^.\n]{0,60}\bun\s+(?:e-?)?mail\b"
+              r"|envoie-(?:moi|nous)[^.\n]{0,50}\b(?:e-?)?mail\b"),
+    ("telegram", _OUT_VERBS + r"[^.\n]{0,50}(?:sur|vers|par|via)\s+telegram"),
+    ("slack", _OUT_VERBS + r"[^.\n]{0,50}(?:sur|dans|vers|par|via)\s+(?:le\s+canal\s+)?slack"),
+    ("notion", _OUT_VERBS + r"[^.\n]{0,50}(?:dans|sur|vers)\s+notion"),
+)
+_OUT_NODE_SPEC = {
+    # canal -> (suffixe type existant, type à créer, typeVersion, params par défaut)
+    "email": (".gmail", "n8n-nodes-base.gmail", 2.2,
+              {"resource": "message", "operation": "send", "sendTo": "",
+               "subject": "Résumé automatique", "emailType": "text",
+               "message": "={{ $json.resume || $json.summary || $json.message "
+                          "|| $json.texte || $json.text || JSON.stringify($json) }}",
+               "options": {}}),
+    "telegram": (".telegram", "n8n-nodes-base.telegram", 1.2,
+                 {"chatId": "",
+                  "text": "={{ $json.resume || $json.summary || $json.message "
+                          "|| $json.texte || $json.text || JSON.stringify($json) }}",
+                  "additionalFields": {}}),
+    "slack": (".slack", "n8n-nodes-base.slack", 2.3,
+              {"resource": "message", "operation": "post", "select": "channel",
+               "channelId": {"__rl": True, "mode": "name", "value": ""},
+               "text": "={{ $json.resume || $json.summary || $json.message "
+                       "|| $json.texte || $json.text || JSON.stringify($json) }}",
+               "otherOptions": {}}),
+    "notion": (".notion", "n8n-nodes-base.notion", 2.2,
+               {"resource": "databasePage", "operation": "create",
+                "databaseId": {"__rl": True, "mode": "list", "value": ""},
+                "title": "={{ $json.titre || $json.title || $json.resume "
+                         "|| 'Entrée automatique' }}",
+                "propertiesUi": {}}),
+}
+
+
+def fix_missing_output(wf: dict, ask: str, answers: str = "") -> int:
+    """CANAL DE SORTIE EXIGÉ ABSENT (S1.2, kos OPT-7 « sortie email/telegram/notion ») :
+    la demande exige une sortie (« envoie-moi un résumé par email ») mais le workflow
+    livré n'a AUCUN nœud de ce canal -> verdict juge « echec » garanti, et l'unique
+    recours était une régénération LLM complète. Réparation déterministe : ajout du nœud
+    d'envoi câblé sur le PRODUCTEUR TERMINAL (nœud le plus profond sans sortante), avec
+    les valeurs du client si présentes dans ask/answers (email unique, chat ID). Posé
+    dans _build_once AVANT le banc -> le nœud ajouté est exécuté et PROUVÉ, pas déclaré.
+    Détection par motifs STRICTS d'intention de sortie (« par email », « sur telegram »),
+    jamais sur une simple mention source (« lis mes emails ») — doctrine 0 FP.
+    Idempotent (marqueur « Sortie X (exigée) »)."""
+    txt = f"{ask or ''}\n{answers or ''}".lower()
+    nodes = wf.get("nodes") or []
+    if not nodes:
+        return 0
+    conns = wf.setdefault("connections", {})
+
+    # producteur terminal : plus profond sans lien sortant (ni trigger ni stickyNote)
+    outdeg = {n.get("name"): 0 for n in nodes}
+    for s, cc in conns.items():
+        if any(l for arr in (cc.get("main") or []) for l in (arr or [])):
+            outdeg[s] = 1
+    depth = {}
+    def _d(name, seen=()):
+        if name in depth:
+            return depth[name]
+        if name in seen:
+            return 0
+        preds = [s for s, cc in conns.items() for arr in (cc.get("main") or [])
+                 for l in (arr or []) if l and l.get("node") == name]
+        depth[name] = 1 + max([_d(p, seen + (name,)) for p in preds], default=0)
+        return depth[name]
+    cands = [n for n in nodes
+             if outdeg.get(n.get("name")) == 0
+             and "trigger" not in (n.get("type") or "").lower()
+             and not (n.get("type") or "").lower().endswith(".stickynote")]
+    if not cands:
+        return 0
+    _PROD = (".code", ".set", ".agent", ".chainllm", ".googlegemini", ".openai")
+    term = sorted(cands, key=lambda n: (
+        -_d(n.get("name")),
+        0 if (n.get("type") or "").lower().endswith(_PROD) else 1,
+        n.get("name") or ""))[0]
+
+    emails = list(dict.fromkeys(re.findall(
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", f"{ask}\n{answers}")))
+    m_chat = re.search(r"chat[\s_]*id[^:\n]*[:=]\s*([-@\w]+)", (answers or ""), re.I)
+    m_chan = re.search(r"(#[\w-]{2,30})", f"{ask}\n{answers}")
+
+    nfix = 0
+    noms = {n.get("name") for n in nodes}
+    pos = term.get("position") or [0, 0]
+    for canal, pat in _OUT_CHANNEL_PATTERNS:
+        if not re.search(pat, txt):
+            continue
+        sufx, ntype, tv, params = _OUT_NODE_SPEC[canal]
+        if any((n.get("type") or "").lower().endswith(sufx) for n in nodes):
+            continue                        # le canal existe déjà -> rien à faire
+        nname = f"Sortie {canal} (exigée)"
+        if nname in noms:
+            continue                        # idempotence
+        p = json.loads(json.dumps(params))  # copie profonde
+        if canal == "email" and len(emails) == 1:
+            p["sendTo"] = emails[0]
+        if canal == "telegram" and m_chat:
+            p["chatId"] = m_chat.group(1)
+        if canal == "slack" and m_chan:
+            p["channelId"]["value"] = m_chan.group(1)
+        wf["nodes"].append({"id": f"fmo-{canal}", "name": nname, "type": ntype,
+                            "typeVersion": tv,
+                            "position": [pos[0] + 240, pos[1] + 120 * nfix],
+                            "parameters": p})
+        noms.add(nname)
+        tgt = conns.setdefault(term.get("name"), {}).setdefault("main", [[]])
+        if not tgt:
+            conns[term.get("name")]["main"] = [[]]
+        conns[term.get("name")]["main"][0].append(
+            {"node": nname, "type": "main", "index": 0})
+        nfix += 1
+    return nfix
+
+
 def fix_append_data_source(wf: dict) -> int:
     """Append Sheets nourri d'IDENTIFIANTS techniques (spreadsheetId...) au lieu des
     DONNÉES (classe du fichier Léo : le Sheet reçoit des ids, les news n'y arrivent

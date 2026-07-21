@@ -433,6 +433,81 @@ def test_folder_find_or_create():
     assert idem_fix.fix_folder_find_or_create(wf) == 0
 
 
+def test_missing_output_channel():
+    """S1.2 : la demande exige une sortie (« par email », « sur telegram ») absente du
+    workflow -> nœud d'envoi ajouté, câblé au producteur terminal, valeurs client
+    reprises. Mention SOURCE (« lis mes emails ») -> jamais d'ajout. Idempotent."""
+    def base():
+        return {"nodes": [
+            _n("T", "n8n-nodes-base.scheduleTrigger", {}),
+            _n("Météo", "n8n-nodes-base.httpRequest", {"url": "https://api.x/y"}),
+            _n("Résumer", "n8n-nodes-base.code", {"jsCode": "return [{json:{resume:'ok'}}];"})],
+            "connections": {
+                "T": {"main": [[{"node": "Météo", "type": "main", "index": 0}]]},
+                "Météo": {"main": [[{"node": "Résumer", "type": "main", "index": 0}]]}}}
+
+    # email exigé + adresse unique dans answers -> gmail ajouté, câblé, sendTo rempli
+    wf = base()
+    ask = "Chaque matin à 7h30, récupère la météo de Lyon et envoie-moi un résumé par email"
+    assert idem_fix.fix_missing_output(wf, ask, "mon adresse: loeis@test.fr") == 1
+    out = next(n for n in wf["nodes"] if n["name"] == "Sortie email (exigée)")
+    assert out["parameters"]["sendTo"] == "loeis@test.fr"
+    assert any(l["node"] == "Sortie email (exigée)"
+               for l in wf["connections"]["Résumer"]["main"][0])
+    assert idem_fix.fix_missing_output(wf, ask, "loeis@test.fr") == 0   # idempotent
+
+    # telegram exigé + chat ID connu (format front) -> telegram ajouté avec chatId
+    wf2 = base()
+    assert idem_fix.fix_missing_output(
+        wf2, "envoie l'alerte sur Telegram",
+        "chat ID Telegram à utiliser: 5208904816") == 1
+    tg = next(n for n in wf2["nodes"] if n["name"] == "Sortie telegram (exigée)")
+    assert tg["parameters"]["chatId"] == "5208904816"
+
+    # « lis mes emails » = SOURCE, pas sortie -> aucun ajout (0 FP)
+    wf3 = base()
+    assert idem_fix.fix_missing_output(
+        wf3, "lis mes emails Gmail et classe-les dans un tableur", "") == 0
+
+    # leçons du scan 171 builds réels (21/07) : les 3 familles de FP restent muettes
+    for fp_ask in (
+        "déduplication sur l'adresse email, jamais de doublon",          # champ
+        "chercher le client dans QuickBooks Online par email",           # critère
+        "réponds sur Slack en allant chercher les infos dans Notion",    # source
+    ):
+        assert idem_fix.fix_missing_output(base(), fp_ask, "") == 0, fp_ask
+    # ...et les vrais positifs du même scan tirent toujours
+    for tp_ask, node in (
+        ("crée une tâche pour mon équipe dans Notion", "Sortie notion (exigée)"),
+        ("rédige un plan d'action sur Notion", "Sortie notion (exigée)"),
+    ):
+        w = base()
+        assert idem_fix.fix_missing_output(w, tp_ask, "") == 1, tp_ask
+        assert any(n["name"] == node for n in w["nodes"])
+
+    # canal déjà présent -> aucun ajout
+    wf4 = base()
+    wf4["nodes"].append(_n("Envoyer", "n8n-nodes-base.gmail",
+                           {"sendTo": "x@y.fr", "message": "={{ $json.resume }}"}))
+    assert idem_fix.fix_missing_output(wf4, "envoie le résumé par email", "") == 0
+
+    # 0-FP sur squelettes certifiés (avec leur propre ask quand il existe)
+    store = HERE / "data" / "skeletons.jsonl"
+    if store.exists():
+        fired = []
+        for line in open(store):
+            if not line.strip():
+                continue
+            obj = json.loads(line)
+            skel, s_ask = obj.get("workflow") or {}, obj.get("ask") or ""
+            if not s_ask:
+                continue
+            k = idem_fix.fix_missing_output(copy.deepcopy(skel), s_ask, "")
+            if k:
+                fired.append(obj.get("id") or s_ask[:40])
+        assert not fired, f"ajouts sur squelettes certifiés: {fired[:5]}"
+
+
 def test_substance_spread_aware():
     """Classe agents3 (S1.1) : le détecteur « Sheet nourri d'ids techniques » ne voyait
     pas le SPREAD (`{...s, spreadsheetId: sid}`) et flaguait notre propre recombine doré

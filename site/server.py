@@ -4760,6 +4760,15 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     if _fix_rss_httprequest(wf):
         log("Flux RSS branché(s) correctement (rssFeedRead).")
     _enforce_user_values(wf, ask, answers, log)   # vos valeurs (email, horaire) font loi
+    # S1.2 — canal de sortie exigé absent (kos OPT-7 « sortie email/telegram/notion ») :
+    # ajout déterministe AVANT le banc -> le nœud est exécuté et prouvé, pas déclaré.
+    try:
+        from idem_fix import fix_missing_output
+        if fix_missing_output(wf, ask, answers):
+            log("Canal de sortie exigé par la demande mais absent : nœud d'envoi "
+                "ajouté et câblé (il sera exécuté au banc).")
+    except Exception:  # noqa: BLE001
+        pass
     if _fix_filter_options(wf):
         log("Options des conditions IF/Filtre complétées (requis à l'exécution n8n).")
     if _fix_drive_defaults(wf):
