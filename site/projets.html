@@ -152,8 +152,9 @@ function renderMain(){
       +(n.length>14?'<span class="node-chip">+'+(n.length-14)+'</span>':'');
     b.innerHTML=
       '<a onclick="selectRun(null)" style="cursor:pointer;font-size:13.5px;display:inline-block;margin-bottom:18px">&larr; Toutes les automatisations</a>'
-      +'<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px">'
-        +'<h1 style="font-size:26px;margin:0">'+esc(r.name||'Automatisation')+'</h1>'+chip+'</div>'
+      +'<div id="runTitleRow" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'
+        +'<h1 style="font-size:26px;margin:0">'+esc(r.name||'Automatisation')+'</h1>'+chip
+        +'<button class="ghost" style="padding:4px 10px;font-size:13px" onclick="renameRun(\''+r.id+'\')">✎ Renommer</button></div>'
       +'<p class="pane-sub" style="margin-bottom:14px">'+n.length+' module'+(n.length>1?'s':'')+' · créée le '+esc(r.date||'·')+'</p>'
       +'<div class="run-plat">Tourne sur&nbsp;<b>n8n</b></div>'
       +'<div class="btn-row" style="display:flex;gap:10px;flex-wrap:wrap;margin:20px 0 26px">'
@@ -219,6 +220,27 @@ function renderMain(){
   // brancher le micro sur le champ dicté (rendu dynamique -> on l'attache après coup)
   const mb=document.querySelector('[data-voice="homeAsk"]');
   if(mb && window.fluxoAttachVoice) window.fluxoAttachVoice(mb, document.getElementById('homeAsk'));
+}
+
+// ── Renommer une automatisation depuis la page de détail (édition en place) ──
+function renameRun(id){
+  const r=runs().find(x=>x.id===id); if(!r) return;
+  const row=document.getElementById('runTitleRow'); if(!row) return;
+  row.innerHTML='<input id="renameInput" value="'+esc(r.name||'')+'" maxlength="80" '
+    +'style="font-size:22px;font-weight:600;flex:1;min-width:220px;max-width:460px;padding:6px 10px">'
+    +'<button class="primary" style="padding:8px 16px" onclick="saveRename(\''+id+'\')">Enregistrer</button>'
+    +'<button class="ghost" onclick="renderMain()">Annuler</button>';
+  const inp=document.getElementById('renameInput');
+  if(inp){ inp.focus(); inp.select();
+    inp.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); saveRename(id); } if(e.key==='Escape') renderMain(); }; }
+}
+function saveRename(id){
+  const inp=document.getElementById('renameInput'); const v=(inp&&inp.value.trim())||'';
+  if(!v){ toast('Le nom ne peut pas être vide.'); if(inp) inp.focus(); return; }
+  const l=runs(); const r=l.find(x=>x.id===id);
+  if(r){ r.name=v.slice(0,80); saveRuns(l); }
+  renderSessions(); renderMain();   // met à jour le titre, le panneau latéral et le fil
+  toast('Renommée.');
 }
 
 function startFromHome(){
