@@ -1141,6 +1141,24 @@ function stopBuild(){
   addBubble('ai','Construction arrêtée — rien ne vous a été facturé. Revenez au plan pour l\'ajuster, puis relancez quand vous voulez.');
 }
 
+// ── CRÉDITS ÉPUISÉS PENDANT LA CONSTRUCTION : on coupe pour de vrai et on pousse à recharger
+function cutForNoCredits(job){
+  window._buildSeq=(window._buildSeq||0)+1;      // stoppe la boucle de suivi
+  stopTimer(false); _buildDone=true;
+  if(job) api('cancel',{job}).catch(()=>{});     // vrai stop côté serveur (plus de tokens brûlés)
+  try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
+  credits=0; refreshCredits();                   // solde à zéro
+  $('buildSpin').style.display='none'; $('buildTitle').textContent='Crédits épuisés';
+  if($('buildStop')) $('buildStop').hidden=true;
+  setChatLocked(true);
+  if($('progLabel')) $('progLabel').textContent='';
+  if($('buildlog')) $('buildlog').innerHTML='<div class="notice" style="background:hsl(38 95% 92%)">'
+    +'<b>⚡ Vous n\'avez plus de crédits.</b>'
+    +'<div class="small" style="margin-top:4px">La construction s\'est arrêtée en cours de route. Rechargez pour la relancer et continuer à créer vos automatisations.</div>'
+    +'<button class="primary" style="margin-top:10px" onclick="location.href=\'credits.html\'">Mettre à niveau pour continuer</button></div>';
+  addBubble('ai','Vos crédits sont épuisés, j\'ai dû arrêter la construction. Rechargez, puis relancez-la depuis le plan.');
+}
+
 async function build(){
   if(credits<=0){ toast('Crédits épuisés : rechargez pour construire une nouvelle automatisation.'); location.href='credits.html'; return; }
   if(!window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
@@ -1153,7 +1171,7 @@ async function build(){
       localStorage.removeItem('fluxo_activeBuild');
     } }catch(e){}
   const seq = (window._buildSeq = (window._buildSeq||0) + 1);   // identifiant de CE build
-  window._isModify=false; window._buildResult=null; window._imported=false; _creditsBefore=credits;
+  window._isModify=false; window._buildResult=null; window._imported=false; _creditsBefore=credits; window._cutNoCredits=false;
   window._source=null; window._deployedOnce=false;   // NOUVELLE automatisation = NOUVEAU workflow n8n (vu en réel : le build #20 a écrasé le #19)
   show(5); resetBuildStudio(true); startTimer();
   window._runName=cleanName(($('runNameInput')&&$('runNameInput').value.trim())||runName());   // le nom CHOISI par l'utilisateur
@@ -1368,6 +1386,12 @@ async function poll(job, seq){
     window._keysAsked=true; try{ askKeysInChat(d.workflow); }catch(e){}
   }
   if(d.costs){ renderCosts(d.costs); }
+  // CRÉDITS ÉPUISÉS EN COURS DE ROUTE : la construction coûte plus que le solde de départ
+  // -> on coupe ici (vrai stop serveur) et on invite à recharger. (demande de Léo 22/07)
+  if(!d.done && !window._isModify && d.costs && d.costs.total!=null
+     && _creditsBefore>0 && d.costs.total>=_creditsBefore && !window._cutNoCredits){
+    window._cutNoCredits=true; cutForNoCredits(d.job); return;
+  }
   if(d.done){ stopTimer(true); _buildDone=true; $('buildSpin').style.display='none';
     if($('buildStop')) $('buildStop').hidden=true;
     setChatLocked(false);   // build/ajustement terminé -> le chat s'ouvre (toutes issues)
