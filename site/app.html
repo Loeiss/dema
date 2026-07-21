@@ -722,10 +722,31 @@ function stopTimer(done){
     $('timer').textContent='✓ '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
 }
 
-function runName(){
-  const t=$('ask').value.trim().replace(/\s+/g,' ');
-  return t ? (t.charAt(0).toUpperCase()+t.slice(1,44)+(t.length>44?'...':'')) : 'Automatisation';
+// Nom AUTO court et clair (2-3 mots-clés du SUJET) tiré de la demande — plus « les 44
+// premiers caractères du prompt » qui rendait mal (retour de Léo 21/07). On garde les
+// mots porteurs de sens (météo, Lyon, factures...) et on jette le bruit (verbes de
+// commande, horaires, politesse, articles). L'utilisateur peut toujours le renommer.
+const _NAME_STOP=(function(){
+  const SA=s=>s.normalize('NFD').replace(/[̀-ͯ]/g,'');
+  return new Set(("le la les un une des de du au aux ce cet cette ces mon ma mes ton ta tes son sa ses je tu il elle on nous vous ils elles me te se moi toi lui leur leurs y en dans sur sous par pour avec sans que qui quoi dont ou où quand si comme plus moins tres tout tous toute toutes chaque puis ensuite aussi bien beaucoup ne pas depuis quelqu quelque est-ce peux-tu pourrais-tu recupere envoie envoyer envoyez cree creer fais faire lis lire lit analyse analyser surveille surveiller genere generer met mettre mets ajoute ajouter trie trier classe classer calcule calculer verifie verifier previens prevenir alerte alerter notifie notifier donne donner rappelle rappeler recois recevoir range ranger souhaite souhaiter veux voudrais aimerais peux pourrais faut besoin regarder monte descend descendre remplit remplir repond repondre reponds automatiquement quotidiennement matin soir midi jour journee semaine mois lundi mardi mercredi jeudi vendredi samedi dimanche heure temps important importante petit grand bon bonne nouvelle site mon a est sont etre ecris ecrire dit veut peut sais aille ai aie").split(/\s+/).map(SA));
+})();
+function smartName(prompt){
+  const SA=s=>s.normalize('NFD').replace(/[̀-ͯ]/g,'');
+  const raw=String(prompt||'').replace(/\([^)]*\)/g,' ');   // enlève les (détails)
+  const kept=[];
+  for(const w of raw.split(/[^A-Za-zÀ-ÿ0-9]+/)){            // coupe aussi sur ' et -
+    if(!w || /\d/.test(w)) continue;                       // « 7h30 », « 20h », « 5 » -> ignorés
+    const b=SA(w.toLowerCase());
+    if(b.length<3) continue;
+    if(_NAME_STOP.has(b)||_NAME_STOP.has(b.replace(/s$/,''))||_NAME_STOP.has(b.replace(/es$/,''))) continue;
+    kept.push(w);
+    if(kept.length>=3) break;                              // 3 mots-clés max
+  }
+  if(!kept.length) return 'Automatisation';
+  const n=kept.join(' ');
+  return n.charAt(0).toUpperCase()+n.slice(1);
 }
+function runName(){ return smartName($('ask').value); }
 // Écran Construction type studio (chat + Progression/Aperçu)
 let _logLines=[], _buildDone=false, _queuedChange='';
 function resetBuildStudio(first){
