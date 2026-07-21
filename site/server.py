@@ -1352,6 +1352,36 @@ def _enforce_user_values(wf: dict, ask: str, answers: str, log=lambda m: None) -
                                            "triggerAtHour": hh, "triggerAtMinute": mm}]}
                 fixed += 1
                 log(f"Étape « {n.get('name')} » : horaire réglé sur {hh}h{mm:02d} (votre valeur).")
+    # 3) RESSOURCES CLIENT infillables (chat_id Telegram, phoneNumberId WhatsApp…) : le
+    #    front les mémorise PAR CLIENT et les passe dans answers (« chat ID Telegram à
+    #    utiliser: X »). On les IMPOSE dans le nœud — comme l'email — pour LIVRER un
+    #    workflow déjà rempli avec SES valeurs (avant : laissé vide -> « à connecter »).
+    #    Le banc les remplace par la ressource dorée sur SA copie ; le fichier livré garde
+    #    la valeur du client. Généralisé au-delà de l'email (Léo 21/07 ; front = Telegram).
+    _RES_RULES = (
+        (r"chat[\s_]*id[^:\n]*t[ée]l[ée]gram[^:\n]*[:=]\s*([-@\w]+)", ".telegram", "chatId"),
+        (r"t[ée]l[ée]gram[^:\n]*chat[\s_]*id[^:\n]*[:=]\s*([-@\w]+)", ".telegram", "chatId"),
+        (r"phonenumberid[^:\n]*[:=]\s*(\d{6,})", ".whatsapp", "phoneNumberId"),
+        (r"recipient[\s_]*phone[^:\n]*[:=]\s*(\+?\d{6,})", ".whatsapp", "recipientPhoneNumber"),
+    )
+    for pat, ntype, pkey in _RES_RULES:
+        mm = re.search(pat, txt, re.I)
+        if not mm:
+            continue
+        val = mm.group(1).strip()
+        for n in wf.get("nodes") or []:
+            if ntype not in (n.get("type") or "").lower():
+                continue
+            p = n.setdefault("parameters", {})
+            cur = p.get(pkey)
+            cur_v = cur.get("value") if isinstance(cur, dict) else cur
+            if isinstance(cur_v, str) and ("{{" in cur_v or "$(" in cur_v):
+                continue   # expression dynamique -> on ne touche pas
+            if str(cur_v or "").strip() == val:
+                continue
+            p[pkey] = val
+            fixed += 1
+            log(f"Étape « {n.get('name')} » : {pkey} = {val} (votre valeur, mémorisée).")
     return fixed
 
 

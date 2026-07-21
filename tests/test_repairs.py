@@ -267,6 +267,39 @@ def test_apify_call_declassified():
     assert mism == 0, f"{mism} incohérence(s) détecteur Apify sur corpus"
 
 
+def test_enforce_client_resources():
+    """Ressources client réinjectées au build (Léo 21/07) : chat_id Telegram fourni dans
+    answers -> imposé dans le nœud (comme l'email). Expression / absence -> jamais touché."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("srv_cr", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    wf = {"nodes": [{"name": "Notif", "type": "n8n-nodes-base.telegram",
+                     "parameters": {"chatId": ""}}]}
+    srv._enforce_user_values(wf, "envoie-moi une alerte Telegram",
+                             "chat ID Telegram à utiliser: 5208904816")
+    assert wf["nodes"][0]["parameters"]["chatId"] == "5208904816"
+
+    # expression dynamique -> intouchée
+    wf2 = {"nodes": [{"name": "N", "type": "n8n-nodes-base.telegram",
+                      "parameters": {"chatId": "={{ $json.chat }}"}}]}
+    srv._enforce_user_values(wf2, "", "chat ID Telegram à utiliser: 999")
+    assert wf2["nodes"][0]["parameters"]["chatId"] == "={{ $json.chat }}"
+
+    # valeur non fournie -> rien n'est inventé
+    wf3 = {"nodes": [{"name": "N", "type": "n8n-nodes-base.telegram",
+                      "parameters": {"chatId": ""}}]}
+    srv._enforce_user_values(wf3, "envoie un message Telegram", "")
+    assert wf3["nodes"][0]["parameters"]["chatId"] == ""
+
+    # WhatsApp phoneNumberId généralisé
+    wf4 = {"nodes": [{"name": "W", "type": "n8n-nodes-base.whatsApp",
+                      "parameters": {"phoneNumberId": ""}}]}
+    srv._enforce_user_values(wf4, "envoie sur WhatsApp", "phoneNumberId: 123456789012345")
+    assert wf4["nodes"][0]["parameters"]["phoneNumberId"] == "123456789012345"
+
+
 def test_antirobot_host_rss():
     """RSS anti-robot (Léo 21/07) : les hôtes qui bloquent notre UA de test sont reconnus
     -> le sandbox les sortira « blocked » (à confirmer), pas « error » rouge."""
