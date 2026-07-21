@@ -164,6 +164,16 @@ DEMANDE ET CONTEXTE:
 UNIQUEMENT le tableau JSON."""
 
 MODIFY_Q_PROMPT = """
+RÈGLE DU DELTA (rapport utilisateur 22/07) : tu raisonnes UNIQUEMENT sur ce que CETTE
+modification précise exige — jamais sur tout le workflow. Une question n'existe que si
+la valeur est réellement MANQUANTE ou AMBIGUË POUR CE CHANGEMENT. Toute valeur listée
+dans « VALEURS DÉJÀ EN PLACE » ou « VALEURS CONNUES DU CLIENT » ne se redemande JAMAIS
+(l'email d'envoi déjà configuré, le chat, le canal, les destinations existantes) : le
+moteur les préserve tel quel. Exemple : « ajoute une copie sur un Google Doc » sur un
+workflow qui envoie déjà par email -> ZÉRO question (le doc se crée automatiquement,
+l'email ne bouge pas). Si le changement n'exige aucune valeur nouvelle du client,
+renvoie [].
+
 RÈGLES ABSOLUES (rapport utilisateur 19/07) :
 - ZÉRO question si l'instruction est une réparation/correction automatique.
 - Une question n'existe QUE si tu peux proposer 2-4 OPTIONS CONCRÈTES et réelles
@@ -212,6 +222,12 @@ Réponds UNIQUEMENT en JSON: tableau d'objets {{"q":"question sans jargon",
 ÉTAPES ACTUELLES:
 {summary}
 
+VALEURS DÉJÀ EN PLACE (ne JAMAIS les redemander — le moteur les préserve):
+{placed}
+
+VALEURS CONNUES DU CLIENT (mémorisées — ne JAMAIS les redemander):
+{known}
+
 PROBLÈMES DÉTECTÉS DANS L'ÉTAT ACTUEL:
 {diagnosis}
 
@@ -219,6 +235,54 @@ DEMANDE DU CLIENT:
 {instruction}
 
 UNIQUEMENT le tableau JSON (vide [] si tout est clair)."""
+
+
+def placed_values(wf: dict) -> str:
+    """Valeurs opérationnelles DÉJÀ configurées dans le workflow (déterministe) — le
+    bloc « déjà en place » du prompt modify-questions : une valeur présente ne se
+    redemande jamais (règle du delta, rapport 22/07). Expressions ignorées."""
+    import json as _j
+    out = []
+    for n in wf.get("nodes") or []:
+        p = n.get("parameters") or {}
+        for k in ("sendTo", "toEmail", "to", "chatId", "channelId", "documentId",
+                  "sheetName", "channel"):
+            v = p.get(k)
+            if isinstance(v, dict):
+                v = v.get("value")
+            v = str(v or "").strip()
+            if v and not v.startswith("=") and "{{" not in v and len(v) < 80:
+                out.append(f"- {n.get('name')} : {k} = {v}")
+    return "\n".join(out[:12]) or "(aucune)"
+
+
+_KNOWN_TOPICS = (
+    # (clé known, mots de la question qui la visent, mots d'instruction qui l'autorisent)
+    ("email", ("email", "e-mail", "mail", "courriel", "adresse"),
+     ("email", "mail", "courriel", "adresse", "destinataire")),
+    ("chat_id", ("telegram", "chat"), ("telegram", "chat")),
+    ("channel", ("slack", "canal"), ("slack", "canal")),
+)
+
+
+def filter_known_questions(questions: list, known: dict, instruction: str) -> list:
+    """Filet DÉTERMINISTE côté moteur (le front a le même en sécurité) : supprime toute
+    question qui redemande une valeur déjà connue (known du front / valeurs en place)
+    alors que l'instruction ne parle PAS de la changer. Règle du delta, 0 config."""
+    ins = (instruction or "").lower()
+    out = []
+    for q in questions or []:
+        qtxt = str((q or {}).get("q") or q or "").lower()
+        drop = False
+        for key, q_words, ins_words in _KNOWN_TOPICS:
+            if not (known or {}).get(key):
+                continue
+            if any(w in qtxt for w in q_words) and not any(w in ins for w in ins_words):
+                drop = True
+                break
+        if not drop:
+            out.append(q)
+    return out
 
 SOURCE_PROMPT = """Un client décrit une automatisation. Identifie les SOURCES DE DONNÉES
 EXTERNES qu'elle doit LIRE (sites, API, services d'où proviennent les données à

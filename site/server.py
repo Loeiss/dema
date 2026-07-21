@@ -33,7 +33,8 @@ os.environ.setdefault("OPENROUTER_API_KEY",
 
 from harness import extract_json, gen_openrouter, json_error  # noqa: E402
 from intake import (CONNECT_JSON_PROMPT, MODIFY_Q_PROMPT, PLAN_PROMPT,  # noqa: E402
-                    PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT, SOURCE_PROMPT)
+                    PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT, SOURCE_PROMPT,
+                    filter_known_questions, placed_values)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -6028,6 +6029,43 @@ def run_repair(job: str, wf: dict, sources: list, n8n: dict | None = None) -> No
     j["done"] = True
 
 
+def _preserve_untouched_values(base_wf: dict, wf: dict, instruction: str,
+                               answers: str, log=lambda m: None) -> int:
+    """RÈGLE DU DELTA (rapport Léo 22/07, point 3) : la régénération de modification
+    PERD parfois des valeurs de nœuds NON concernés (email effacé ou réinventé,
+    destinations existantes écrasées). Pour chaque nœud du nouveau workflow qui existe
+    dans la base (même nom, même type), toute valeur critique divergente est RESTAURÉE
+    depuis la base — SAUF si la nouvelle valeur figure dans l'instruction ou les
+    réponses (changement explicitement voulu). Déterministe, 0 LLM."""
+    txt = f"{instruction or ''}\n{answers or ''}".lower()
+    base_by = {(n.get("name"), (n.get("type") or "").lower()): n
+               for n in base_wf.get("nodes") or []}
+    _KEYS = ("sendTo", "toEmail", "to", "chatId", "channelId", "documentId",
+             "sheetName", "channel", "url")
+    fixed = 0
+    for n in wf.get("nodes") or []:
+        b = base_by.get((n.get("name"), (n.get("type") or "").lower()))
+        if not b:
+            continue
+        bp = b.get("parameters") or {}
+        np_ = n.setdefault("parameters", {})
+        for k in _KEYS:
+            if k not in bp:
+                continue
+            bv, nv = bp.get(k), np_.get(k)
+            bs = str(bv.get("value") if isinstance(bv, dict) else bv or "").strip()
+            ns = str(nv.get("value") if isinstance(nv, dict) else nv or "").strip()
+            if not bs or bs == ns:
+                continue
+            if ns and ns.lower() in txt:
+                continue          # nouvelle valeur citée par le client : voulue
+            np_[k] = json.loads(json.dumps(bv))
+            fixed += 1
+            log(f"« {n.get('name')} » : {k} restauré depuis l'existant "
+                "(non concerné par la modification).")
+    return fixed
+
+
 def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
                  feedback: str, log, model: str = FLASH, meter=None,
                  deadline: float | None = None) -> tuple[dict, list, int]:
@@ -6058,6 +6096,7 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
         log("Référence(s) de contexte réparée(s) après modification.")
     _fix_rss_httprequest(wf)
     _enforce_user_values(wf, instruction, answers, log)   # vos valeurs font loi
+    _preserve_untouched_values(base_wf, wf, instruction, answers, log)  # delta 22/07
     _fix_filter_options(wf)
     _fix_drive_defaults(wf)
     _fix_missing_sibling_credential(wf)
@@ -6488,18 +6527,41 @@ class H(BaseHTTPRequestHandler):
                 diag = diagnose(wf)
                 diag_txt = "\n".join(f"- {d['text']}" for d in diag) \
                     or "(aucun problème structurel détecté)"
+                # RÈGLE DU DELTA (rapport Léo 22/07) : le modèle voit les valeurs
+                # DÉJÀ en place + celles que le front connaît (known) -> il ne les
+                # redemande jamais ; filet déterministe derrière au cas où.
+                _known = body.get("known") or {}
+                _placed = placed_values(wf)
+                _known_txt = "\n".join(
+                    f"- {k} = {str(v)[:60]}" for k, v in _known.items() if v) or "(aucune)"
                 raw = _gen_capped(MODIFY_Q_PROMPT.format(
-                    summary=summary, diagnosis=diag_txt,
+                    summary=summary, placed=_placed, known=_known_txt,
+                    diagnosis=diag_txt,
                     instruction=body.get("instruction", "")), FLASH, cap=90)
-                self._send({"questions": extract_json_array(raw)})
+                _qs = extract_json_array(raw)
+                _ka = dict(_known)
+                if "@" in _placed:
+                    _ka.setdefault("email", True)
+                if "chatId" in _placed:
+                    _ka.setdefault("chat_id", True)
+                if "channel" in _placed.lower():
+                    _ka.setdefault("channel", True)
+                _qs = filter_known_questions(_qs, _ka, body.get("instruction", ""))
+                self._send({"questions": _qs})
             elif p == "/api/modify":
                 job = "mod" + str(len(JOBS) + 1)
                 JOBS[job] = {"log": "Démarrage de la modification...\n",
                              "done": False, "costs": None, "workflow": {},
                              "modules": [], "guide": ""}
+                _kn = body.get("known") or {}
+                _ans = body.get("answers", "")
+                if _kn.get("email") and "@" not in (_ans + body.get("instruction", "")):
+                    _ans += f"\n(email connu du client : {_kn['email']})"
+                if _kn.get("chat_id"):
+                    _ans += f"\nchat ID Telegram à utiliser: {_kn['chat_id']}"
                 threading.Thread(target=run_modify, args=(
                     job, body.get("workflow") or {}, body.get("instruction", ""),
-                    body.get("answers", "")), daemon=True).start()
+                    _ans), daemon=True).start()
                 self._send({"job": job})
             elif p == "/api/deploy":
                 j = JOBS.get(body.get("job"), {})
