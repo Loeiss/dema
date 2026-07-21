@@ -1157,16 +1157,39 @@ def run_code_node(js: str, items: list, timeout: int = 12) -> dict:
             pass
 
 
+_BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+# Hôtes derrière une protection anti-robot (Cloudflare…) qui bloquent NOTRE UA de test
+# mais que n8n lit très bien une fois déployé (signalé par Léo, 21/07). Un flux vide sur
+# ces hôtes n'est PAS un workflow cassé -> statut « blocked / à confirmer », jamais rouge.
+_ANTIROBOT_HOSTS = ("reddit.com", "ign.com", "linkedin.com", "x.com", "twitter.com",
+                    "instagram.com", "nytimes.com", "facebook.com", "medium.com",
+                    "quora.com", "bloomberg.com", "wsj.com", "ft.com", "producthunt.com")
+
+
+def _antirobot_host(url: str) -> bool:
+    """URL sur un hôte connu pour bloquer les User-Agents non-navigateur ? (pur, testable)"""
+    from urllib.parse import urlparse
+    h = (urlparse(url or "").hostname or "").lower()
+    return any(h == d or h.endswith("." + d) for d in _ANTIROBOT_HOSTS)
+
+
 def _fetch_items(url: str, is_rss: bool) -> list | None:
-    """Récupère la VRAIE donnée d'une source et la met en items n8n [{json:...}]."""
+    """Récupère la VRAIE donnée d'une source et la met en items n8n [{json:...}].
+
+    UA NAVIGATEUR + Accept RSS (au lieu de « Fluxo/1.0 ») : beaucoup de flux (Reddit, IGN…)
+    sont derrière Cloudflare qui bloque un UA non-navigateur au banc alors que n8n les lit
+    en prod. Envoyer un UA réaliste évite le faux « flux illisible » (Léo, 21/07)."""
     import re
     import ssl
     import time
     import urllib.request
+    _accept = ("application/rss+xml, application/atom+xml, application/xml, text/xml, "
+               "text/html, */*" if is_rss else "application/json, text/xml, */*")
     raw = None
     for attempt in range(3):   # réessai des aléas transitoires (429, 5xx, timeout)
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Fluxo/1.0", "Accept": "*/*"})
+            req = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA, "Accept": _accept})
             raw = urllib.request.urlopen(
                 req, timeout=10, context=ssl._create_unverified_context()
             ).read(500_000).decode("utf-8", "replace")
@@ -2029,7 +2052,18 @@ def _ce_execute(wf: dict, keyed: list | None = None, seed: dict | None = None):
                 items = _fetch_items(resolved, True)
                 if not items:
                     node_outputs[name] = []
-                    report.append({"node": name, "status": "error", "msg": f"flux illisible : {resolved[:60]}"}); continue
+                    # même logique que les 403 httpRequest : un flux vide au banc est le
+                    # plus souvent une PROTECTION ANTI-ROBOT (Cloudflare bloque notre UA de
+                    # test, pas celui de n8n). Hôte anti-robot connu OU code de blocage ->
+                    # « blocked » (à confirmer au déploiement), JAMAIS « error » rouge.
+                    _rc = _ce_fetch(resolved, {"User-Agent": _BROWSER_UA})[1]
+                    if _antirobot_host(resolved) or _rc in (403, 429, 503, 999):
+                        report.append({"node": name, "status": "blocked",
+                                       "msg": "flux protégé anti-robot au test local — n8n "
+                                              "le lit en production ; à confirmer au "
+                                              "déploiement"}); continue
+                    report.append({"node": name, "status": "error",
+                                   "msg": f"flux illisible : {resolved[:60]}"}); continue
             else:
                 u2, extra = (_auth_apply(resolved, ks["authStyle"], ks["apiKey"])
                              if ks else (resolved, None))

@@ -267,6 +267,22 @@ def test_apify_call_declassified():
     assert mism == 0, f"{mism} incohérence(s) détecteur Apify sur corpus"
 
 
+def test_antirobot_host_rss():
+    """RSS anti-robot (Léo 21/07) : les hôtes qui bloquent notre UA de test sont reconnus
+    -> le sandbox les sortira « blocked » (à confirmer), pas « error » rouge."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("srv_rss", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+    for u in ("https://www.reddit.com/r/python/.rss", "https://feeds.ign.com/ign/all",
+              "https://x.com/i/rss", "https://www.linkedin.com/feed",
+              "https://www.nytimes.com/section/world/rss.xml"):
+        assert srv._antirobot_host(u) is True, u
+    for u in ("https://news.ycombinator.com/rss", "https://geo.api.gouv.fr/communes",
+              "https://blog.example.com/feed", "https://api.frankfurter.app/latest", ""):
+        assert srv._antirobot_host(u) is False, u
+
+
 def test_agg_empty_auth_cascade():
     from dataflow_lint import _auth_ancestor
 
