@@ -48,6 +48,14 @@
         <input type="email" id="fMail" style="margin:6px 0 14px">
         <button onclick="saveAccount()">Enregistrer</button>
       </div>
+      <div class="card">
+        <b style="font-size:15px">Type d'usage</b>
+        <p class="small" style="margin:4px 0 10px">Adapte les questions posées quand vous créez une automatisation (étape « Activité »).</p>
+        <select id="fUsage" style="max-width:280px" onchange="saveUsage()">
+          <option value="perso">Personnel</option>
+          <option value="pro">Professionnel</option>
+        </select>
+      </div>
     </section>
 
     <!-- ORGANISATION -->
@@ -186,6 +194,7 @@ const name=localStorage.fluxo_name || user.split('@')[0];
 $('avBig').textContent=(name[0]||'?').toUpperCase();
 $('sideName').textContent=name; $('sideMail').textContent=user;
 $('fName').value=localStorage.fluxo_name||''; $('fMail').value=user;
+if($('fUsage')) $('fUsage').value = (localStorage.fluxo_usage==='pro'?'pro':'perso');
 $('fOrg').value=localStorage.fluxo_org||'';
 // membre invité : on lui montre clairement DANS QUEL espace il est, et son rôle
 if(localStorage.fluxo_org && localStorage.fluxo_org_role==='Membre'){
@@ -209,6 +218,7 @@ $('balance').textContent=bal.toLocaleString('fr-FR');
 $('fill').style.width=Math.round(100*bal/TOTAL)+'%';
 
 function saveAccount(){ localStorage.fluxo_name=$('fName').value; toast('Compte enregistré.'); setTimeout(()=>location.reload(), 700); }
+function saveUsage(){ localStorage.fluxo_usage=$('fUsage').value; toast('Type d\'usage enregistré. Vos prochaines créations s\'adapteront.'); }
 function savePrefs(){ localStorage.fluxo_tz=$('fTz').value; toast('Préférences enregistrées.'); }
 function toggle2fa(){ $('f2faZone').hidden=!$('f2fa').checked; }
 function resetCredits(){ localStorage.credits=TOTAL; location.reload(); }

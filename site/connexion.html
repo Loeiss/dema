@@ -29,9 +29,18 @@ if(localStorage.fluxo_user){ location.replace('projets.html'); }</script>
     <button class="social" id="gfallback" onclick="social('Google')">
       <span class="g">G</span> Continuer avec Google</button>
 
+    <!-- Usage : particulier OU pro -> adapte les questions « Activité » à la création -->
+    <div style="text-align:left;margin-bottom:14px">
+      <label class="small" style="display:block;margin-bottom:6px">Vous utiliserez Fluxo à titre :</label>
+      <div class="usage-pick">
+        <label class="upill"><input type="radio" name="usage" value="perso" checked> Personnel</label>
+        <label class="upill"><input type="radio" name="usage" value="pro"> Professionnel</label>
+      </div>
+    </div>
+
     <div class="sep"><span>ou</span></div>
 
-    <input type="email" id="email" placeholder="vous@entreprise.fr" style="margin-bottom:10px">
+    <input type="email" id="email" placeholder="vous@exemple.fr" style="margin-bottom:10px">
     <input type="password" id="pass" placeholder="Mot de passe" style="margin-bottom:16px">
     <button style="width:100%" onclick="mailLogin()">Continuer par mail</button>
 
@@ -56,6 +65,12 @@ if(localStorage.fluxo_user){ location.replace('projets.html'); }</script>
   background:#fff;-webkit-mask:radial-gradient(circle at 60% 40%,#000 42%,transparent 43%);mask:none}
 .sep{display:flex;align-items:center;gap:12px;margin:20px 0;color:var(--muted);font-size:13px}
 .sep:before,.sep:after{content:"";flex:1;height:1px;background:var(--line)}
+.usage-pick{display:flex;gap:8px}
+.usage-pick .upill{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;
+  border:1px solid var(--line-strong);border-radius:12px;padding:9px 10px;cursor:pointer;
+  font-size:14px;user-select:none;transition:all .15s}
+.usage-pick .upill:has(input:checked){border-color:var(--accent);background:var(--accent-soft);font-weight:600}
+.usage-pick .upill input{accent-color:var(--accent)}
 </style>
 
 <script src="config.js"></script>
@@ -64,6 +79,9 @@ if(localStorage.fluxo_user){ location.replace('projets.html'); }</script>
 <script>
 function done(who){
   localStorage.fluxo_user = who;
+  // usage personnel / professionnel -> adapte les questions « Activité » à la création
+  try{ const u=document.querySelector('input[name="usage"]:checked');
+    localStorage.fluxo_usage = (u&&u.value) || localStorage.fluxo_usage || 'perso'; }catch(e){}
   // Nouveau compte : de quoi construire UNE automatisation d'essai (≈500 crédits),
   // pas un stock de crédits gratuits (décision 18/07 : limiter le risque d'abus,
   // la vraie vitrine gratuite illimitée reste la démo ?demo=1).

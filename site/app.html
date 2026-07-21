@@ -29,8 +29,8 @@
 
   <div id="p1">
     <div class="card">
-      <h3>D'abord, parlez nous de votre activité</h3>
-      <p class="muted" style="margin:8px 0 16px">Quatre questions rapides. Elles aident à construire quelque chose d'adapté à votre métier.</p>
+      <h3 id="p1Title">D'abord, parlez-nous de votre activité</h3>
+      <p class="muted" style="margin:8px 0 16px" id="p1Sub">Quelques questions rapides. Elles aident à construire quelque chose d'adapté à votre métier.</p>
       <div id="profileForm"></div>
       <div style="margin-top:16px"><button onclick="saveProfile()">Continuer</button></div>
     </div>
@@ -447,8 +447,30 @@ function styleOpts(){
 }
 
 // ---- Étape 1 : profil ----
+// Questions « Activité » pour un PARTICULIER (les questions moteur sont orientées « métier /
+// secteur / taille de structure », absurdes pour un particulier). (demande de Léo 22/07)
+const PERSO_PROFILE=[
+  {key:'usage', q:'Pour quoi voulez-vous surtout créer des automatisations ?', opts:['Mes finances / mon budget','Ma veille & mes infos (actus, prix…)','Mes rappels & mon organisation','Mes réseaux sociaux','Ma maison / mes appareils connectés'], multi:true},
+  {key:'outils', q:'Quels outils utilisez-vous au quotidien ?', opts:['Gmail','Google Agenda / Sheets','Telegram / WhatsApp','Notion','Réseaux sociaux','Aucun en particulier'], multi:true},
+  {key:'niveau', q:'Vous y connaissez-vous en automatisations ?', opts:['Pas du tout, je débute','Un peu','Je m\'y connais bien'], multi:false}
+];
+function usageType(){ return localStorage.fluxo_usage==='pro' ? 'pro' : (localStorage.fluxo_usage==='perso' ? 'perso' : 'perso'); }
+function applyUsageTexts(){
+  const perso=usageType()==='perso';
+  if($('p1Title')) $('p1Title').textContent = perso ? 'D\'abord, dites-nous comment vous utilisez Fluxo' : 'D\'abord, parlez-nous de votre activité';
+  if($('p1Sub')) $('p1Sub').textContent = perso
+    ? 'Quelques questions rapides pour vous proposer des automatisations qui vous ressemblent.'
+    : 'Quelques questions rapides. Elles aident à construire quelque chose d\'adapté à votre métier.';
+}
 async function loadProfile(){
-  const d = await api('profile',{});
+  applyUsageTexts();
+  if(usageType()==='perso'){                       // PARTICULIER : questions maison, pas d'appel moteur
+    profileDefs=PERSO_PROFILE;
+    $('profileForm').innerHTML=profileDefs.map((q,i)=>optionBlock(q,i,true)).join('');
+    return;
+  }
+  const d = await api('profile',{usage:'pro'});     // PRO : questions du moteur
+  profileDefs=d.questions;
   $('profileForm').innerHTML = d.questions.map((q,i)=>optionBlock(q,i,true)).join('');
 }
 function collect(container, defs){
@@ -614,7 +636,7 @@ async function askQuestions(){
   $('qActions').hidden=true;   // « Voir le plan » n'apparaît que quand les questions sont là
   $('questions').innerHTML='<span class="spin"></span>Préparation des questions...';
   // on ne débite les 20 crédits QUE si le moteur a vraiment répondu (jamais payer pour un échec)
-  let d; try{ d=await api('questions',{ask, profile}); }catch(e){ d=null; }
+  let d; try{ d=await api('questions',{ask, profile, usage:usageType()}); }catch(e){ d=null; }
   if(!d || (!d.questions && !d.text)){
     $('questions').innerHTML='<div class="notice"><b>Notre moteur n\'a pas répondu.</b> Rien ne vous a été facturé. <a style="cursor:pointer" onclick="askQuestions()">Réessayer</a></div>';
     return;
@@ -649,7 +671,7 @@ async function makePlan(){
   // (il nourrit la génération avec la vraie forme des données) mais ne s'affiche plus :
   // côté client il créait plus de confusion que de confiance (décision du 16/07).
   const [d, sc] = await Promise.all([
-    api('plan',{ask, answers, profile}),
+    api('plan',{ask, answers, profile, usage:usageType()}),
     api('source-check',{ask, answers}).catch(()=>({sources:[]}))  // ne bloque jamais le plan
   ]);
   if(d && d.text){ $('plan').textContent=d.text; saveWizard({plan:d.text}); $('planActions').hidden=false; }
@@ -1183,7 +1205,7 @@ async function build(){
   // chat ID Telegram mémorisé -> transmis au moteur pour qu'il le mette DIRECTEMENT dans les nœuds
   if(localStorage.fluxo_telegram_chat && /telegram/i.test($('ask').value+' '+answers))
     answers += ' | chat ID Telegram à utiliser: '+localStorage.fluxo_telegram_chat;
-  const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, sources:window._sources||[],
+  const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, usage:usageType(), sources:window._sources||[],
     n8n_url:localStorage.fluxo_n8n_url||'', api_key:localStorage.fluxo_n8n_key||'',
     client_n8n:(localStorage.fluxo_n8n_url&&localStorage.fluxo_n8n_key)?{url:localStorage.fluxo_n8n_url, key:localStorage.fluxo_n8n_key}:null});
     // ^ client_n8n : format attendu par le moteur (BRIEF_LEO.md tâche 3) pour lire
@@ -2289,19 +2311,15 @@ if(_seed && !resumeId && !_resumingBuild){
   }catch(e){} }, 150);
 })();
 
-// profil defs (mêmes clés que le backend)
-fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-  .then(r=>r.json()).then(d=>{
-    profileDefs=d.questions;
-    loadProfile().then(()=>{
-      let saved=null; try{ saved=JSON.parse(localStorage.fluxo_profile||'null'); }catch(e){}
-      if(saved && Object.keys(saved).length){
-        profile=saved; fillProfile('#profileForm', profileDefs, profile);
-        // activité déjà connue : on saute l'étape métier au démarrage à froid
-        if(!resumeId && !_seed && !_resumingBuild && !window._draftNavigated){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
-      }
-    });
-  });
+// profil defs : perso (questions maison) OU pro (questions moteur), géré par loadProfile
+loadProfile().then(()=>{
+  let saved=null; try{ saved=JSON.parse(localStorage.fluxo_profile||'null'); }catch(e){}
+  if(saved && Object.keys(saved).length){
+    profile=saved; fillProfile('#profileForm', profileDefs, profile);
+    // activité déjà connue : on saute l'étape au démarrage à froid
+    if(!resumeId && !_seed && !_resumingBuild && !window._draftNavigated){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
+  }
+});
 </script>
 
 <script src="layout.js"></script>
