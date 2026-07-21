@@ -622,3 +622,61 @@ if __name__ == "__main__":
     print("\nExemples (workflows qui passaient l'ancienne barre) :")
     for nm, n, cls, msg in worst[:8]:
         print(f"  - {nm}: {n} défaut(s), dont [{cls}] {msg[:80]}")
+
+
+# ── S1.3 PBT-lite : substance de la SORTIE RÉELLEMENT EXÉCUTÉE ────────────────────
+_DELIVERY_SUFX = (".gmail", ".emailsend", ".slack", ".telegram", ".notion",
+                  ".discord", ".googlesheets", ".googledocs")
+_RUNTIME_PLACEHOLDERS = ("valeur exemple", "[object object]", "lorem ipsum",
+                         "your_", "votre_", "replace_me", "undefined")
+
+
+def runtime_substance_defects(wf: dict, nodes_report: list) -> list:
+    """Assertions déterministes sur les ÉCHANTILLONS produits au banc (S1.3, plan
+    AMELIORATIONS) : les détecteurs statiques lisent les paramètres livrés, mais un
+    placeholder peut arriver PAR LE FLUX (donnée de test recopiée en amont, « undefined »
+    concaténé, valeurs toutes vides) — le workflow est vert, le livrable est creux
+    (mesuré : « résumé = Valeur exemple », « undefined\\nMerci de votre confiance »).
+    Contrôle borné aux nœuds de LIVRAISON en statut ok avec échantillon ; deux
+    assertions sûres (doctrine 0 FP, pas d'heuristique de longueur) :
+    - un jeton de placeholder dans le contenu livré ;
+    - toutes les valeurs du livrable vides.
+    Ne touche PAS au juge v1 (figé) : sortie = défauts prêt-pour-prod (sev haut)."""
+    types = {n.get("name"): (n.get("type") or "").lower()
+             for n in wf.get("nodes") or []}
+    out = []
+    for r in nodes_report or []:
+        if r.get("status") != "ok" or not r.get("sample"):
+            continue
+        if not types.get(r.get("node"), "").endswith(_DELIVERY_SUFX):
+            continue
+        sample = str(r["sample"])
+        low = sample.lower()
+        hit = next((p for p in _RUNTIME_PLACEHOLDERS if p in low), None)
+        if hit:
+            out.append({"sev": "haut", "cls": "substance", "node": r.get("node"),
+                        "msg": f"le livrable réellement produit contient « {hit} » "
+                               "(placeholder arrivé par le flux de données) — câbler "
+                               "la vraie donnée amont"})
+            continue
+        try:
+            data = json.loads(sample)
+            vals = []
+            def _walk(v):
+                if isinstance(v, dict):
+                    for x in v.values():
+                        _walk(x)
+                elif isinstance(v, list):
+                    for x in v:
+                        _walk(x)
+                else:
+                    vals.append(str(v or "").strip())
+            _walk(data)
+            if vals and all(not v for v in vals):
+                out.append({"sev": "haut", "cls": "substance", "node": r.get("node"),
+                            "msg": "le livrable réellement produit est VIDE (toutes "
+                                   "les valeurs sont vides) — la donnée n'atteint pas "
+                                   "la sortie"})
+        except Exception:  # noqa: BLE001
+            pass                     # échantillon non-JSON : abstention
+    return out

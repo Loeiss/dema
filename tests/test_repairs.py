@@ -433,6 +433,44 @@ def test_folder_find_or_create():
     assert idem_fix.fix_folder_find_or_create(wf) == 0
 
 
+def test_runtime_substance_defects():
+    """S1.3 PBT-lite : le livrable RÉELLEMENT produit au banc est contrôlé — placeholder
+    arrivé par le flux ou valeurs toutes vides = défaut ; contenu réel = silence."""
+    from prod_lint import runtime_substance_defects as rsd
+
+    wf = {"nodes": [
+        _n("Envoyer", "n8n-nodes-base.gmail", {}),
+        _n("Analyser", "n8n-nodes-base.code", {}),
+        _n("Poster", "n8n-nodes-base.slack", {})]}
+
+    # placeholder dans le contenu livré -> défaut
+    rep = [{"node": "Envoyer", "status": "ok",
+            "sample": '{"resume": "Valeur exemple", "sujet": "Rapport"}'}]
+    d = rsd(wf, rep)
+    assert len(d) == 1 and d[0]["cls"] == "substance" and "valeur exemple" in d[0]["msg"]
+
+    # « undefined » concaténé dans le texte livré -> défaut (cas mesuré)
+    rep2 = [{"node": "Poster", "status": "ok",
+             "sample": '{"text": "Total: undefined\\nMerci de votre confiance."}'}]
+    assert len(rsd(wf, rep2)) == 1
+
+    # livrable aux valeurs toutes vides -> défaut
+    rep3 = [{"node": "Envoyer", "status": "ok",
+             "sample": '{"resume": "", "detail": {"a": "", "b": null}}'}]
+    d3 = rsd(wf, rep3)
+    assert len(d3) == 1 and "VIDE" in d3[0]["msg"]
+
+    # contenu réel -> AUCUN défaut (0 FP)
+    rep4 = [{"node": "Envoyer", "status": "ok",
+             "sample": '{"resume": "3 opportunités chaudes: Acme (12k), Beta (8k)"}'}]
+    assert rsd(wf, rep4) == []
+
+    # nœud NON-livraison (code) ou statut non-ok : jamais contrôlé
+    rep5 = [{"node": "Analyser", "status": "ok", "sample": '{"x": "Valeur exemple"}'},
+            {"node": "Envoyer", "status": "error", "sample": '{"x": "Valeur exemple"}'}]
+    assert rsd(wf, rep5) == []
+
+
 def test_missing_output_channel():
     """S1.2 : la demande exige une sortie (« par email », « sur telegram ») absente du
     workflow -> nœud d'envoi ajouté, câblé au producteur terminal, valeurs client

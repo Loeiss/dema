@@ -29,6 +29,11 @@ try:
 except Exception:  # noqa: BLE001
     def _prod_lint(wf):  # repli si le module n'est pas sur le path
         return []
+try:
+    from prod_lint import runtime_substance_defects as _rt_substance
+except Exception:  # noqa: BLE001
+    def _rt_substance(wf, nodes_report):  # repli
+        return []
 CTX = ssl._create_unverified_context()
 B = GOLDEN["n8n_url"].rstrip("/") + "/api/v1"
 
@@ -497,6 +502,13 @@ def live_verify(wf: dict, timeout_s: int = 150, seed: dict | None = None) -> dic
             else:
                 nodes_report.append({"node": n["name"], "status": "not_run",
                                      "msg": "non atteint (branche stoppée en amont)"})
+        # S1.3 PBT-lite : assertions déterministes sur la SORTIE réellement produite
+        # (placeholder arrivé par le flux, livrable aux valeurs vides) — le workflow
+        # peut être vert et le livrable creux ; ça devient un défaut prêt-pour-prod.
+        try:
+            prod_defects = list(prod_defects) + _rt_substance(wf, nodes_report)
+        except Exception:  # noqa: BLE001
+            pass
         return {"ran": True, "status": e0.get("status"), "attached": n_att,
                 "nodes": nodes_report, "prod_defects": prod_defects}
     finally:
