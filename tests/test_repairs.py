@@ -433,6 +433,61 @@ def test_folder_find_or_create():
     assert idem_fix.fix_folder_find_or_create(wf) == 0
 
 
+def test_modify_delta_rules():
+    """Règle du delta (Léo 22/07) : une modif ne re-questionne ni ne perd les valeurs
+    non concernées. Cas canon : « ajoute une copie sur un Google Doc » sur un workflow
+    qui envoie déjà par email -> 0 question email, email intact."""
+    import intake
+
+    # 1) placed_values : valeurs configurées extraites, expressions ignorées
+    wf = {"nodes": [
+        _n("Envoyer rapport", "n8n-nodes-base.gmail",
+           {"sendTo": "client@acme.fr", "message": "={{ $json.corps }}"}),
+        _n("Notif", "n8n-nodes-base.telegram", {"chatId": "5208904816"}),
+        _n("Lire", "n8n-nodes-base.googleSheets",
+           {"documentId": {"__rl": True, "mode": "id",
+                           "value": "={{ $('Id').first().json.sid }}"}})]}
+    placed = intake.placed_values(wf)
+    assert "client@acme.fr" in placed and "5208904816" in placed
+    assert "$(" not in placed                     # jamais d'expression
+
+    # 2) filtre déterministe : la question email tombe (email connu, instruction hors sujet)
+    qs = [{"q": "À quelle adresse email envoyer le rapport ?", "opts": ["a", "b"]},
+          {"q": "Quel titre pour le Google Doc ?", "opts": ["x", "y"]}]
+    out = intake.filter_known_questions(
+        qs, {"email": "client@acme.fr"}, "ajoute une copie sur un Google Doc")
+    assert [q["q"] for q in out] == ["Quel titre pour le Google Doc ?"]
+    # ...mais reste si l'instruction PARLE de l'email (changement voulu)
+    out2 = intake.filter_known_questions(
+        qs, {"email": "client@acme.fr"}, "change l'adresse email de destination")
+    assert len(out2) == 2
+
+    # 3) préservation : la régénération a perdu/réinventé l'email -> restauré
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("srv_md", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+    base = {"nodes": [_n("Envoyer rapport", "n8n-nodes-base.gmail",
+                         {"sendTo": "client@acme.fr"})]}
+    new = {"nodes": [_n("Envoyer rapport", "n8n-nodes-base.gmail",
+                        {"sendTo": ""}),
+                     _n("Créer Doc", "n8n-nodes-base.googleDocs", {})]}
+    assert srv._preserve_untouched_values(
+        base, new, "ajoute une copie sur un Google Doc", "") == 1
+    assert new["nodes"][0]["parameters"]["sendTo"] == "client@acme.fr"
+    # valeur réinventée (non citée) -> restaurée aussi
+    new2 = {"nodes": [_n("Envoyer rapport", "n8n-nodes-base.gmail",
+                         {"sendTo": "invente@example.com"})]}
+    assert srv._preserve_untouched_values(base, new2, "ajoute une copie", "") == 1
+    assert new2["nodes"][0]["parameters"]["sendTo"] == "client@acme.fr"
+    # nouvelle valeur CITÉE par l'instruction -> gardée (changement voulu)
+    new3 = {"nodes": [_n("Envoyer rapport", "n8n-nodes-base.gmail",
+                         {"sendTo": "autre@zed.fr"})]}
+    assert srv._preserve_untouched_values(
+        base, new3, "envoie plutôt à autre@zed.fr", "") == 0
+    assert new3["nodes"][0]["parameters"]["sendTo"] == "autre@zed.fr"
+
+
 def test_nmcp_gate_mapping():
     """S1.4 : conversion n8n-mcp -> défauts Fluxo. Observation stricte : erreurs en sev
     « moyen » (jamais bloquant), warnings ignorés, illisible/None -> None (rien d'ajouté)."""
