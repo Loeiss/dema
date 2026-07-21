@@ -798,7 +798,15 @@ async function runChatModify(instr, answers){
   catch(e){ if(seq===window._buildSeq){ stopTimer(false); _buildDone=true; window._isModify=false; window._chatFromBuild=false;
     $('buildSpin').style.display='none'; addBubble('ai','Le serveur n\'a pas répondu, réessayez dans un instant.'); } return; }
   if(seq!==window._buildSeq) return;
-  window._job=d.job; poll(d.job, seq);
+  window._job=d.job;
+  _saveActiveModify(d.job, true);   // l'ajustement survit à la navigation (lancé depuis le chat)
+  poll(d.job, seq);
+}
+// l'AJUSTEMENT (comme la construction) est noté pour être repris si on quitte la page
+// pendant qu'il tourne. chatFromBuild = lancé depuis la conversation (retour du 21/07)
+function _saveActiveModify(job, chatFromBuild){
+  try{ localStorage.fluxo_activeBuild=JSON.stringify({job, name:window._runName||(window._result&&window._result.name)||'Automatisation',
+    ts:Date.now(), modify:true, chatFromBuild:!!chatFromBuild}); }catch(e){}
 }
 
 // ── IMPORT D'UN WORKFLOW EXISTANT : fichier JSON ou directement depuis votre n8n.
@@ -1235,7 +1243,17 @@ async function poll(job, seq){
     // MODIFICATION lancée DEPUIS LA CONVERSATION : on RESTE dans le chat (historique
     // conservé, déploiement accessible) et on répond ici — conversation continue.
     if(isMod && window._chatFromBuild){
+      const wasResumed=window._resumedFromActive; window._resumedFromActive=false;
       window._isModify=false; window._chatFromBuild=false; _buildDone=true;
+      // ajustement REPRIS mais le job a été perdu (serveur redémarré) : l'ajustement
+      // n'a pas abouti, on revient calmement au workflow au lieu d'un message alarmant
+      if(d.error && wasResumed){
+        addBubble('ai','Votre ajustement n\'a pas pu aboutir (le serveur a redémarré pendant). Redites-le-moi, je le réapplique.');
+        setPreviewTab(true); setProgressTab(false); $('buildTitle').textContent='Conversation';
+        const _bw=(window._buildResult&&window._buildResult.workflow);
+        if(_bw&&_bw.nodes) setTimeout(()=>{ try{ renderGraph(_bw, (window._buildResult.exec)||[], (window._buildResult.modules&&window._buildResult.modules.length)?window._buildResult.modules:describeMods(_bw), 'buildGraph'); }catch(e){} },40);
+        return;
+      }
       if(d.error){ $('buildTitle').textContent='À revoir';
         addBubble('ai','La modification n\'est pas passée : '+d.error+' Reformulez ou demandez autre chose.'); }
       else {
@@ -1958,7 +1976,9 @@ async function runModifyNow(){
   show(5); resetBuildStudio(false); startTimer();
   const d=await api('modify',{workflow:base, instruction:instr, answers});
   if(seq !== window._buildSeq) return;
-  window._job=d.job; poll(d.job, seq);
+  window._job=d.job;
+  _saveActiveModify(d.job, false);   // ajustement (depuis le studio) survit aussi à la navigation
+  poll(d.job, seq);
 }
 
 // reprise d'un run (depuis "Mes automatisations" ou la bannière), pas de tokens gâchés
@@ -1985,11 +2005,25 @@ if(_resumingBuild){
   window._runName=_activeBuild.name||'Automatisation';
   const _abSeq=(window._buildSeq=(window._buildSeq||0)+1);
   window._resumedFromActive=true;   // si ce job s'avère fini/perdu, on basculera en Conversation
-  setTimeout(()=>{
-    show(5); resetBuildStudio(false); startTimer(_activeBuild.ts);   // chrono d'ORIGINE, pas remis à zéro
-    addBubble('ai','Je reprends : la construction a continué pendant votre absence.');
-    window._job=_activeBuild.job; poll(_activeBuild.job, _abSeq);
-  }, 80);
+  if(_activeBuild.modify){
+    // REPRISE D'UN AJUSTEMENT : on restaure le workflow ciblé (pour que la mise à jour
+    // s'applique au bon run, pas un doublon) et le contexte modify pour la complétion
+    const saved=allRuns().find(r=>r.name===_activeBuild.name && r.workflow);
+    if(saved){ window._result=saved; window._buildResult=saved; window._runName=saved.name;
+      if('source' in saved) window._source=saved.source; }
+    window._isModify=true; window._chatFromBuild=!!_activeBuild.chatFromBuild;
+    setTimeout(()=>{
+      show(5); resetBuildProgress('Ajustement en cours'); startTimer(_activeBuild.ts);
+      addBubble('ai','Je reprends : votre ajustement a continué pendant votre absence.');
+      window._job=_activeBuild.job; poll(_activeBuild.job, _abSeq);
+    }, 80);
+  } else {
+    setTimeout(()=>{
+      show(5); resetBuildStudio(false); startTimer(_activeBuild.ts);   // chrono d'ORIGINE, pas remis à zéro
+      addBubble('ai','Je reprends : la construction a continué pendant votre absence.');
+      window._job=_activeBuild.job; poll(_activeBuild.job, _abSeq);
+    }, 80);
+  }
 }
 
 // si on arrive depuis "Mes automatisations", ouvrir directement le run choisi
