@@ -1667,27 +1667,22 @@ async function poll(job, seq){
         if(saved){
           window._result=saved; window._buildResult=saved; window._runName=saved.name;
           if('source' in saved) window._source=saved.source;
-          $('buildChat').innerHTML='';   // accueil propre (le chat de reprise était vide)
-          backToChat();
+          $('buildChat').innerHTML='';   // conversation propre si on l'ouvre depuis le Résultat
+          showResult(saved);             // build déjà fini -> directement au Résultat (cohérent)
           return;
         }
       }
       addBubble('ai', d.error); $('buildTitle').textContent='À revoir'; return; }
     window._resumedFromActive=false;
-    window._buildResult=d; saveRun(d,{});
+    window._buildResult=d; window._result=d; saveRun(d,{});
     saveWizard({done:true});   // création terminée -> plus « en cours » sur Mes automatisations
-    $('buildTitle').textContent = d.gate_off ? 'Prête (garantie partielle)' : 'Prête';
-    if(d.gate_off){ addBubble('ai','⚠️ Attention : cette automatisation n\'a PAS pu être exécutée pour de vrai avant livraison ('+d.gate_off+'). Elle est vérifiée sur la structure seulement — la garantie complète ne s\'applique pas à ce build.'); }
-    if(d.workflow && d.workflow.nodes){
-      setPreviewTab(true);
-      pvTab('preview');                                    // l'onglet doit être VISIBLE avant de mesurer
-      setTimeout(()=>renderGraph(d.workflow, d.exec||[], d.modules||[], 'buildGraph'), 40);
-    }
-    $('buildDeploy').hidden=false;
-    addBubble('ai','C\'est prêt et vérifié. Vous pouvez me demander comment elle marche, la modifier, ou ouvrir le déploiement quand vous voulez.');
-    enterConv();   // création finie : chat central + puces de suggestion
-    if(!window._keysAsked){ window._keysAsked=true; askKeysInChat(d.workflow); }  // (déjà demandées en aperçu ? on ne redouble pas)
-    if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>chatModify(q), 400); }
+    // CONSTRUCTION FINIE -> on va DIRECTEMENT au RÉSULTAT (plus cohérent qu'un chat rempli
+    // de bulles d'étapes terminées). Le chat reste accessible depuis le Résultat via le
+    // bouton « Modifier ou poser une question ». On vide le fil de construction pour que la
+    // conversation, si on l'ouvre ensuite, reparte propre (retour de Léo).
+    $('buildChat').innerHTML='';
+    showResult(d);
+    if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>{ backToChat(); chatModify(q); }, 400); }
   }
   else { _persistProgress(); setTimeout(()=>poll(job, seq),1500); }   // build en cours -> on mémorise le % (reprise sans reset)
   }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job, seq),1500); }   // une erreur de rendu ne fige plus
