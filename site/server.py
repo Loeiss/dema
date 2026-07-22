@@ -634,6 +634,74 @@ def _rate_check(ip: str) -> tuple[bool, str]:
     return True, ""
 
 
+# ═══════════════ Dictée vocale (Whisper) — /api/transcribe ═══════════════
+# API AUDIO distincte de la cascade texte : le front envoie l'audio BRUT (webm/opus ou
+# mp4), on le relaie à l'API audio d'OpenAI. Appel PAYANT (~0,006 $/min) -> protégé par
+# _rate_check et le basic-auth comme le reste.
+def _audio_ext_mime(content_type: str) -> tuple[str, str]:
+    """(extension, mime) d'après le Content-Type du front. Whisper détecte le format par
+    le nom de fichier, donc on lui donne la bonne extension."""
+    ct = (content_type or "").lower()
+    if "mp4" in ct or "m4a" in ct:
+        return "mp4", "audio/mp4"
+    if "ogg" in ct:
+        return "ogg", "audio/ogg"
+    if "wav" in ct:
+        return "wav", "audio/wav"
+    if "mpeg" in ct or "mp3" in ct:
+        return "mp3", "audio/mpeg"
+    return "webm", "audio/webm"        # défaut : Chrome/Firefox/Edge (audio/webm;opus)
+
+
+def _multipart_audio(audio: bytes, content_type: str, lang: str,
+                     model: str = "whisper-1") -> tuple[bytes, str]:
+    """Corps multipart/form-data (fichier + model + language) pour l'API audio OpenAI.
+    Pur et testable : renvoie (corps, valeur d'en-tête Content-Type). La frontière inclut
+    un aléa + un hash de l'audio pour ne jamais entrer en collision avec les octets bruts."""
+    import hashlib
+    ext, mime = _audio_ext_mime(content_type)
+    boundary = "----fluxo" + hashlib.sha1(audio[:2048] + os.urandom(8)).hexdigest()
+
+    def _field(name, value):
+        return (f"--{boundary}\r\nContent-Disposition: form-data; "
+                f"name=\"{name}\"\r\n\r\n{value}\r\n").encode()
+
+    body = _field("model", model) + _field("language", lang)
+    body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+             f"filename=\"audio.{ext}\"\r\nContent-Type: {mime}\r\n\r\n").encode()
+    body += audio + b"\r\n" + f"--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def _openai_transcribe(audio: bytes, content_type: str, lang: str) -> tuple:
+    """Transcrit l'audio brut via Whisper (API audio d'OpenAI). Renvoie (texte, None) ou
+    (None, message d'erreur). Appel PAYANT ; clé lue dans OPENAI_API_KEY (jamais en dur)."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    key = os.environ.get("OPENAI_API_KEY", "")
+    if not key:
+        return None, ("transcription indisponible : OPENAI_API_KEY non configurée sur "
+                      "le serveur")
+    body, ct_header = _multipart_audio(audio, content_type, lang)
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/audio/transcriptions", data=body, method="POST",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": ct_header})
+    try:
+        raw = urllib.request.urlopen(
+            req, timeout=60, context=ssl.create_default_context()).read()
+        txt = (json.loads(raw or b"{}").get("text") or "").strip()
+        return (txt, None) if txt else (None, "transcription vide")
+    except urllib.error.HTTPError as e:
+        try:
+            emsg = json.loads(e.read() or b"{}").get("error", {}).get("message", "")
+        except Exception:  # noqa: BLE001
+            emsg = ""
+        return None, f"OpenAI {e.code} : {emsg[:120] or 'erreur audio'}"
+    except Exception as e:  # noqa: BLE001
+        return None, f"échec transcription : {str(e)[:120]}"
+
+
 def _ctx(body: dict) -> str:
     """Assemble le profil d'activité + la demande pour donner du contexte au modèle."""
     prof = body.get("profile") or {}
@@ -6249,10 +6317,38 @@ class H(BaseHTTPRequestHandler):
         else:
             self._send(b"Not found", "text/plain", 404)
 
+    def _handle_transcribe(self, n):
+        """Dictée vocale : audio brut -> Whisper -> {"ok":true,"text":…}. Appel payant,
+        protégé par _rate_check (et le basic-auth global). lang lu dans ?lang=fr."""
+        audio = self.rfile.read(n) if n else b""
+        xff = self.headers.get("X-Forwarded-For")
+        ip = (xff.split(",")[0].strip() if xff else self.client_address[0])
+        ok, msg = _rate_check(ip)
+        if not ok:
+            self._send({"ok": False, "error": msg}, code=429)
+            return
+        if not audio:
+            self._send({"ok": False, "error": "corps audio vide"}, code=400)
+            return
+        import urllib.parse
+        q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+        lang = "".join(c for c in (q.get("lang", ["fr"])[0] or "fr")[:5]
+                       if c.isalnum()) or "fr"
+        text, err = _openai_transcribe(audio, self.headers.get("Content-Type", ""), lang)
+        if err:
+            self._send({"ok": False, "error": err}, code=502)
+        else:
+            self._send({"ok": True, "text": text})
+
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         if n > MAX_BODY_BYTES:               # corps énorme = abus (tokens = argent)
             self._send({"error": "Requête trop volumineuse."}, code=413)
+            return
+        # /api/transcribe : le corps est de l'AUDIO BRUT (webm/opus ou mp4), PAS du JSON.
+        # Traité AVANT json.loads, sinon le parse échoue sur des octets binaires.
+        if self.path.split("?")[0] == "/api/transcribe":
+            self._handle_transcribe(n)
             return
         body = json.loads(self.rfile.read(n) or "{}")
         p = self.path
