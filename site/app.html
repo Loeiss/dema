@@ -354,6 +354,10 @@ function spend(n){ credits = Math.max(0, credits - n); refreshCredits(); }
 refreshCredits();
 
 function show(n){
+  // VERROU ACTIVITÉ : Décrire (2), Préciser (3) et Plan (4) sont inaccessibles tant que
+  // l'Activité n'est pas complète -> on renvoie sur l'étape 1. C'est le point d'étranglement
+  // unique qui bloque TOUS les chemins (atterrissage direct, clic sur le fil d'étapes...).
+  if(n>=2 && n<=4 && !profileComplete()) n=1;
   // on retient la PLUS HAUTE étape atteinte : on peut revenir en arrière PUIS re-avancer
   // (avant : une fois revenu à l'étape 2, impossible de re-cliquer « Résultat »)
   window._maxStep=Math.max(window._maxStep||1, n);
@@ -510,6 +514,14 @@ function profileAnswered(i){
   const other=document.querySelector(`#profileForm .otherField[data-i="${i}"]`);
   if(other && !other.hidden && other.value.trim()) return true;
   return false;
+}
+// l'Activité est-elle COMPLÈTE ? (toutes les questions renseignées, à la main ou pré-cochées)
+// Sert de verrou : on ne peut pas atteindre Décrire/Préciser/Plan tant que ce n'est pas vrai.
+function profileComplete(){
+  if(!profileDefs || !profileDefs.length) return false;          // pas encore chargé -> pas complet
+  if(document.querySelector('#profileForm .qblock'))             // formulaire rendu -> on lit l'état réel
+    return profileDefs.every((q,i)=>profileAnswered(i));
+  return profileDefs.every(q=> profile && String((profile[q.key||q.q])||'').trim());   // secours : objet sauvegardé
 }
 // pré-cocher le formulaire de profil avec des réponses déjà enregistrées (pour « Modifier »)
 function fillProfile(container, defs, saved){
@@ -2477,12 +2489,14 @@ if(new URLSearchParams(location.search).get('demo')){
   }).catch(()=>{});
 }
 
-// si on arrive de l'accueil avec une idée déjà tapée, on la reprend et on saute à « Décrire »
+// si on arrive de l'accueil avec une idée déjà tapée, on la reprend (l'atterrissage
+// Décrire vs Activité est décidé plus bas, une fois le profil chargé : on ne saute à
+// Décrire QUE si l'Activité est complète)
 const _seed=localStorage.fluxo_seed_ask;
 if(_seed && !resumeId && !_resumingBuild){
   localStorage.removeItem('fluxo_seed_ask');
   localStorage.removeItem('fluxo_wizard');   // NOUVELLE automatisation : la mémoire du parcours repart à zéro
-  setTimeout(()=>{ if($('ask')){ $('ask').value=_seed; } show(2); },30);
+  setTimeout(()=>{ if($('ask')){ $('ask').value=_seed; } },30);
 }
 
 // RESTAURATION du parcours : ce qui a été écrit/coché aux étapes 2→4 est re-rempli au
@@ -2517,10 +2531,13 @@ if(_seed && !resumeId && !_resumingBuild){
 // profil defs : perso (questions maison) OU pro (questions moteur), géré par loadProfile
 loadProfile().then(()=>{
   let saved=null; try{ saved=JSON.parse(localStorage.fluxo_profile||'null'); }catch(e){}
-  if(saved && Object.keys(saved).length){
-    profile=saved; fillProfile('#profileForm', profileDefs, profile);
-    // activité déjà connue : on saute l'étape au démarrage à froid
-    if(!resumeId && !_seed && !_resumingBuild && !window._draftNavigated){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
+  if(saved && Object.keys(saved).length){ profile=saved; fillProfile('#profileForm', profileDefs, profile); }
+  // ATTERRISSAGE d'une nouvelle création (idée tapée ou démarrage à froid) : on saute à
+  // « Décrire » UNIQUEMENT si l'Activité est complète (à la main ou pré-cochée) ; sinon on
+  // reste sur « Activité » — impossible de lancer le plan sans l'avoir renseignée.
+  if(!resumeId && !_resumingBuild && !window._draftNavigated){
+    if(profileComplete()){ if($('profSaved')) $('profSaved').hidden=false; show(2); }
+    else show(1);
   }
 });
 </script>
