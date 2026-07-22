@@ -147,66 +147,78 @@ window.toast = function(msg){
   clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('show'), 2600);
 };
 
-/* Commande vocale : dictée en français via la reconnaissance vocale NATIVE du navigateur
-   (aucune dépendance, aucun appel externe). Attache un bouton micro à un champ texte.
-   Marche sur HTTPS (ou localhost) + autorisation micro. Absente -> le bouton se cache. */
+/* Commande vocale : dictée par TRANSCRIPTION IA (Whisper) côté serveur — fiable sur TOUS
+   les navigateurs, contrairement à la reconnaissance native (fragile, dépendante de Google).
+   On enregistre l'audio dans le navigateur (MediaRecorder), on l'envoie au moteur
+   (POST /api/transcribe, corps = audio brut), et on insère le texte renvoyé dans le champ.
+   Clic = démarrer / re-clic = transcrire. Attache un bouton micro à un champ texte. */
 window.fluxoAttachVoice = function(btn, target){
   if(!btn || !target || btn._voiceWired) return;
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!SR){ btn.style.display = 'none'; return; }   // navigateur sans reconnaissance
+  const md = navigator.mediaDevices;
+  const canRecord = !!(md && md.getUserMedia && window.MediaRecorder);
+  if(!canRecord){ btn.style.display = 'none'; return; }   // navigateur trop ancien
   btn._voiceWired = true;
-  let rec = null, listening = false, wantStop = false;
-  btn.setAttribute('title', 'Dicter à la voix (re-cliquez pour arrêter)');
-  function start(){
-    rec = new SR();
-    rec.lang = 'fr-FR'; rec.interimResults = true; rec.continuous = true;
-    const base = target.value ? target.value.replace(/\s+$/,'') + ' ' : '';
-    rec.onstart = ()=>{ listening = true; btn.classList.add('listening'); };
-    // le navigateur coupe la reconnaissance de lui-même après un court silence :
-    // tant que l'utilisateur n'a pas re-cliqué le micro, on RELANCE — la dictée
-    // dure aussi longtemps qu'on veut, pauses comprises.
-    rec.onend = ()=>{
-      if(wantStop){ listening = false; btn.classList.remove('listening'); return; }
-      // relance après un silence — MAIS si le navigateur refuse de relancer hors clic
-      // (cas Safari), on le DIT au lieu de mourir en silence.
-      setTimeout(()=>{ if(!wantStop){ try{ start(); }catch(err){
-        listening = false; btn.classList.remove('listening');
-        try{ console.warn('[Fluxo dictée] relance impossible :', err); }catch(_){}
-        window.toast && window.toast('Dictée interrompue — re-cliquez le micro pour reprendre.');
-      } } }, 200);
-    };
-    rec.onerror = (ev)=>{
-      const e = (ev && ev.error) || 'inconnue';
-      try{ console.warn('[Fluxo dictée] erreur reconnaissance vocale :', e); }catch(_){}
-      // erreurs FATALES : on ARRÊTE net et on DIT pourquoi. Avant, seules « not-allowed »
-      // et « network » étaient gérées : les autres (pas de micro, langue...) relançaient en
-      // boucle silencieuse -> le bouton pulsait mais rien ne se passait (« ça marche pas »).
-      const M = {
-        'not-allowed':'Micro bloqué : autorisez-le (icône micro / cadenas dans la barre d\'adresse) puis re-cliquez.',
-        'service-not-allowed':'Micro bloqué par le navigateur : autorisez-le puis re-cliquez.',
-        'audio-capture':'Aucun micro détecté. Branchez/activez un micro et autorisez-le pour ce navigateur, puis re-cliquez.',
-        'network':'Dictée indisponible : le service vocal du navigateur est injoignable (vérifiez votre connexion).',
-        'language-not-supported':'La dictée vocale en français n\'est pas disponible sur ce navigateur.'
-      };
-      if(M[e]){ wantStop = true; listening = false; btn.classList.remove('listening');
-        window.toast && window.toast(M[e]); }
-      // 'no-speech' / 'aborted' -> non fatal : onend relance tout seul
-    };
-    rec.onresult = (ev)=>{
-      let txt = '';
-      for(let i = 0; i < ev.results.length; i++) txt += ev.results[i][0].transcript;
-      target.value = base + txt;
-      target.dispatchEvent(new Event('input', {bubbles:true}));   // déclenche autoGrow / oninput
-    };
+  btn.setAttribute('title', 'Dicter à la voix (cliquez pour parler, re-cliquez pour transcrire)');
+  const MAX_MS = 60000, MAX_BYTES = 190000;   // ~1 min ; le moteur limite le corps à 200 Ko
+  let rec = null, stream = null, chunks = [], state = 'idle', cutoff = null;   // idle | recording | working
+  function setState(s){ state = s;
+    btn.classList.toggle('listening', s === 'recording');
+    btn.classList.toggle('working',  s === 'working'); }
+  function stopStream(){ if(stream){ stream.getTracks().forEach(t=>t.stop()); stream = null; } }
+  async function startRec(){
+    try{ stream = await md.getUserMedia({ audio: true }); }
+    catch(err){ try{ console.warn('[Fluxo dictée] micro refusé :', err && err.name); }catch(_){}
+      window.toast && window.toast('Autorisez le micro pour dicter (Chrome : icône micro dans la barre d\'adresse).'); return; }
+    chunks = [];
+    const pick = ['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg']
+      .find(t=>{ try{ return MediaRecorder.isTypeSupported(t); }catch(_){ return false; } });
+    try{ rec = pick ? new MediaRecorder(stream,{ mimeType: pick, audioBitsPerSecond: 24000 })
+                    : new MediaRecorder(stream); }
+    catch(_){ try{ rec = new MediaRecorder(stream); }catch(e){ stopStream();
+      window.toast && window.toast('Enregistrement audio impossible sur ce navigateur.'); return; } }
+    rec.ondataavailable = e=>{ if(e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = ()=>{ stopStream();
+      transcribe(new Blob(chunks, { type: (rec && rec.mimeType) || pick || 'audio/webm' })); };
     rec.start();
+    setState('recording');
+    window.toast && window.toast('🎤 Parlez, puis re-cliquez le micro pour transcrire.');
+    cutoff = setTimeout(()=>{ if(state === 'recording') stopRec(); }, MAX_MS);   // sécurité : coupe à 1 min
+  }
+  function stopRec(){
+    if(cutoff){ clearTimeout(cutoff); cutoff = null; }
+    setState('working');
+    if(rec && rec.state !== 'inactive'){ try{ rec.stop(); }catch(_){ stopStream(); setState('idle'); } }
+  }
+  async function transcribe(blob){
+    if(!blob || !blob.size){ setState('idle'); return; }
+    if(blob.size > MAX_BYTES){ window.toast && window.toast('Message vocal trop long — parlez plus court (max ~1 min).'); setState('idle'); return; }
+    try{
+      const r = await fetch('/api/transcribe?lang=fr', { method:'POST',
+        headers:{ 'Content-Type': blob.type || 'audio/webm' }, body: blob });
+      if(r.status === 404 || r.status === 501){
+        window.toast && window.toast('La dictée par IA arrive très bientôt (mise en place côté serveur).'); setState('idle'); return; }
+      const d = await r.json().catch(()=>({}));
+      if(r.ok && d && d.ok && d.text && d.text.trim()){
+        const base = target.value ? target.value.replace(/\s+$/,'') + ' ' : '';
+        target.value = base + d.text.trim();
+        target.dispatchEvent(new Event('input', { bubbles:true }));   // déclenche autoGrow / oninput
+        target.focus();
+      } else if(r.ok && d && d.ok){
+        window.toast && window.toast('Je n\'ai rien entendu — réessayez en parlant plus près du micro.');
+      } else {
+        window.toast && window.toast((d && d.error) || 'La transcription a échoué, réessayez.');
+      }
+    }catch(err){
+      try{ console.warn('[Fluxo dictée] transcription :', err); }catch(_){}
+      window.toast && window.toast('Transcription indisponible (serveur injoignable).');
+    }
+    setState('idle');
   }
   btn.addEventListener('click', function(e){
     e.preventDefault();
-    if(listening){ wantStop = true; try{ rec.stop(); }catch(_){} return; }
-    wantStop = false;
-    try{ start(); }
-    catch(err){ try{ console.warn('[Fluxo dictée] démarrage impossible :', err); }catch(_){}
-      window.toast && window.toast('Impossible de démarrer la dictée sur ce navigateur. Essayez Chrome, ou tapez votre demande.'); }
+    if(state === 'recording'){ stopRec(); return; }
+    if(state === 'working'){ return; }   // transcription en cours -> on ignore les clics
+    startRec();
   });
 };
 

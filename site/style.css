@@ -675,6 +675,10 @@ footer,.site-footer{margin-top:auto}
 .mic-btn svg{width:18px;height:18px;stroke:currentColor;stroke-width:2;fill:none}
 .mic-btn.listening{background:hsl(0 80% 96%);border-color:hsl(0 75% 65%);color:#c0392b;animation:micpulse 1.1s ease-in-out infinite}
 @keyframes micpulse{0%,100%{box-shadow:0 0 0 0 hsla(0,75%,60%,.45)}50%{box-shadow:0 0 0 6px hsla(0,75%,60%,0)}}
+/* transcription en cours : le micro tourne en attendant le texte du moteur */
+.mic-btn.working{border-color:var(--accent);color:var(--accent-ink);background:var(--accent-soft);cursor:default}
+.mic-btn.working svg{animation:micspin .8s linear infinite}
+@keyframes micspin{to{transform:rotate(360deg)}}
 .pv-tabs{display:flex;gap:2px;margin-bottom:12px;border-bottom:1px solid var(--line)}
 .pv-tabs span{font-size:13px;font-weight:600;color:var(--muted);padding:8px 12px;cursor:pointer;border-bottom:2px solid transparent}
 .pv-tabs span.on{color:var(--ink);border-bottom-color:var(--accent)}
