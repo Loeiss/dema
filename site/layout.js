@@ -167,21 +167,30 @@ window.fluxoAttachVoice = function(btn, target){
     // dure aussi longtemps qu'on veut, pauses comprises.
     rec.onend = ()=>{
       if(wantStop){ listening = false; btn.classList.remove('listening'); return; }
-      setTimeout(()=>{ if(!wantStop){ try{ start(); }catch(_){ listening = false; btn.classList.remove('listening'); } } }, 120);
+      // relance après un silence — MAIS si le navigateur refuse de relancer hors clic
+      // (cas Safari), on le DIT au lieu de mourir en silence.
+      setTimeout(()=>{ if(!wantStop){ try{ start(); }catch(err){
+        listening = false; btn.classList.remove('listening');
+        try{ console.warn('[Fluxo dictée] relance impossible :', err); }catch(_){}
+        window.toast && window.toast('Dictée interrompue — re-cliquez le micro pour reprendre.');
+      } } }, 200);
     };
     rec.onerror = (ev)=>{
-      const e = ev && ev.error;
-      if(e === 'not-allowed' || e === 'service-not-allowed'){
-        wantStop = true; listening = false; btn.classList.remove('listening');
-        window.toast && window.toast('Autorisez le micro pour dicter (icône micro dans la barre d\'adresse).');
-      }
-      if(e === 'network'){
-        // le service vocal du navigateur ne répond pas : on ARRÊTE et on le DIT,
-        // au lieu de relancer en boucle silencieuse (l'utilisateur croyait le micro cassé)
-        wantStop = true; listening = false; btn.classList.remove('listening');
-        window.toast && window.toast('Dictée indisponible pour le moment (service vocal du navigateur injoignable).');
-      }
-      // 'no-speech' / 'aborted' -> onend suit et relance tout seul
+      const e = (ev && ev.error) || 'inconnue';
+      try{ console.warn('[Fluxo dictée] erreur reconnaissance vocale :', e); }catch(_){}
+      // erreurs FATALES : on ARRÊTE net et on DIT pourquoi. Avant, seules « not-allowed »
+      // et « network » étaient gérées : les autres (pas de micro, langue...) relançaient en
+      // boucle silencieuse -> le bouton pulsait mais rien ne se passait (« ça marche pas »).
+      const M = {
+        'not-allowed':'Micro bloqué : autorisez-le (icône micro / cadenas dans la barre d\'adresse) puis re-cliquez.',
+        'service-not-allowed':'Micro bloqué par le navigateur : autorisez-le puis re-cliquez.',
+        'audio-capture':'Aucun micro détecté. Branchez/activez un micro et autorisez-le pour ce navigateur, puis re-cliquez.',
+        'network':'Dictée indisponible : le service vocal du navigateur est injoignable (vérifiez votre connexion).',
+        'language-not-supported':'La dictée vocale en français n\'est pas disponible sur ce navigateur.'
+      };
+      if(M[e]){ wantStop = true; listening = false; btn.classList.remove('listening');
+        window.toast && window.toast(M[e]); }
+      // 'no-speech' / 'aborted' -> non fatal : onend relance tout seul
     };
     rec.onresult = (ev)=>{
       let txt = '';
@@ -195,7 +204,9 @@ window.fluxoAttachVoice = function(btn, target){
     e.preventDefault();
     if(listening){ wantStop = true; try{ rec.stop(); }catch(_){} return; }
     wantStop = false;
-    try{ start(); }catch(_){}
+    try{ start(); }
+    catch(err){ try{ console.warn('[Fluxo dictée] démarrage impossible :', err); }catch(_){}
+      window.toast && window.toast('Impossible de démarrer la dictée sur ce navigateur. Essayez Chrome, ou tapez votre demande.'); }
   });
 };
 
