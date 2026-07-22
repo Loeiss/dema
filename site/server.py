@@ -32,9 +32,10 @@ os.environ.setdefault("OPENROUTER_API_KEY",
                       .split("OPENROUTER_API_KEY=")[1].split()[0])
 
 from harness import extract_json, gen_openrouter, json_error  # noqa: E402
-from intake import (CONNECT_JSON_PROMPT, MODIFY_Q_PROMPT, PLAN_PROMPT,  # noqa: E402
-                    PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT, SOURCE_PROMPT,
-                    filter_known_questions, placed_values)
+from intake import (CONNECT_JSON_PROMPT, FREE_TEXT_RULE, MODIFY_Q_PROMPT,  # noqa: E402
+                    PLAN_PROMPT, PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT,
+                    SOURCE_PROMPT, filter_known_questions, placed_values,
+                    wants_deep_questions)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -4839,7 +4840,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
         _blocks = ""
     prompt = (f"{_BUILD_SYS}\n\n{_KNOW_FULL}\n\n=== EXEMPLES VÉRIFIÉS ===\n{recipes}"
               f"{shape}{avail}{skeleton}{_blocks}\n\n=== PLAN VALIDÉ ===\n{plan}\n\n"
-              f"=== DEMANDE + RÉPONSES ===\n{ask}\n{answers}{feedback}\n\n"
+              f"=== DEMANDE + RÉPONSES ===\n{ask}\n{answers}{feedback}\n"
+              f"({FREE_TEXT_RULE})\n\n"
               "UNIQUEMENT le JSON du workflow.")
     # MODE ASSEMBLAGE : graphe prouvé déjà rempli -> AUCUNE génération (le canal de
     # mutation est fermé) ; on passe directement aux réparations + vérification.
@@ -6458,12 +6460,15 @@ class H(BaseHTTPRequestHandler):
                 self._send({"nights": sb, "skeletons": nsk, "fragments": nfrag,
                             "certification": cert})
             elif p == "/api/questions":
-                raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), FLASH, cap=90)
+                # Demande complexe -> modèle plus solide (Flash sous-questionne, Léo
+                # 23/07) ; demande simple -> Flash (rapide, pas cher).
+                _qm = SONNET if wants_deep_questions(body.get("ask", "")) else FLASH
+                raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
                 arr = extract_json_array(raw)
                 if arr:
                     self._send({"questions": arr})
                 else:  # repli texte si le JSON casse
-                    t = _gen_capped(Q_PROMPT.format(ask=_ctx(body)), FLASH, cap=90)
+                    t = _gen_capped(Q_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
                     self._send({"text": t.strip()})
             elif p == "/api/plan":
                 t = _gen_capped(PLAN_PROMPT.format(

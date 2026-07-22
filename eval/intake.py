@@ -28,10 +28,13 @@ NON techniques. Un client vient d'écrire sa demande. Elle est incomplète/floue
 Ta mission: poser TOUTES les questions nécessaires pour construire exactement ce
 qu'il veut, sans jargon (interdits: workflow, API, node, webhook, JSON, trigger).
 
-NOMBRE DE QUESTIONS — ADAPTATIF:
-- Demande simple: 3 questions. Demande moyenne: 5-6. Système vraiment complexe
-  (plusieurs outils, plusieurs étapes, plusieurs cas): jusqu'à 10-12, GROUPÉES
-  par thème avec un petit titre (📌 Tes outils / 📌 Le déclenchement / 📌 Le résultat).
+NOMBRE DE QUESTIONS — ADAPTATIF, NE SOUS-QUESTIONNE JAMAIS UN SYSTÈME COMPLEXE:
+- Demande simple: 3-4 questions. Demande moyenne: 5-6. Système vraiment complexe
+  (plusieurs outils, plusieurs sources, plusieurs étapes, plusieurs sorties, plusieurs
+  cas): 6-8, voire jusqu'à 10-12, GROUPÉES par thème avec un petit titre
+  (📌 Tes outils / 📌 Le déclenchement / 📌 Le résultat).
+- Recense CHAQUE outil, CHAQUE source, CHAQUE sortie, CHAQUE seuil : fais le compte des
+  valeurs métier propres au client à capter, il te faut une question par valeur.
 - Jamais de question de remplissage: une question = une ambiguïté réelle qui
   changerait ce qu'on construit.
 
@@ -46,6 +49,16 @@ DEMANDE DU CLIENT:
 {ask}
 
 Réponds avec UNIQUEMENT les questions, numérotées."""
+
+# Consigne PARTAGÉE (plan + build) : le front joint parfois un champ libre
+# « Détails supplémentaires : <texte> » dans les réponses. Une source unique pour que
+# le plan ET la construction l'honorent à l'identique (demande Léo 23/07).
+FREE_TEXT_RULE = (
+    "Si les réponses contiennent un bloc « Détails supplémentaires » (texte libre "
+    "écrit par le client), traite-le comme des CONSIGNES PRIORITAIRES : chaque détail "
+    "qui s'y trouve doit se retrouver dans le résultat (étape, valeur, canal ou "
+    "réglage). N'en ignore aucun, ne le résume pas au point de le perdre."
+)
 
 PLAN_PROMPT = """Tu es l'accueil d'un service qui construit des automatisations pour des gens
 NON techniques. D'après la demande initiale et les réponses, écris LE PLAN, clair et
@@ -63,6 +76,8 @@ Puis une ligne "Il vous restera juste, en 1 clic au déploiement : <autoriser vo
 (ex : Google) dans leur fenêtre officielle>."
 Termine par "C'est bien ça ?"
 
+<<FREE_TEXT_RULE>>
+
 Maximum 200 mots. C'est la SEULE validation demandée : elle doit être COMPLÈTE, aucune
 étape ni valeur oubliée.
 
@@ -73,6 +88,7 @@ RÉPONSES DU CLIENT:
 {answers}
 
 Réponds avec UNIQUEMENT le plan."""
+PLAN_PROMPT = PLAN_PROMPT.replace("<<FREE_TEXT_RULE>>", FREE_TEXT_RULE)
 
 
 CONNECT_PROMPT = """Tu es l'accueil d'un service qui construit des automatisations pour des
@@ -126,12 +142,23 @@ méthode...). Le moteur décide SEUL : API publique sans clé en priorité (ex :
 jours fériés français ont des API publiques gratuites), sinon le compte déjà
 connecté dans le n8n du client. Une question n'est posée QUE si un utilisateur
 MÉTIER peut y répondre (quoi, où, quand, quelle adresse, quel canal) — jamais
-COMMENT techniquement. En cas de doute : ZÉRO question, des réglages sûrs par défaut.
+COMMENT techniquement. En cas de doute TECHNIQUE : ZÉRO question, réglage sûr par
+défaut — MAIS une valeur MÉTIER manquante, elle, se demande TOUJOURS.
 
-Règles: 3 à 8 questions selon la complexité. Chaque question attaque UNE vraie
-ambiguïté de SA demande (jamais générique). Toujours 2 à 4 choix concrets par
-question (le client coche). multi=true si plusieurs réponses possibles. NE mets PAS
-d'option "Autre" (l'interface l'ajoute automatiquement).
+NOMBRE DE QUESTIONS — CALIBRE SUR LA COMPLEXITÉ, NE SOUS-QUESTIONNE PAS (rapport 23/07):
+- Demande SIMPLE (une source, une sortie, un déclencheur) : 3-4 questions.
+- Demande MOYENNE : 5-6 questions.
+- Demande COMPLEXE (plusieurs outils, OU plusieurs sources, OU plusieurs étapes, OU
+  plusieurs sorties, OU plusieurs cas de figure) : 6-8 questions. Passe en revue CHAQUE
+  outil, CHAQUE source, CHAQUE sortie, CHAQUE seuil, et pose UNE question par valeur
+  métier réellement propre au client. Livrer un système complexe avec 3 questions =
+  livrer des champs vides : c'est LE défaut à éviter. Fais le compte avant de répondre —
+  s'il y a N valeurs métier distinctes à capter, il te faut ~N questions.
+Les garde-fous ci-dessous suppriment les DOUBLONS et les questions TECHNIQUES ; ils ne
+doivent JAMAIS te faire descendre sous le nombre réel d'ambiguïtés MÉTIER. Chaque
+question attaque UNE vraie ambiguïté de SA demande (jamais générique). Toujours 2 à 4
+choix concrets par question (le client coche). multi=true si plusieurs réponses
+possibles. NE mets PAS d'option "Autre" (l'interface l'ajoute automatiquement).
 IMPÉRATIF — TOUT CE QUI EST TECHNIQUE SE DÉCIDE ICI, EN FRANÇAIS SIMPLE, JAMAIS
 "dans n8n". Le client n'est PAS développeur : il ne doit RIEN avoir à configurer,
 deviner ou pointer plus tard. Passe donc en revue TOUT ce dont l'automatisation a
@@ -283,6 +310,43 @@ def filter_known_questions(questions: list, known: dict, instruction: str) -> li
         if not drop:
             out.append(q)
     return out
+
+# --- Routage du modèle pour la génération de questions (demande Léo 23/07) ---------
+# Flash (deepseek) sous-questionne les systèmes complexes : sur une demande complexe on
+# bascule sur un modèle plus solide, qui pose de meilleures questions ET respecte le
+# calibre 6-8. Heuristique légère, biaisée vers le RAPPEL (un faux positif = un appel un
+# peu plus cher sur UNE requête ; un faux négatif = le bug qu'on corrige).
+_Q_TOOLS = ("gmail", "email", "e-mail", " mail", "courriel", "outlook", "slack",
+            "telegram", "discord", "whatsapp", "sms", "notion", "sheet", "tableur",
+            "excel", "drive", "dossier", "agenda", "calendar", "calendrier", "hubspot",
+            "airtable", "trello", "rss", "site", "page web", "formulaire", "webflow",
+            "wordpress", "shopify", "stripe", "facture", "pdf", "openai", "chatgpt",
+            "linkedin", "twitter", "instagram", "youtube", "base de don")
+_Q_ACTIONS = ("envo", "récup", "recup", "extrai", "filtr", "trier", " tri ", "class",
+              "résum", "resum", "notif", "publi", "poste", "sauvegard", "enregistr",
+              "analys", "compar", "calcul", "génér", "gener", "ajout", "créer", "creer",
+              "crée", "scrap", "surveil", "vérifi", "verifi", "répond", "repond",
+              "traduc", "traduir", "planifi", "relanc")
+_Q_MULTI = (" et ", " puis ", " ensuite", " ainsi que", " également", " aussi ",
+            "chaque ", "plusieurs", "tous les", "toutes les", ";")
+
+
+def wants_deep_questions(ask: str) -> bool:
+    """La demande est-elle COMPLEXE (plusieurs outils / sources / étapes / sorties) ?
+
+    Renvoie True quand l'appelant doit interroger un modèle plus solide pour la
+    clarification : Flash sous-questionne les systèmes complexes (rapport Léo 23/07),
+    un modèle plus costaud respecte le calibre 6-8 et pose de meilleures questions.
+    Heuristique sans coût, volontairement généreuse (mieux vaut un modèle trop bon).
+    """
+    t = (ask or "").lower()
+    if len(t) >= 280:
+        return True
+    tools = sum(1 for w in _Q_TOOLS if w in t)
+    actions = sum(1 for w in _Q_ACTIONS if w in t)
+    multi = sum(t.count(w) for w in _Q_MULTI)
+    return tools >= 2 or actions >= 3 or (multi >= 3 and actions >= 2)
+
 
 SOURCE_PROMPT = """Un client décrit une automatisation. Identifie les SOURCES DE DONNÉES
 EXTERNES qu'elle doit LIRE (sites, API, services d'où proviennent les données à

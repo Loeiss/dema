@@ -777,3 +777,43 @@ def test_append_data_source():
     assert not any(l["node"] == "Écrire"
                    for l in wf["connections"]["Ids"]["main"][0])
     assert idem_fix.fix_append_data_source(wf) == 0
+
+
+def test_question_calibration_and_free_text():
+    """Étape « Préciser » (Léo 23/07) : le COMPLEXE doit déclencher 6-8 questions sans
+    rouvrir les doublons, un modèle plus solide sert le complexe, et le champ libre
+    « Détails supplémentaires » est honoré par le plan ET le build."""
+    import intake
+
+    # 1) calibrage 6-8 injecté SANS supprimer les garde-fous anti-doublon / anti-technique
+    q = intake.Q_JSON_PROMPT
+    assert "6-8" in q and "NE SOUS-QUESTIONNE PAS" in q
+    assert "UNE SEULE QUESTION PAR DESTINATION" in q          # doublon 21/07 préservé
+    assert "d'authentification" in q                          # garde-fou technique 18/07
+    assert "ZÉRO question" in q                               # défaut sûr conservé
+    assert "NE SOUS-QUESTIONNE JAMAIS" in intake.Q_PROMPT     # repli texte aligné
+
+    # 2) heuristique de complexité (biais rappel) : simple -> Flash, complexe -> costaud
+    simple = "Envoie-moi un email chaque matin avec la météo de Paris."
+    assert intake.wants_deep_questions(simple) is False
+    # plusieurs outils
+    assert intake.wants_deep_questions(
+        "Quand un email arrive dans Gmail, préviens-moi sur Slack.") is True
+    # plusieurs étapes/verbes
+    assert intake.wants_deep_questions(
+        "Récupère les articles, filtre les doublons et résume le tout.") is True
+    # description longue = complexe d'office
+    assert intake.wants_deep_questions("détaille " * 60) is True
+    assert intake.wants_deep_questions("") is False
+    assert intake.wants_deep_questions(None) is False         # robustesse
+
+    # 3) champ libre « Détails supplémentaires » : source unique honorée côté PLAN
+    assert "Détails supplémentaires" in intake.FREE_TEXT_RULE
+    assert "Détails supplémentaires" in intake.PLAN_PROMPT
+    assert "<<FREE_TEXT_RULE>>" not in intake.PLAN_PROMPT      # token bien substitué
+    intake.PLAN_PROMPT.format(ask="x", answers="y")            # se formate toujours
+
+    # 4) côté serveur : le build injecte la même règle et /api/questions route le modèle
+    src = (HERE / "site" / "server.py").read_text(encoding="utf-8")
+    assert "f\"({FREE_TEXT_RULE})\\n\\n\"" in src              # build honore le champ libre
+    assert "wants_deep_questions" in src and "SONNET if wants_deep_questions" in src
