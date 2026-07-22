@@ -67,6 +67,11 @@
       <h3>Quelques précisions</h3>
       <p class="muted" style="margin:8px 0 14px">Cochez, ou écrivez votre propre réponse dans « Autre ».</p>
       <div id="questions"></div>
+      <div id="extraWrap" style="margin-top:20px" hidden>
+        <label class="small" style="display:block;margin-bottom:6px;font-weight:600">Autre chose à préciser ? <span class="muted" style="font-weight:400">(optionnel)</span></label>
+        <textarea id="extraDetails" rows="3" placeholder="Ex : ne rien envoyer le week-end · garder les messages courts · la source à surveiller est cette page précise · le format attendu…" oninput="autoGrow(this)"></textarea>
+        <p class="small muted" style="margin:6px 0 0">Plus vous en dites, meilleur sera le résultat — surtout pour les automatisations complexes.</p>
+      </div>
       <div id="qActions" style="margin-top:14px" hidden><button onclick="makePlan()">Voir le plan</button></div>
     </div>
   </div>
@@ -643,6 +648,9 @@ function renderQuestions(savedAnswers){
     });
     styleOpts();
   }
+  // champ libre « détails supplémentaires » : visible dès qu'il y a des questions, restauré depuis le parcours
+  if($('extraWrap')) $('extraWrap').hidden=false;
+  if($('extraDetails')){ const _w=loadWizard(); $('extraDetails').value=(_w && _w.extra)||''; autoGrow($('extraDetails')); }
 }
 
 // ---- Étape 2 -> questions ----
@@ -683,14 +691,20 @@ async function askQuestions(){
   $('qActions').hidden=false;   // questions prêtes -> le bouton apparaît
 }
 function answersString(){
-  if(qDefs.length){ const r=collect('#questions',qDefs); return Object.entries(r).map(([k,v])=>`${k}: ${v}`).join(' | '); }
+  const extra=($('extraDetails')&&$('extraDetails').value.trim())||'';
+  if(qDefs.length){
+    const r=collect('#questions',qDefs);
+    let s=Object.entries(r).map(([k,v])=>`${k}: ${v}`).join(' | ');
+    if(extra) s += (s?' | ':'')+'Détails supplémentaires: '+extra;   // le contexte libre part au moteur (plan + build)
+    return s;
+  }
   const t=$('answersText'); return t?t.value:'';
 }
 
 // ---- Étape 4 : plan + connecteurs ----
 async function makePlan(){
   show(4);
-  if(qDefs.length) saveWizard({answers: collect('#questions', qDefs)});   // réponses conservées pour le retour arrière
+  if(qDefs.length) saveWizard({answers: collect('#questions', qDefs), extra: ($('extraDetails')&&$('extraDetails').value.trim())||''});   // réponses + détails libres conservés pour le retour arrière
   saveWizard({step:4, done:false});   // étape Plan atteinte
   if($('runNameInput') && !$('runNameInput').value) $('runNameInput').value=cleanName(runName());   // nom proposé, modifiable
   $('planActions').hidden=true;   // « C'est bien ça, construisez » n'apparaît que quand le plan EST là
