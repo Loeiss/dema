@@ -34,7 +34,8 @@ ne prouve rien avant remise. Le livrable Fluxo est en **n8n** : portable, auto-h
 **le client le possède** (pas d'enfermement, contrairement au cloud Pipedream).
 
 ## 4. Preuves (résultats mesurés, pas des promesses)
-Développé en solo, le moteur est déjà fonctionnel et **mesuré sur un corpus interne**,
+Développé à deux (un porteur sur le moteur, un sur l'interface), le moteur est déjà
+fonctionnel et **mesuré sur un corpus interne**,
 juge figé et versionné, chaque chiffre moyenné sur plusieurs exécutions indépendantes :
 - exécution techniquement verte (« tout-vert ») : **45 % → 74 %** sur les agents IA en
   quelques itérations de fermeture de défauts ; ~68-70 % sur le corpus général ;
@@ -68,7 +69,8 @@ du domaine qui travaille réellement sur le logiciel**, et les **crédits de cal
 phase R&D.
 
 ## 7. Porteur & accompagnement
-Fondateur solo, étudiant (bachelier), développe le moteur depuis [mois]. Accompagnement :
+Deux porteurs : l'un sur le moteur (étudiant, bachelier), l'autre sur l'interface.
+Développement depuis [mois]. Accompagnement :
 PEPITE [nom] (statut national étudiant-entrepreneur). Projet non encore incorporé —
 structure créée à l'obtention de l'aide.
 
