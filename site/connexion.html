@@ -104,7 +104,7 @@ function social(p){
 }
 function mailLogin(){
   const e = document.getElementById('email').value;
-  if(!e.includes('@')){ alert('Entrez une adresse mail valide.'); return; }
+  if(!e.includes('@')){ toast('Entrez une adresse mail valide.'); return; }
   done(e);
 }
 

@@ -1047,9 +1047,9 @@ function importWorkflowFile(inp){
   r.readAsText(f);
 }
 async function importFromN8n(){
-  const url=localStorage.fluxo_n8n_url||prompt('Adresse de votre n8n (ex : https://n8n.72-60-88-134.sslip.io)');
+  const url=localStorage.fluxo_n8n_url||await fluxoPrompt('Adresse de votre n8n', {title:'Connecter votre n8n', placeholder:'https://n8n.72-60-88-134.sslip.io', okText:'Continuer'});
   if(!url) return;
-  const key=localStorage.fluxo_n8n_key||prompt('Votre clé API n8n (Settings → n8n API)');
+  const key=localStorage.fluxo_n8n_key||await fluxoPrompt('Votre clé API n8n (dans n8n : Settings → n8n API)', {title:'Clé API n8n', placeholder:'n8n_api_...', okText:'Continuer'});
   if(!key) return;
   localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
   const box=$('n8nPickList'); box.hidden=false;
@@ -1373,10 +1373,11 @@ function gateSkip(){ window._n8nGateOk=true; $('n8nGate').hidden=true; build(); 
 
 // ── ARRÊTER une construction en cours : le suivi s'arrête, rien n'est facturé
 // (les crédits ne partent qu'à la livraison), et on peut ajuster le plan puis relancer.
-function stopBuild(){
+async function stopBuild(){
   if(_buildDone) return;
   const isMod=window._isModify;
-  if(!confirm(isMod?'Arrêter la modification en cours ?':'Arrêter la construction en cours ?')) return;
+  if(!await fluxoConfirm(isMod?'La modification en cours sera interrompue.':'La construction en cours sera interrompue. Rien ne vous sera facturé.',
+      {title:isMod?'Arrêter la modification ?':'Arrêter la construction ?', danger:true, okText:'Arrêter'})) return;
   const job=window._job;
   window._buildSeq=(window._buildSeq||0)+1;    // invalide la boucle de suivi en cours
   stopTimer(false); _buildDone=true;
@@ -1451,7 +1452,8 @@ async function build(){
   // d'annuler la première (vrai stop serveur) avant de lancer celle-ci
   try{ const ab=JSON.parse(localStorage.fluxo_activeBuild||'null');
     if(ab && ab.job && ab.job!==window._job && Date.now()-(ab.ts||0)<30*60*1000){
-      if(!confirm('Une construction est déjà en cours (« '+(ab.name||'Automatisation')+' »). L\'annuler et lancer celle-ci à la place ?')) return;
+      if(!await fluxoConfirm('Une construction est déjà en cours (« '+(ab.name||'Automatisation')+' »). Elle sera annulée pour lancer celle-ci à la place.',
+          {title:'Une construction est déjà en cours', danger:true, okText:'Annuler et lancer'})) return;
       api('cancel',{job:ab.job}).catch(()=>{});
       localStorage.removeItem('fluxo_activeBuild');
     } }catch(e){}

@@ -147,6 +147,43 @@ window.toast = function(msg){
   clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('show'), 2600);
 };
 
+/* Modale du site : remplace les confirm()/prompt() natifs (« pop-up navigateur » moche).
+   Belle boîte centrée, clavier (Entrée = OK, Échap = Annuler), clic dehors = Annuler.
+   Renvoie une Promise : confirm -> booléen ; prompt -> texte ou null ; alert -> true. */
+function _fxEsc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+window.fluxoModal = function(opts){
+  opts = opts || {};
+  return new Promise(resolve=>{
+    const old = document.querySelector('.fx-modal-back'); if(old) old.remove();
+    const isPrompt = opts.kind==='prompt', isAlert = opts.kind==='alert';
+    const back = document.createElement('div'); back.className='fx-modal-back';
+    const card = document.createElement('div'); card.className='fx-modal';
+    card.innerHTML =
+      (opts.title?'<h3 class="fx-modal-title">'+_fxEsc(opts.title)+'</h3>':'')
+      +'<div class="fx-modal-msg">'+_fxEsc(opts.message||'')+'</div>'
+      +(isPrompt?'<input class="fx-modal-input" type="text" placeholder="'+_fxEsc(opts.placeholder||'')+'" value="'+_fxEsc(opts.value||'')+'">':'')
+      +'<div class="fx-modal-actions">'
+        +(isAlert?'':'<button class="secondary fx-cancel">'+_fxEsc(opts.cancelText||'Annuler')+'</button>')
+        +'<button class="'+(opts.danger?'fx-danger':'primary')+' fx-ok">'+_fxEsc(opts.okText||(isAlert?'OK':'Confirmer'))+'</button>'
+      +'</div>';
+    back.appendChild(card); document.body.appendChild(back);
+    const input = card.querySelector('.fx-modal-input');
+    function close(val){ back.classList.remove('show'); document.removeEventListener('keydown', onKey);
+      setTimeout(()=>{ if(back.parentNode) back.parentNode.removeChild(back); }, 160); resolve(val); }
+    function ok(){ close(isPrompt ? (input?input.value:'') : true); }
+    function cancel(){ close(isPrompt ? null : false); }
+    card.querySelector('.fx-ok').addEventListener('click', ok);
+    const cx = card.querySelector('.fx-cancel'); if(cx) cx.addEventListener('click', cancel);
+    back.addEventListener('click', e=>{ if(e.target===back && !isAlert) cancel(); });
+    function onKey(e){ if(e.key==='Enter'){ e.preventDefault(); ok(); } else if(e.key==='Escape'){ e.preventDefault(); if(!isAlert) cancel(); else ok(); } }
+    document.addEventListener('keydown', onKey);
+    requestAnimationFrame(()=>{ back.classList.add('show'); if(input){ input.focus(); input.select(); } else card.querySelector('.fx-ok').focus(); });
+  });
+};
+window.fluxoConfirm = function(message, opts){ return window.fluxoModal(Object.assign({kind:'confirm', message:message}, opts||{})); };
+window.fluxoAlert   = function(message, opts){ return window.fluxoModal(Object.assign({kind:'alert',   message:message}, opts||{})); };
+window.fluxoPrompt  = function(message, opts){ return window.fluxoModal(Object.assign({kind:'prompt',  message:message}, opts||{})); };
+
 /* Commande vocale : dictée par TRANSCRIPTION IA (Whisper) côté serveur — fiable sur TOUS
    les navigateurs, contrairement à la reconnaissance native (fragile, dépendante de Google).
    On enregistre l'audio dans le navigateur (MediaRecorder), on l'envoie au moteur
