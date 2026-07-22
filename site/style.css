@@ -638,6 +638,12 @@ body.prime{background:#fff}
 #p5.conv.showpv .studio-right{display:block;margin-top:18px}   /* …et s'affiche via « Voir le workflow » */
 /* petit écran : les boutons du studio (Voir le workflow / Ouvrir le déploiement) se partagent la largeur */
 @media(max-width:560px){ #p5 .studio-top .btn-row{width:100%} #p5 .studio-top .btn-row button{flex:1 1 140px} }
+/* Construction en cours : pas de chat à gauche, la progression occupe le centre */
+#p5.building .studio{grid-template-columns:1fr;width:min(760px,95vw)}
+#p5.building .studio-left{display:none}
+/* Activité : question non répondue signalée quand on tente de continuer */
+.qblock.qmiss{border-left:3px solid #e5484d;padding-left:13px}
+.qblock.qmiss > b{color:#c62a2f}
 /* puces de suggestion : questions gratuites (aucun appel moteur) */
 .asst-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 0}
 .asst-chips:empty{display:none}

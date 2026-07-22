@@ -425,6 +425,7 @@ function optChanged(inp){
     if(!anyChecked && !f.value.trim()) f.hidden=true;   // tout décoché et rien d'écrit -> on replie
     if(inp.checked && /donnerai|préciser|indiquerai|fournirai|à définir|listé|liste|que j'ai|mes |mon |ma |adresse|e-?mail|gmail|numéro|téléphone|canal|comptes?|spécifique|personnalis|personnel/i.test(inp.value)) f.focus();
   }
+  if(qb) qb.classList.remove('qmiss');   // question répondue -> on retire le surlignage « à compléter »
   styleOpts();
 }
 // case « Autre » : ne replie le champ que si RIEN d'autre n'est coché et qu'il est vide
@@ -487,10 +488,28 @@ function collect(container, defs){
 }
 let profileDefs=[];
 function saveProfile(){
+  // on ne lance pas la suite (questions puis plan) tant que l'Activité n'est pas renseignée,
+  // que ce soit à la main OU pré-coché automatiquement (retour Léo). On surligne ce qui manque.
+  const missing = profileDefs.map((q,i)=>i).filter(i=>!profileAnswered(i));
+  if(missing.length){
+    const blocks=[...document.querySelectorAll('#profileForm .qblock')];
+    blocks.forEach((b,i)=>b.classList.toggle('qmiss', missing.includes(i)));
+    const first=blocks[missing[0]]; if(first) first.scrollIntoView({behavior:'smooth', block:'center'});
+    toast(missing.length>1 ? 'Répondez à toutes les questions de l\'activité pour continuer.'
+                           : 'Répondez à la question surlignée pour continuer.');
+    return;
+  }
   profile = collect('#profileForm', profileDefs);
   try{ localStorage.fluxo_profile = JSON.stringify(profile); }catch(e){}
   if($('profSaved')) $('profSaved').hidden = !Object.keys(profile).length;
   show(2);
+}
+// une question d'activité est-elle renseignée ? (case cochée, champ « Autre » ou question ouverte remplie)
+function profileAnswered(i){
+  if(document.querySelectorAll(`#profileForm input[name="q${i}"]:checked`).length) return true;
+  const other=document.querySelector(`#profileForm .otherField[data-i="${i}"]`);
+  if(other && !other.hidden && other.value.trim()) return true;
+  return false;
 }
 // pré-cocher le formulaire de profil avec des réponses déjà enregistrées (pour « Modifier »)
 function fillProfile(container, defs, saved){
@@ -781,6 +800,20 @@ function stopTimer(done){
     const s=Math.floor((Date.now()-_t0)/1000);
     $('timer').textContent='✓ '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
 }
+// ── PROGRESSION persistée : quitter puis revenir sur un build en cours ne remet PLUS la
+// barre à zéro. On mémorise le % courant dans fluxo_activeBuild et on le restaure à la reprise.
+function _persistProgress(){
+  try{ const ab=JSON.parse(localStorage.fluxo_activeBuild||'null');
+    if(ab && ab.job){ ab.pct=_pctNow; ab.ceil=window._pctCeil||0; localStorage.fluxo_activeBuild=JSON.stringify(ab); }
+  }catch(e){}
+}
+function _restoreProgress(ab){
+  if(!ab || !(ab.pct>0)) return;
+  _pctNow=ab.pct; window._pctCeil=Math.max(window._pctCeil||0, ab.ceil||ab.pct);
+  if($('progfill')) $('progfill').style.width=_pctNow.toFixed(1)+'%';
+}
+document.addEventListener('visibilitychange',()=>{ if(document.hidden) _persistProgress(); });
+window.addEventListener('beforeunload', _persistProgress);
 
 // Nom AUTO court et clair (2-3 mots-clés du SUJET) tiré de la demande — plus « les 44
 // premiers caractères du prompt » qui rendait mal (retour de Léo 21/07). On garde les
@@ -1076,8 +1109,11 @@ function _modsNow(wf){
   return (m&&m.length)?m:describeMods(wf||_wfNow()||{});
 }
 // entrée/sortie du mode CONVERSATION central (chat large et centré + puces de suggestion)
-function enterConv(){ if($('p5')) $('p5').classList.add('conv'); if($('pvToggle')) $('pvToggle').hidden=false; _renderAsstChips(); }
-function exitConv(){ const p=$('p5'); if(p){ p.classList.remove('conv'); p.classList.remove('showpv'); }
+function enterConv(){ const p=$('p5'); if(p){ p.classList.add('conv'); p.classList.remove('building'); }
+  if($('pvToggle')) $('pvToggle').hidden=false; _renderAsstChips(); }
+// exitConv est appelé pile au démarrage d'un build/ajustement -> on marque aussi « building »
+// (le chat de gauche disparaît, la progression occupe le centre)
+function exitConv(){ const p=$('p5'); if(p){ p.classList.remove('conv'); p.classList.remove('showpv'); p.classList.add('building'); }
   if($('pvToggle')){ $('pvToggle').hidden=true; $('pvToggle').textContent='Voir le workflow'; }
   const b=$('buildChips'); if(b) b.innerHTML=''; }
 // aperçu du workflow à la demande (masqué par défaut en conversation pour garder le chat central)
@@ -1648,7 +1684,7 @@ async function poll(job, seq){
     if(!window._keysAsked){ window._keysAsked=true; askKeysInChat(d.workflow); }  // (déjà demandées en aperçu ? on ne redouble pas)
     if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>chatModify(q), 400); }
   }
-  else setTimeout(()=>poll(job, seq),1500);
+  else { _persistProgress(); setTimeout(()=>poll(job, seq),1500); }   // build en cours -> on mémorise le % (reprise sans reset)
   }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job, seq),1500); }   // une erreur de rendu ne fige plus
 }
 function saveRun(d, opts){
@@ -2407,13 +2443,13 @@ if(_resumingBuild){
       if('source' in saved) window._source=saved.source; }
     window._isModify=true; window._chatFromBuild=!!_activeBuild.chatFromBuild;
     setTimeout(()=>{
-      show(5); resetBuildProgress('Ajustement en cours'); startTimer(_activeBuild.ts);
+      show(5); resetBuildProgress('Ajustement en cours'); startTimer(_activeBuild.ts); _restoreProgress(_activeBuild);
       addBubble('ai','Je reprends : votre ajustement a continué pendant votre absence.');
       window._job=_activeBuild.job; poll(_activeBuild.job, _abSeq);
     }, 80);
   } else {
     setTimeout(()=>{
-      show(5); resetBuildStudio(false); startTimer(_activeBuild.ts);   // chrono d'ORIGINE, pas remis à zéro
+      show(5); resetBuildStudio(false); startTimer(_activeBuild.ts); _restoreProgress(_activeBuild);   // chrono ET barre d'ORIGINE, pas remis à zéro
       addBubble('ai','Je reprends : la construction a continué pendant votre absence.');
       window._job=_activeBuild.job; poll(_activeBuild.job, _abSeq);
     }, 80);
