@@ -198,7 +198,10 @@ function renderMain(){
     const nom=draft.name || (draft.ask ? (draft.ask.charAt(0).toUpperCase()+draft.ask.slice(1,60)+(draft.ask.length>60?'…':'')) : 'Automatisation');
     buildBanner='<div class="card" style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;background:var(--accent-soft);margin-bottom:18px">'
       +'<span>✏️ <b>'+esc(nom)+'</b> — en cours de création · étape : <b>'+lbl+'</b></span>'
-      +'<button class="primary" onclick="location.href=\'app.html\'">Reprendre</button></div>';
+      +'<div class="btn-row" style="gap:8px">'
+        +'<button class="ghost" onclick="discardDraft()" title="Supprimer définitivement cette automatisation en cours">🗑 Supprimer</button>'
+        +'<button class="primary" onclick="location.href=\'app.html\'">Reprendre</button></div>'
+      +'</div>';
   }
   b.innerHTML=
     buildBanner
@@ -256,6 +259,13 @@ function del(id){
   saveRuns(runs().filter(r=>r.id!==id));
   if(_sel===id) _sel=null;
   renderPlatFilter(); renderSessions(); renderMain();
+}
+// SUPPRIME vraiment l'automatisation EN COURS (brouillon non construit) : on retire le
+// parcours en mémoire ET l'état « en cours » -> le bandeau disparaît car il n'y a plus rien.
+function discardDraft(){
+  if(!confirm('Supprimer définitivement cette automatisation en cours ? Elle sera retirée du système — action irréversible.')) return;
+  try{ localStorage.removeItem('fluxo_wizard'); localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
+  renderSessions(); renderMain();
 }
 
 /* ---- Sidebar repli + menu compte ---- */
