@@ -204,8 +204,7 @@ function renderMain(){
       +'</div>';
   }
   b.innerHTML=
-    buildBanner
-    +'<div id="n8nHost"></div>'
+    '<div id="n8nHost"></div>'
     +'<h1 class="pane-hello">Bonjour '+esc(who||'')+'</h1>'
     +'<p class="pane-sub">Décrivez une automatisation, on la construit et on la teste sur vos vraies données avant de vous la livrer.</p>'
     +'<div class="home-ask">'
@@ -216,6 +215,7 @@ function renderMain(){
         +'<button class="mic-btn" type="button" data-voice="homeAsk" aria-label="Dicter à la voix"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>'
         +'<button class="primary" onclick="startFromHome()">Créer</button></span></div>'
     +'</div>'
+    +(buildBanner ? '<div class="sect-h">Automatisation en cours de création</div>'+buildBanner : '')
     +(all.length
       ? '<div class="sect-h">Reprendre une automatisation</div><div class="card-grid">'+recent+'</div>'
         +(all.length>6?'<p class="small" style="margin-top:14px">'+all.length+' au total, toutes dans le panneau de gauche.</p>':'')
