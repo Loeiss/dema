@@ -83,7 +83,7 @@ document.getElementById('balance').textContent = fmt(bal);
 document.getElementById('navCredits').textContent = fmt(bal) + ' crédits';
 document.getElementById('fill').style.width = Math.round(100*bal/TOTAL) + '%';
 document.getElementById('ofTotal').textContent = fmt(bal) + ' sur ' + fmt(TOTAL) + ' crédits ce mois';
-function topup(){ alert('Le paiement sera disponible au lancement. En attente de la mise en ligne.'); }
+function topup(){ toast('Le paiement sera disponible au lancement. En attente de la mise en ligne.'); }
 function reset(){ localStorage.credits = TOTAL; location.reload(); }
 </script>
 

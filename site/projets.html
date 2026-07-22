@@ -254,16 +254,16 @@ function startFromHome(){
 function selectRun(id){ _sel=id; renderSessions(); renderMain();
   try{ window.scrollTo(0,0); }catch(e){} }
 function open_(id){ localStorage.fluxo_resumeId=id; location.href='app.html'; }
-function del(id){
-  if(!confirm('Supprimer cette automatisation ?')) return;
+async function del(id){
+  if(!await fluxoConfirm('Cette automatisation sera définitivement supprimée.', {title:'Supprimer cette automatisation ?', danger:true, okText:'Supprimer'})) return;
   saveRuns(runs().filter(r=>r.id!==id));
   if(_sel===id) _sel=null;
   renderPlatFilter(); renderSessions(); renderMain();
 }
 // SUPPRIME vraiment l'automatisation EN COURS (brouillon non construit) : on retire le
 // parcours en mémoire ET l'état « en cours » -> le bandeau disparaît car il n'y a plus rien.
-function discardDraft(){
-  if(!confirm('Supprimer définitivement cette automatisation en cours ? Elle sera retirée du système — action irréversible.')) return;
+async function discardDraft(){
+  if(!await fluxoConfirm('Elle sera retirée du système — cette action est irréversible.', {title:'Supprimer l\'automatisation en cours ?', danger:true, okText:'Supprimer'})) return;
   try{ localStorage.removeItem('fluxo_wizard'); localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
   renderSessions(); renderMain();
 }

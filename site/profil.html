@@ -145,7 +145,7 @@
         <div class="costline"><span>Crédits inclus</span><span>8 000 / mois</span></div>
         <div class="costline"><span>Recharge</span><span>5 € les 1 000 crédits</span></div>
         <div class="costline"><span>Renouvellement</span><span>le 1er du mois</span></div>
-        <div style="margin-top:14px;display:flex;gap:10px"><button onclick="alert('Paiement disponible au lancement.')">Recharger</button><button class="secondary" onclick="resetCredits()">Réinitialiser (démo)</button></div>
+        <div style="margin-top:14px;display:flex;gap:10px"><button onclick="toast('Paiement disponible au lancement.')">Recharger</button><button class="secondary" onclick="resetCredits()">Réinitialiser (démo)</button></div>
       </div>
     </section>
 
@@ -200,7 +200,11 @@ $('fOrg').value=localStorage.fluxo_org||'';
 if(localStorage.fluxo_org && localStorage.fluxo_org_role==='Membre'){
   $('orgRole').hidden=false;
   $('orgRole').innerHTML='Vous êtes dans l\'espace <b>« '+esc(localStorage.fluxo_org)+' »</b> en tant que <b>Membre</b> (badge visible en haut de chaque page). '
-    +'<a style="cursor:pointer" onclick="if(confirm(\'Quitter cet espace ?\')){localStorage.removeItem(\'fluxo_org\');localStorage.removeItem(\'fluxo_org_role\');location.reload();}">Quitter l\'espace</a>';
+    +'<a style="cursor:pointer" onclick="quitOrg()">Quitter l\'espace</a>';
+}
+async function quitOrg(){
+  if(!await fluxoConfirm('Vous quitterez cet espace d\'équipe.', {title:'Quitter cet espace ?', danger:true, okText:'Quitter'})) return;
+  localStorage.removeItem('fluxo_org'); localStorage.removeItem('fluxo_org_role'); location.reload();
 }
 if(localStorage.fluxo_tz) $('fTz').value=localStorage.fluxo_tz;
 $('refLink').value=location.origin+'/?ref='+btoa(user).replace(/=/g,'').slice(0,10);   // lien réel, il marche dès maintenant
@@ -257,8 +261,8 @@ function inviteMember(){
     +'<br><input readonly value="'+esc(link)+'" style="margin-top:6px;font-size:12.5px" onclick="this.select()">'
     +'<div class="small" style="margin-top:6px;color:var(--muted)">La liste des membres se synchronisera entre appareils à l\'arrivée des comptes serveur ; l\'email automatique part au lancement.</div>';
 }
-function removeMember(i){ const l=members(); if(i<0||i>=l.length) return;
-  if(!confirm('Retirer '+(l[i].name||l[i].email)+' de l\'équipe ?')) return;
+async function removeMember(i){ const l=members(); if(i<0||i>=l.length) return;
+  if(!await fluxoConfirm('« '+(l[i].name||l[i].email)+' » sera retiré de l\'équipe.', {title:'Retirer ce membre ?', danger:true, okText:'Retirer'})) return;
   l.splice(i,1); saveMembers(l); renderMembers(); $('inviteResult').innerHTML=''; toast('Membre retiré.'); }
 renderMembers();
 
@@ -441,13 +445,13 @@ function vaultSaveEdit(kind){
   if(kind==='tg'){ if(v) localStorage.fluxo_telegram_chat=v; else localStorage.removeItem('fluxo_telegram_chat'); }
   _editRow=null; renderInfos(); toast('Enregistré.');
 }
-function vaultForget(kind, id){
+async function vaultForget(kind, id){
+  if(kind==='all' && !await fluxoConfirm('Email, chat ID, clés et connecteurs mémorisés seront oubliés.', {title:'Oublier toutes les informations mémorisées ?', danger:true, okText:'Tout oublier'})) return;
   if(kind==='email'){ localStorage.removeItem('fluxo_email'); }
   else if(kind==='tg'){ localStorage.removeItem('fluxo_telegram_chat'); }
   else if(kind==='key'){ const v=_vaultObj('fluxo_keyvault'); delete v[id]; localStorage.fluxo_keyvault=JSON.stringify(v); }
   else if(kind==='cred'){ const v=_vaultObj('fluxo_credvault'); delete v[id]; localStorage.fluxo_credvault=JSON.stringify(v); }
-  else if(kind==='all'){ if(!confirm('Oublier toutes les informations mémorisées ?')) return;
-    ['fluxo_email','fluxo_telegram_chat','fluxo_keyvault','fluxo_credvault'].forEach(k=>localStorage.removeItem(k)); }
+  else if(kind==='all'){ ['fluxo_email','fluxo_telegram_chat','fluxo_keyvault','fluxo_credvault'].forEach(k=>localStorage.removeItem(k)); }
   renderInfos(); toast('Oubliée.');
 }
 renderInfos();
@@ -466,9 +470,9 @@ function renderApiKeys(){
     </div>`).join('') || '<p class="small">Aucune clé pour l\'instant.</p>';
 }
 function copyKey(i){ navigator.clipboard.writeText(apiKeys()[i].key); toast('Clé copiée.'); }
-function delKey(i){
+async function delKey(i){
   const k=apiKeys()[i];
-  if(!confirm('Révoquer la clé « '+(k.name||'Sans nom')+' » ? Les outils qui l\'utilisent perdront l\'accès.')) return;
+  if(!await fluxoConfirm('Les outils qui utilisent la clé « '+(k.name||'Sans nom')+' » perdront l\'accès.', {title:'Révoquer cette clé ?', danger:true, okText:'Révoquer'})) return;
   const l=apiKeys(); l.splice(i,1); saveKeys(l); renderApiKeys(); toast('Clé révoquée.');
 }
 function genApiKey(){

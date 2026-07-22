@@ -122,6 +122,20 @@ textarea:focus,input:focus,select:focus{outline:none;border-color:var(--accent);
   background:#101116;color:#fff;padding:12px 22px;border-radius:12px;font-size:14px;
   box-shadow:var(--shadow-lg);z-index:100;opacity:0;transition:all .25s ease;pointer-events:none;max-width:88vw}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+/* Modale du site (remplace les pop-ups natifs du navigateur) */
+.fx-modal-back{position:fixed;inset:0;background:rgba(18,20,28,.5);display:flex;align-items:center;
+  justify-content:center;z-index:9999;opacity:0;transition:opacity .15s ease;padding:20px}
+.fx-modal-back.show{opacity:1}
+.fx-modal{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-lg);
+  max-width:420px;width:100%;padding:24px;transform:translateY(10px) scale(.98);transition:transform .16s ease}
+.fx-modal-back.show .fx-modal{transform:none}
+.fx-modal-title{font-size:18px;margin:0 0 8px}
+.fx-modal-msg{font-size:14.5px;line-height:1.55;color:var(--ink)}
+.fx-modal-input{width:100%;margin-top:14px;padding:11px 13px;border-radius:10px;border:1px solid var(--line-strong);font-size:14.5px}
+.fx-modal-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:22px;flex-wrap:wrap}
+.fx-modal-actions button{min-width:96px}
+.fx-danger{background:#e5484d;color:#fff;border:1px solid #e5484d}
+.fx-danger:hover{background:#cf3d42;border-color:#cf3d42;opacity:1}
 
 /* ── Pied de page ───────────────────────────────────────── */
 footer{border-top:1px solid var(--line);margin-top:70px;padding:30px 40px;display:flex;gap:24px;font-size:14px;color:var(--muted);flex-wrap:wrap}
