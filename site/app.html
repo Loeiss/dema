@@ -1750,6 +1750,8 @@ async function renderConnectors(wf){
   const needOauth=(plan.oauth||[]).filter(c=>!have.includes(c.type));
   const haveOauth=(plan.oauth||[]).filter(c=>have.includes(c.type));
   const hasAny=(plan.apikey||[]).length||(plan.oauth||[]).length||(plan.other||[]).length;
+  // « Aide au branchement » : montré seulement s'il y a des comptes à connecter ET un guide.
+  if($('guideBtn')) $('guideBtn').hidden = !(hasAny && window._hasGuideContent);
   if(!hasAny){ $('connTitle').textContent='Aucun compte à connecter'; $('connList').innerHTML='<p class="muted">Cette automatisation ne nécessite aucun service externe.</p>'; return; }
   $('connTitle').textContent='Vos comptes';
   let html='';
@@ -2055,12 +2057,14 @@ function showResult(d, opts){
   renderGraph(d.workflow||{}, d.exec||[], mods);
   const blob=new Blob([JSON.stringify(d.workflow||{},null,1)],{type:'application/json'});
   $('dl').href=URL.createObjectURL(blob);
-  // « Aide au branchement » : visible SEULEMENT si le moteur a fourni un vrai guide de
-  // branchement. Sinon le bouton ouvrait un panneau vide (« ne fait rien ») -> on le cache.
-  const hasGuide = !!(d.guide && String(d.guide).trim());
-  $('guide').innerHTML = hasGuide ? mdLite(d.guide) : '';
+  // « Aide au branchement » : visible SEULEMENT s'il y a un guide ET quelque chose à
+  // brancher. Le moteur renvoie parfois un guide même quand aucun compte n'est requis ->
+  // le bouton ouvrait un panneau inutile. C'est renderConnectors (qui sait s'il y a des
+  // comptes à connecter) qui décide de l'afficher ; ici on le cache par défaut.
+  window._hasGuideContent = !!(d.guide && String(d.guide).trim());
+  $('guide').innerHTML = window._hasGuideContent ? mdLite(d.guide) : '';
   $('guide').hidden = true;   // replié par défaut, s'ouvre via « Aide au branchement »
-  if($('guideBtn')) $('guideBtn').hidden = !hasGuide;
+  if($('guideBtn')) $('guideBtn').hidden = true;
 }
 function toggleGuide(){ $('guide').hidden=!$('guide').hidden; }
 
