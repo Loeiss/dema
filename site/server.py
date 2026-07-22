@@ -1250,6 +1250,15 @@ def _antirobot_host(url: str) -> bool:
 
 
 def _fetch_items(url: str, is_rss: bool) -> list | None:
+    """Récupération bornée par un timeout DUR (le .read d'un flux lent peut pendre sans que
+    le timeout socket ne se déclenche). Au-delà de _NODE_EXEC_TIMEOUT -> None ; le probe de
+    la branche RSS classe alors le nœud « timeout » via _ce_fetch (code -1)."""
+    res, timed_out = _run_bounded(lambda: _fetch_items_inner(url, is_rss),
+                                  _NODE_EXEC_TIMEOUT)
+    return None if timed_out else res
+
+
+def _fetch_items_inner(url: str, is_rss: bool) -> list | None:
     """Récupère la VRAIE donnée d'une source et la met en items n8n [{json:...}].
 
     UA NAVIGATEUR + Accept RSS (au lieu de « Fluxo/1.0 ») : beaucoup de flux (Reddit, IGN…)
@@ -1951,51 +1960,86 @@ def _keyed_for(url: str, keyed: list):
     return None
 
 
+def _run_bounded(fn, seconds: float):
+    """Exécute fn() dans un thread démon et l'ABANDONNE au bout de `seconds` s. Renvoie
+    (résultat, False) si fn a fini à temps, sinon (None, True). Les jobs build/modify
+    tournent dans un thread worker : signal.alarm est impossible (hors thread principal),
+    donc on isole l'appel bloquant (lecture socket au goutte-à-goutte, sous-processus…)
+    dans un thread qu'on laisse mourir seul — on ne tue pas un thread Python proprement,
+    mais le JOB, lui, continue. Garde-fou PAR NŒUD : un nœud qui pend ne fige plus toute
+    la vérification (bug 22/07 : « Modification en cours » figée indéfiniment sur un flux
+    lent). Rare -> les threads orphelins se libèrent quand le socket cède au niveau OS."""
+    import threading
+    box: dict = {}
+
+    def _w():
+        try:
+            box["r"] = fn()
+        except BaseException as e:  # noqa: BLE001
+            box["e"] = e
+
+    th = threading.Thread(target=_w, daemon=True)
+    th.start()
+    th.join(seconds)
+    if th.is_alive():
+        return None, True
+    if "e" in box:
+        raise box["e"]
+    return box.get("r"), False
+
+
+_NODE_EXEC_TIMEOUT = 30   # s : au-delà, un nœud (fetch qui pend, source muette…) est
+#   ABANDONNÉ et marqué « timeout » ; jamais bloquant. Bien inférieur au budget de 150 s.
+
+
 def _ce_fetch(url: str, extra_headers: dict | None = None):
     """GET réel avec garde SSRF (le workflow peut contenir n'importe quelle URL).
-    RÉESSAIE les échecs TRANSITOIRES (429 limite de débit, 5xx, timeout) : ce ne sont
-    pas des workflows cassés, juste des aléas réseau -> on ne les compte pas en échec."""
-    import ssl
-    import time
-    import urllib.request
-    from urllib.parse import quote, urlparse
-    u = (url or "").strip()
-    if not u.lower().startswith(("http://", "https://")):
-        return None, 0
-    if _is_private_host(urlparse(u).hostname or ""):
-        return None, 0
-    # n8n encode les URLs tout seul (espaces, accents dans les paramètres) ; la sandbox
-    # doit faire pareil, sinon « select=avg(euros_par_habitant) as moy » ou un agrégat
-    # accentué échoue ICI alors qu'il marcherait en production (fausse alerte).
-    u = quote(u, safe=":/?&=%(),'@+*[]$!;-_.~")
-    headers = {"User-Agent": "Fluxo/1.0", "Accept": "application/json,*/*"}
-    headers.update(extra_headers or {})
-    raw, last = None, 0
-    for attempt in range(3):
-        try:
-            req = urllib.request.Request(u, headers=headers)
-            raw = urllib.request.urlopen(
-                req, timeout=12, context=ssl._create_unverified_context()
-            ).read(1_000_000).decode("utf-8", "replace")
-            break
-        except urllib.error.HTTPError as e:
-            last = e.code
-            if e.code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(0.9 * (attempt + 1))
-                continue
-            return None, e.code
-        except Exception:  # noqa: BLE001  (timeout, DNS transitoire...)
-            last = 0
-            if attempt < 2:
-                time.sleep(0.9 * (attempt + 1))
-                continue
+    RÉESSAIE les échecs TRANSITOIRES (429, 5xx, timeout). TIMEOUT DUR par appel
+    (_NODE_EXEC_TIMEOUT), MÊME sur une réponse au goutte-à-goutte où le timeout socket ne
+    se déclenche jamais -> code -1 = délai dépassé, au lieu de bloquer sur .read()."""
+    def _do():
+        import ssl
+        import time
+        import urllib.request
+        from urllib.parse import quote, urlparse
+        u = (url or "").strip()
+        if not u.lower().startswith(("http://", "https://")):
             return None, 0
-    if raw is None:
-        return None, last
-    try:
-        return json.loads(raw), 200
-    except Exception:  # noqa: BLE001
-        return {"__raw__": raw[:500]}, 200
+        if _is_private_host(urlparse(u).hostname or ""):
+            return None, 0
+        # n8n encode les URLs tout seul (espaces, accents) ; la sandbox fait pareil.
+        u = quote(u, safe=":/?&=%(),'@+*[]$!;-_.~")
+        headers = {"User-Agent": "Fluxo/1.0", "Accept": "application/json,*/*"}
+        headers.update(extra_headers or {})
+        raw, last = None, 0
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(u, headers=headers)
+                raw = urllib.request.urlopen(
+                    req, timeout=12, context=ssl._create_unverified_context()
+                ).read(1_000_000).decode("utf-8", "replace")
+                break
+            except urllib.error.HTTPError as e:
+                last = e.code
+                if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(0.9 * (attempt + 1))
+                    continue
+                return None, e.code
+            except Exception:  # noqa: BLE001  (timeout, DNS transitoire...)
+                last = 0
+                if attempt < 2:
+                    time.sleep(0.9 * (attempt + 1))
+                    continue
+                return None, 0
+        if raw is None:
+            return None, last
+        try:
+            return json.loads(raw), 200
+        except Exception:  # noqa: BLE001
+            return {"__raw__": raw[:500]}, 200
+
+    res, timed_out = _run_bounded(_do, _NODE_EXEC_TIMEOUT)
+    return (None, -1) if timed_out else res
 
 
 def _ce_order(wf: dict):
@@ -2162,6 +2206,11 @@ def _ce_execute(wf: dict, keyed: list | None = None, seed: dict | None = None):
                     # test, pas celui de n8n). Hôte anti-robot connu OU code de blocage ->
                     # « blocked » (à confirmer au déploiement), JAMAIS « error » rouge.
                     _rc = _ce_fetch(resolved, {"User-Agent": _BROWSER_UA})[1]
+                    if _rc == -1:     # TIMEOUT DUR du flux -> abandonné, jamais bloquant
+                        report.append({"node": name, "status": "timeout",
+                                       "msg": "le flux n'a pas répondu à temps (délai "
+                                              "dépassé) ; non vérifié, à confirmer au "
+                                              "déploiement"}); continue
                     if _antirobot_host(resolved) or _rc in (403, 429, 503, 999):
                         report.append({"node": name, "status": "blocked",
                                        "msg": "flux protégé anti-robot au test local — n8n "
@@ -2175,6 +2224,12 @@ def _ce_execute(wf: dict, keyed: list | None = None, seed: dict | None = None):
                 body, code = _ce_fetch(u2, extra)
                 if body is None:
                     node_outputs[name] = []
+                    if code == -1:    # TIMEOUT DUR : le nœud a pendu (source muette, API qui
+                        #               drip) -> abandonné, jamais bloquant pour le job.
+                        report.append({"node": name, "status": "timeout",
+                                       "msg": "le nœud n'a pas répondu à temps (délai "
+                                              "dépassé) ; non vérifié, à confirmer au "
+                                              "déploiement"}); continue
                     if code == 429:   # limite de débit = transitoire, PAS un échec du workflow
                         report.append({"node": name, "status": "ratelimit",
                                        "msg": "source vérifiée, limite de débit atteinte pendant "

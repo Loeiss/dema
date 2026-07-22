@@ -304,6 +304,34 @@ def test_transcribe_endpoint_helpers():
             _os.environ["GROQ_API_KEY"] = _pg
 
 
+def test_run_bounded_node_timeout():
+    """Garde-fou par nœud (bug modify figé 22/07 sur un flux lent) : _run_bounded abandonne
+    une fonction qui pend, sans bloquer le job, propage résultats et exceptions ; le statut
+    'timeout' n'est jamais compté comme défaut bloquant."""
+    import time as _t
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("srv_tb", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    assert srv._run_bounded(lambda: 42, 1.0) == (42, False)      # résultat rapide -> renvoyé
+
+    t0 = _t.time()                                               # fonction qui pend
+    res, timed = srv._run_bounded(lambda: _t.sleep(5) or "x", 0.2)
+    assert res is None and timed is True
+    assert _t.time() - t0 < 2          # a rendu la main tout de suite, pas au bout de 5 s
+
+    def _boom():                                                # exception propagée telle quelle
+        raise ValueError("boum")
+    try:
+        srv._run_bounded(_boom, 1.0)
+        assert False, "aurait dû lever"
+    except ValueError:
+        pass
+
+    assert "timeout" not in srv._BAD   # un nœud abandonné n'est jamais bloquant
+
+
 def test_gate_off_reason():
     """Filet « exécuté et prouvé » (Léo 21/07 pt 1) : exec vide ou 100 % comptes -> raison
     nommée pour gate_off ; dès qu'un nœud a VRAIMENT produit -> None (pas de faux drapeau)."""
