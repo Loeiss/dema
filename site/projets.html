@@ -191,7 +191,7 @@ function renderMain(){
   let buildBanner='';
   if(activeBuild){
     buildBanner='<div class="card" style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;background:var(--accent-soft);margin-bottom:18px">'
-      +'<span><span class="spin"></span> <b>'+esc(activeBuild.name||'Automatisation')+'</b> — en cours de création · étape : <b>Construction</b>. Elle continue toute seule, vous pouvez naviguer librement.</span>'
+      +'<span><span class="spin"></span> <b>'+esc(activeBuild.name||'Automatisation')+'</b> — en cours de création · étape : <b>Construction</b>.</span>'
       +'<button class="primary" onclick="location.href=\'app.html\'">Voir l\'avancement</button></div>';
   } else if(draft){
     const lbl=(draft.step>=5)?'Plan à valider (construction interrompue)':(draft.step===4?'Plan à valider':'Précisions à donner');
