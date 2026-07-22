@@ -203,7 +203,7 @@ function renderMain(){
     const lbl=(draft.step>=5)?'Plan à valider (construction interrompue)':(draft.step===4?'Plan à valider':'Précisions à donner');
     const nom=draft.name || (draft.ask ? (draft.ask.charAt(0).toUpperCase()+draft.ask.slice(1,60)+(draft.ask.length>60?'…':'')) : 'Automatisation');
     buildBanner='<div class="a-card a-card-progress" onclick="location.href=\'app.html\'">'
-      +'<button class="a-card-trash" onclick="event.stopPropagation();discardDraft()" title="Supprimer cette automatisation en cours">🗑</button>'
+      +'<button class="a-card-trash" onclick="event.stopPropagation();discardDraft()" title="Supprimer cette automatisation en cours" aria-label="Supprimer">✕</button>'
       +'<div class="ic">'+esc((nom||'A')[0].toUpperCase())+'</div>'
       +'<div style="display:flex;align-items:center;gap:8px;justify-content:space-between">'
         +'<b>'+esc(nom)+'</b><span class="chip-progress">En création</span></div>'
