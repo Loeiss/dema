@@ -630,6 +630,21 @@ body.prime{background:#fff}
 .chatbar textarea::placeholder{color:var(--muted);opacity:1}
 .chatbar button.primary{flex-shrink:0;align-self:flex-end;padding:10px 16px;font-size:14px}
 .chatbar .mic-btn{align-self:flex-end}   /* NE PAS cibler .chatbar button : ça écrasait le padding:0 du micro et cassait son icône */
+/* ── Mode CONVERSATION central : après création, le chat devient l'élément
+   principal (large, centré) ; l'aperçu du workflow se range dessous. ── */
+#p5.conv .studio{grid-template-columns:1fr;width:min(760px,95vw)}
+#p5.conv .chatwrap{min-height:min(58vh,520px);max-height:66vh}
+#p5.conv .studio-right{display:none}                 /* chat central : l'aperçu est masqué… */
+#p5.conv.showpv .studio-right{display:block;margin-top:18px}   /* …et s'affiche via « Voir le workflow » */
+/* petit écran : les boutons du studio (Voir le workflow / Ouvrir le déploiement) se partagent la largeur */
+@media(max-width:560px){ #p5 .studio-top .btn-row{width:100%} #p5 .studio-top .btn-row button{flex:1 1 140px} }
+/* puces de suggestion : questions gratuites (aucun appel moteur) */
+.asst-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 0}
+.asst-chips:empty{display:none}
+.asst-chips-lbl{font-size:12.5px;color:var(--muted);margin-right:2px}
+.asst-chip{background:var(--card-2);border:1px solid var(--line);border-radius:20px;
+  padding:7px 13px;font-size:13px;cursor:pointer;color:var(--ink);font-weight:500;line-height:1.2}
+.asst-chip:hover{border-color:var(--accent);background:var(--accent-soft);opacity:1}
 /* l'attribut hidden doit TOUJOURS gagner (sinon un display:flex le neutralise) */
 [hidden]{display:none !important}
 /* footer mini des pages de travail (création) : une ligne discrète, pas un pavé */

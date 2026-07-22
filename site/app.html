@@ -108,14 +108,16 @@
       </div>
       <div class="btn-row">
         <button class="secondary" id="buildStop" hidden onclick="stopBuild()">Arrêter la construction</button>
+        <button class="secondary" id="pvToggle" hidden onclick="togglePv()">Voir le workflow</button>
         <button class="primary" id="buildDeploy" hidden onclick="finishToStudio()">Ouvrir le déploiement</button>
       </div>
     </div>
     <div class="studio">
       <div class="studio-left">
         <div id="buildChat" class="chatwrap"></div>
+        <div id="buildChips" class="asst-chips"></div>
         <div class="chatbar">
-          <textarea id="buildMsg" rows="2" placeholder="Un changement, ou une clé demandée…"
+          <textarea id="buildMsg" rows="2" placeholder="Une question (« comment ça marche ? ») ou un changement (« ajoute Slack »)…"
             oninput="autoGrow(this)"
             onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();buildChatSend();}"></textarea>
           <button class="mic-btn" type="button" data-voice="buildMsg" aria-label="Dicter à la voix">
@@ -822,7 +824,8 @@ function resetBuildStudio(first){
   setPreviewTab(false);
   if($('buildStop')) $('buildStop').hidden=false;
   setChatLocked(true);    // chat verrouillé pendant la construction
-  if(first){ addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
+  exitConv();             // construction : on quitte le mode conversation central
+  if(first){ window._modifCount=0; addBubble('user', $('ask').value.trim()||'Construire mon automatisation'); }
   // PAS de re-collage du plan ici : il vient d'être validé à l'étape d'avant, le
   // réafficher noyait le chat sous un pavé de texte (retour de test du 18/07).
   addBubble('ai','C\'est parti, je construis votre automatisation. Le temps varie selon sa complexité — laissez tourner, vous pouvez même naviguer ailleurs sans l\'interrompre. Le détail est dans « Progression », à droite, et vous pourrez me demander des changements dès qu\'elle sera prête.');
@@ -874,12 +877,12 @@ function buildChatSend(){
   if(!_buildDone){ toast('Patientez : vous pourrez demander des changements dès que l\'automatisation est prête.'); return; }
   const t=$('buildMsg').value.trim(); if(!t) return;
   $('buildMsg').value=''; addBubble('user', t);
-  chatModify(t);
+  asstRoute(t);   // décide : EXPLIQUER (gratuit) ou MODIFIER (moteur)
 }
 // verrouille/déverrouille la zone de chat selon l'état (construction en cours = verrouillé)
 function setChatLocked(locked){
   const m=$('buildMsg'); if(m){ m.disabled=!!locked;
-    m.placeholder = locked ? 'Disponible dès que c\'est prêt…' : 'Un changement, ou une clé demandée…'; }
+    m.placeholder = locked ? 'Disponible dès que c\'est prêt…' : 'Une question (« comment ça marche ? ») ou un changement…'; }
   document.querySelectorAll('.chatbar button, .chatbar .mic-btn').forEach(b=>{ b.disabled=!!locked; b.style.opacity=locked?'.5':''; });
 }
 function finishToStudio(){ if(window._buildResult) showResult(window._buildResult, {modified:window._isModify}); }
@@ -934,6 +937,7 @@ function resetBuildProgress(title){
   setPreviewTab(false);
   if($('buildStop')) $('buildStop').hidden=false;
   setChatLocked(true);    // chat verrouillé pendant l'ajustement
+  exitConv();             // ajustement en cours : on quitte le mode conversation central
 }
 async function runChatModify(instr, answers){
   const base=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
@@ -1044,11 +1048,172 @@ function backToChat(){
   }
   // run repris (aucun historique de chat) -> on amorce avec le contexte
   if(!$('buildChat').children.length){
-    addBubble('ai','Voici « '+(window._runName||'votre automatisation')+' ». Dites-moi ce que vous voulez changer, ou une clé API à ajouter (ex : « ajoute ma clé de scraping pour l\'étape Extraire »), je l\'applique et je re-vérifie.');
+    addBubble('ai','Voici « '+(window._runName||'votre automatisation')+' ». Posez-moi une question pour comprendre comment elle marche, ou demandez un changement (ex : « ajoute une copie sur Slack ») — je l\'applique et je re-vérifie.');
   } else {
-    addBubble('ai','On continue. Dites-moi le changement ou la clé à ajouter, je l\'applique et je re-vérifie.');
+    addBubble('ai','On continue. Une question sur son fonctionnement, ou un changement à appliquer ?');
   }
-  setTimeout(()=>{ if($('buildMsg')){ $('buildMsg').focus(); } }, 60);
+  enterConv();   // mode conversation central + puces de suggestion
+  setTimeout(()=>{ if($('buildMsg')) $('buildMsg').focus({preventScroll:true}); window.scrollTo(0,0); }, 60);
+}
+
+// ── ASSISTANT DE FIN DE CRÉATION ─────────────────────────────────────────────
+// Le chat ne fait plus QUE modifier : il EXPLIQUE aussi l'automatisation. Les
+// explications sont construites depuis le workflow lui-même (aucun appel au moteur
+// -> GRATUIT et instantané). Seules les MODIFICATIONS (et, plus tard, les questions
+// libres à l'IA côté Loeis) coûtent des crédits. C'est le meilleur compromis coût :
+// ~80 % des « comment ça marche ? » sont couverts sans dépenser un token.
+const ASSIST_LIMITS={ softModif:15, freeQA:5 };   // réglables : seuil d'alerte modifs, plafond futur des questions libres IA
+const ASST_CHIPS=[
+  {t:'Comment ça marche ?',            topic:'overview'},
+  {t:'À quoi sert chaque étape ?',     topic:'steps'},
+  {t:'Qu\'est-ce que je dois brancher ?', topic:'connect'},
+  {t:'Quand ça se déclenche ?',        topic:'when'}
+];
+function _asstNorm(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''); }
+function _wfNow(){ return (window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow)||null; }
+function _modsNow(wf){
+  const m=(window._result&&window._result.modules)||(window._buildResult&&window._buildResult.modules);
+  return (m&&m.length)?m:describeMods(wf||_wfNow()||{});
+}
+// entrée/sortie du mode CONVERSATION central (chat large et centré + puces de suggestion)
+function enterConv(){ if($('p5')) $('p5').classList.add('conv'); if($('pvToggle')) $('pvToggle').hidden=false; _renderAsstChips(); }
+function exitConv(){ const p=$('p5'); if(p){ p.classList.remove('conv'); p.classList.remove('showpv'); }
+  if($('pvToggle')){ $('pvToggle').hidden=true; $('pvToggle').textContent='Voir le workflow'; }
+  const b=$('buildChips'); if(b) b.innerHTML=''; }
+// aperçu du workflow à la demande (masqué par défaut en conversation pour garder le chat central)
+function togglePv(){
+  const p=$('p5'); if(!p) return; const on=p.classList.toggle('showpv');
+  if($('pvToggle')) $('pvToggle').textContent=on?'Masquer le workflow':'Voir le workflow';
+  if(on){ const bw=_wfNow(), bd=window._buildResult||window._result;
+    if(bw&&bw.nodes){ try{ renderGraph(bw, (bd&&bd.exec)||[], (bd&&bd.modules&&bd.modules.length)?bd.modules:describeMods(bw), 'buildGraph'); }catch(e){} } }
+}
+function _renderAsstChips(){
+  const box=$('buildChips'); if(!box) return;
+  if(!_buildDone || !_wfNow()){ box.innerHTML=''; return; }   // pas de puces tant que rien n'est prêt
+  box.innerHTML='<span class="asst-chips-lbl">Une question ?</span>'
+    +ASST_CHIPS.map(c=>'<button type="button" class="asst-chip" onclick="explainChip(\''+c.topic+'\')">'+esc(c.t)+'</button>').join('');
+}
+function explainChip(topic){
+  const c=ASST_CHIPS.find(x=>x.topic===topic);
+  addBubble('user', c?c.t:'Explique-moi');
+  explainFree(topic);
+}
+// ── ROUTAGE D'INTENTION : question -> explication (gratuit) ; changement -> modif (moteur)
+function _looksLikeQuestion(t){
+  if(/\?\s*$/.test(String(t).trim())) return true;
+  const s=_asstNorm(t);
+  return /^(comment|pourquoi|c'?est quoi|qu'?est|a quoi|quand|ou\b|combien|explique|expliqu|est-ce|peux-tu (m'|me )?(expliqu|dire|montrer)|je (ne )?comprend|dis-moi (comment|pourquoi|a quoi|ce que|quand)|ca (marche|fonctionne) comment|ca fait quoi|il (sert|fait) a quoi|a quoi (ca|il|elle) sert)/.test(s);
+}
+function _looksLikeChange(t){
+  const s=_asstNorm(t);
+  return /\b(ajoute|rajoute|change|remplace|met(s| )|enleve|supprime|retire|modifie|renomme|deplace|configure|regle|passe (a|en)|utilise plutot|au lieu de|a la place|envoie (plutot|aussi)|mets? a jour|corrige|ajouter|changer|supprimer|enlever|remplacer)\b/.test(s);
+}
+function asstRoute(t){
+  const q=_looksLikeQuestion(t), c=_looksLikeChange(t);
+  if(q && !c){ explainFree(explainTopic(t)); return; }   // pure question -> gratuit
+  if(q && c){ asstDisambiguate(t); return; }              // les deux -> on demande (évite une modif involontaire payante)
+  _modifFromChat(t);                                       // défaut = modification (comportement historique préservé)
+}
+function asstDisambiguate(t){
+  window._asstPending=t;
+  addBubbleHTML('ai','Vous voulez que je <b>modifie</b> l\'automatisation, ou que je vous <b>explique</b> ce point ?'
+    +'<div class="asst-chips" style="margin-top:8px">'
+    +'<button type="button" class="asst-chip" onclick="asstResolve(\'mod\')">La modifier</button>'
+    +'<button type="button" class="asst-chip" onclick="asstResolve(\'exp\')">Me l\'expliquer</button></div>');
+}
+function asstResolve(kind){
+  const t=window._asstPending||''; window._asstPending='';
+  if(kind==='mod') _modifFromChat(t); else explainFree(explainTopic(t));
+}
+// MODIFICATION depuis le chat : on ne bloque pas (chaque ajustement améliore le
+// livrable), mais on prévient gentiment au-delà d'un seuil (garde-fou coût léger).
+function _modifFromChat(t){
+  window._modifCount=(window._modifCount||0)+1;
+  if(window._modifCount===ASSIST_LIMITS.softModif){
+    addBubble('ai','On a déjà pas mal ajusté cette automatisation. Vous pouvez continuer sans souci — mais si elle vous convient, pensez à la déployer ; et pour un très gros changement, repartir d\'une nouvelle demande donne souvent un meilleur résultat.');
+  }
+  chatModify(t);
+}
+// ── EXPLICATIONS (100 % construites depuis le workflow, aucun appel moteur) ────
+function explainTopic(t){
+  const s=_asstNorm(t);
+  if(/(branch|connect|compte|cle |cles|api|installer|autoris|token|identifiant)/.test(s)) return 'connect';
+  if(/(quand|horaire|heure|declench|se lance|frequence|planifi|souvent|matin)/.test(s)) return 'when';
+  if(/(etape|chaque|detail|a quoi (sert|servent)|que fait|fait quoi|role)/.test(s)) return 'steps';
+  return 'overview';
+}
+function explainFree(topic){
+  addBubble('ai', _explainText(topic||'overview'));
+}
+function _explainText(topic){
+  const wf=_wfNow();
+  if(!wf||!(wf.nodes||[]).length) return 'Construisez d\'abord l\'automatisation, ensuite je vous explique tout ici.';
+  if(topic==='steps')   return explainSteps(wf);
+  if(topic==='connect') return explainConnect(wf);
+  if(topic==='when')    return explainWhen(wf);
+  return explainOverview(wf);
+}
+function _triggerText(wf){
+  const n=(wf.nodes||[]).find(x=>/trigger|cron|webhook|schedule|interval/i.test(x.type||''));
+  if(!n) return 'Elle se lance à la demande (pas de déclencheur automatique détecté).';
+  const t=(n.type||'').toLowerCase();
+  if(t.includes('schedule')||t.includes('cron')||t.includes('interval')){ const h=_scheduleHuman(n); return 'Elle se déclenche toute seule '+(h||'selon l\'horaire réglé')+'.'; }
+  if(t.includes('webhook')) return 'Elle se déclenche quand un autre outil l\'appelle (webhook) — pratique pour réagir à un événement extérieur.';
+  if(t.includes('manual'))  return 'Elle se lance quand vous cliquez sur « Exécuter » (déclenchement manuel).';
+  if(t.includes('email')||t.includes('gmailtrigger')) return 'Elle se déclenche à la réception d\'un e-mail.';
+  return 'Elle se déclenche automatiquement.';
+}
+function _scheduleHuman(n){
+  try{
+    const p=n.parameters||{};
+    const r=p.rule&&p.rule.interval&&p.rule.interval[0];
+    if(r){
+      if(r.field==='hours'||r.hoursInterval)   return 'toutes les '+(r.hoursInterval||r.value||1)+' heure(s)';
+      if(r.field==='minutes'||r.minutesInterval) return 'toutes les '+(r.minutesInterval||r.value||1)+' minute(s)';
+      if(r.field==='weeks')  return 'chaque semaine';
+      if(r.field==='days'||r.triggerAtHour!=null){ const h=r.triggerAtHour; const m=r.triggerAtMinute||0; return 'chaque jour'+(h!=null?(' vers '+h+'h'+(m?String(m).padStart(2,'0'):'')):''); }
+    }
+    const tt=p.triggerTimes&&p.triggerTimes.item&&p.triggerTimes.item[0];
+    if(tt && tt.hour!=null) return 'chaque jour vers '+tt.hour+'h'+(tt.minute?String(tt.minute).padStart(2,'0'):'');
+  }catch(e){}
+  return '';
+}
+function explainOverview(wf){
+  const mods=_modsNow(wf), svcs=connectorsOf(wf);
+  let s='Voici l\'idée de « '+(window._runName||wf.name||'votre automatisation')+' » :\n';
+  s+='\n① Départ — '+_triggerText(wf);
+  const body=mods.filter(m=>!/declench|point de depart|recoit le declenchement/i.test(_asstNorm(m.desc)));
+  if(body.length) s+='\n② Ce qu\'elle fait — '+body.map(m=>String(m.desc).replace(/\.$/,'')).join(' ; ')+'.';
+  if(svcs.length) s+='\n③ Services connectés — '+svcs.join(', ')+'.';
+  s+='\n\nJe peux détailler chaque étape, ou appliquer un changement — dites-moi.';
+  return s;
+}
+function explainSteps(wf){
+  const mods=_modsNow(wf);
+  return 'Le rôle de chaque étape :\n\n'+mods.map((m,i)=>(i+1)+'. '+(m.name||'Étape')+' — '+m.desc).join('\n');
+}
+function explainConnect(wf){
+  const plan=window._credPlan;
+  if(plan){
+    const need=[...(plan.oauth||[]),...(plan.apikey||[])];
+    if(!need.length && !(plan.other||[]).length) return 'Bonne nouvelle : cette automatisation ne demande aucun compte à brancher. Vous pouvez la déployer directement.';
+    let s='Ce que vous devez brancher :\n';
+    need.forEach(c=>{ s+='\n• '+(c.label||c.type); const st=SVC_STEPS[c.label]; if(st) s+=' — '+st[0].charAt(0).toLowerCase()+st[0].slice(1); });
+    if((plan.other||[]).length) s+='\n• '+plan.other.map(c=>c.type).join(', ');
+    s+='\n\nTout se règle dans « Vos comptes » puis « Déployer » (en bas de l\'écran de résultat).';
+    return s;
+  }
+  const svcs=connectorsOf(wf);
+  if(!svcs.length) return 'Cette automatisation n\'a besoin d\'aucun compte externe : rien à brancher.';
+  return 'Services à connecter : '+svcs.join(', ')+'. Les branchements se font dans la partie déploiement — je vous guide pas à pas si besoin.';
+}
+function explainWhen(wf){
+  const base=_triggerText(wf);
+  const n=(wf.nodes||[]).find(x=>/trigger|cron|webhook|schedule|interval/i.test(x.type||''));
+  const t=n?(n.type||'').toLowerCase():'';
+  if(t.includes('schedule')||t.includes('cron')||t.includes('interval'))
+    return base+'\n\nVous voulez changer le moment ou la fréquence ? Dites-le simplement (ex : « passe à 18h » ou « une fois par semaine »), je l\'applique.';
+  return base+'\n\nVous voulez changer la façon dont elle démarre ? Dites-le-moi, je l\'ajuste.';
 }
 
 // ── Clés demandées DANS le chat, étape par étape (accessible pendant ET après déploiement)
@@ -1425,6 +1590,7 @@ async function poll(job, seq){
     if(isMod && window._chatFromBuild){
       const wasResumed=window._resumedFromActive; window._resumedFromActive=false;
       window._isModify=false; window._chatFromBuild=false; _buildDone=true;
+      enterConv();   // ajustement fini : on revient au chat central + puces
       // ajustement REPRIS mais le job a été perdu (serveur redémarré) : l'ajustement
       // n'a pas abouti, on revient calmement au workflow au lieu d'un message alarmant
       if(d.error && wasResumed){
@@ -1477,7 +1643,8 @@ async function poll(job, seq){
       setTimeout(()=>renderGraph(d.workflow, d.exec||[], d.modules||[], 'buildGraph'), 40);
     }
     $('buildDeploy').hidden=false;
-    addBubble('ai','C\'est prêt et vérifié. Ouvrez le déploiement quand vous voulez, ou dites-moi un changement.');
+    addBubble('ai','C\'est prêt et vérifié. Vous pouvez me demander comment elle marche, la modifier, ou ouvrir le déploiement quand vous voulez.');
+    enterConv();   // création finie : chat central + puces de suggestion
     if(!window._keysAsked){ window._keysAsked=true; askKeysInChat(d.workflow); }  // (déjà demandées en aperçu ? on ne redouble pas)
     if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>chatModify(q), 400); }
   }
