@@ -158,7 +158,7 @@
         <!-- « Livrer au client » (export sans credentials + checklist de revente) masqué
              pour l'instant — fonction exportClient conservée pour plus tard (21/07) -->
         <a class="link-btn" id="dlClient" href="#" onclick="exportClient(event)" hidden>Livrer au client</a>
-        <button class="link-btn" onclick="toggleGuide()">Aide au branchement</button>
+        <button class="link-btn" id="guideBtn" hidden onclick="toggleGuide()">Aide au branchement</button>
         <button class="secondary" onclick="backToChat()">Modifier ou poser une question</button>
         <button class="secondary" id="repairBtn" hidden onclick="repairReal()">Vérifier et réparer</button>
         <button class="primary" id="deployTop" onclick="document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'})">Déployer</button>
@@ -2060,8 +2060,12 @@ function showResult(d, opts){
   renderGraph(d.workflow||{}, d.exec||[], mods);
   const blob=new Blob([JSON.stringify(d.workflow||{},null,1)],{type:'application/json'});
   $('dl').href=URL.createObjectURL(blob);
-  $('guide').innerHTML=mdLite(d.guide||'');
-  $('guide').hidden = true;   // replié par défaut, s'ouvre via « Guide »
+  // « Aide au branchement » : visible SEULEMENT si le moteur a fourni un vrai guide de
+  // branchement. Sinon le bouton ouvrait un panneau vide (« ne fait rien ») -> on le cache.
+  const hasGuide = !!(d.guide && String(d.guide).trim());
+  $('guide').innerHTML = hasGuide ? mdLite(d.guide) : '';
+  $('guide').hidden = true;   // replié par défaut, s'ouvre via « Aide au branchement »
+  if($('guideBtn')) $('guideBtn').hidden = !hasGuide;
 }
 function toggleGuide(){ $('guide').hidden=!$('guide').hidden; }
 
