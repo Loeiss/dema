@@ -159,7 +159,7 @@
              pour l'instant — fonction exportClient conservée pour plus tard (21/07) -->
         <a class="link-btn" id="dlClient" href="#" onclick="exportClient(event)" hidden>Livrer au client</a>
         <button class="link-btn" onclick="toggleGuide()">Aide au branchement</button>
-        <button class="secondary" onclick="backToChat()">Revenir à la conversation</button>
+        <button class="secondary" onclick="backToChat()">Modifier ou poser une question</button>
         <button class="secondary" id="repairBtn" hidden onclick="repairReal()">Vérifier et réparer</button>
         <button class="primary" id="deployTop" onclick="document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'})">Déployer</button>
       </div>
@@ -171,16 +171,9 @@
           <p class="muted" style="margin:8px 0 0;font-size:14px" id="resDesc">Elle a été exécutée réellement dans notre environnement de test.</p>
           <div id="modBanner" class="notice" style="display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"></div>
         </div>
-        <div id="modifyPanel" class="card" style="margin:0">
-          <b style="font-size:15px">Dites-nous ce que vous voulez changer</b>
-          <p class="small" style="margin:4px 0 10px">On l'applique, on complète les champs, et on re-vérifie.</p>
-          <textarea id="modifyText" rows="3" placeholder="Exemple : ajoute une copie sur Slack · change l'horaire pour 18h."></textarea>
-          <div id="modifyQuestions" style="margin-top:12px"></div>
-          <div style="margin-top:12px" class="btn-row">
-            <button id="modifyBtn" class="primary" onclick="applyModify()">Envoyer</button>
-          </div>
-          <div id="modifyDiag" style="margin-top:14px"></div>
-        </div>
+        <!-- Le formulaire « Dites-nous ce que vous voulez changer » a été retiré : les
+             modifications ET les questions passent désormais par la conversation centrale
+             (bouton « Modifier ou poser une question » ci-dessus). -->
         <div id="substancePanel" class="card" style="margin:14px 0 0;background:var(--accent-soft)" hidden></div>
         <div id="guide" class="notice" style="white-space:pre-wrap;margin-top:14px;max-height:340px;overflow:auto" hidden></div>
       </div>
@@ -1977,7 +1970,6 @@ function showResult(d, opts){
   opts = opts || {};
   show(6);
   $('repairBtn').hidden = !window._imported;            // visible seulement pour un import (un build est déjà vérifié pendant la construction)
-  openModify();                                          // le panneau « que voulez-vous changer ? » est TOUJOURS ouvert : demander un changement est le geste normal ici
   const keepId = (d && d.id) || (window._result && window._result.id);
   window._result = Object.assign({}, d, keepId ? {id:keepId} : {});
   if('source' in d) window._source = d.source;          // persiste à travers les modifs
@@ -2298,55 +2290,8 @@ async function verifyOnN8n(){
 
 // ---- Modifier une automatisation existante ----
 let modQDefs=[];
-async function openModify(){
-  const p=$('modifyPanel'); p.hidden=false;
-  $('modifyQuestions').innerHTML=''; modQDefs=[]; $('modifyText').value='';
-  $('modifyBtn').textContent='Envoyer'; $('modifyBtn').setAttribute('onclick','applyModify()');
-  // 1) analyser l'état réel du workflow et l'afficher
-  $('modifyDiag').innerHTML='<span class="spin"></span> Analyse de votre automatisation...';
-  const d=await api('diagnose',{workflow:(window._result&&window._result.workflow)||{}});
-  // BRUIT CONNU filtré : « modelId doit être un resourceLocator » sort sur quasi chaque
-  // build, et le reheal moteur le répare de toute façon à la livraison/au déploiement.
-  // L'afficher n'apportait que du doute (retour du 19/07) — signalé à Loeis pour le
-  // corriger à la source côté générateur.
-  const iss=(d.issues||[]).filter(i=>!/doit être un resourceLocator/i.test(i.text||''));
-  const grp={remplir:[],connecter:[],structure:[]};
-  iss.forEach(i=>grp[i.type||'structure'].push(i.text));
-  const fixable=grp.remplir.length+grp.structure.length;
-  let html='';
-  // Ce que Fluxo peut corriger tout seul (champs, structure) — en langage HUMAIN
-  if(fixable){
-    // AUCUNE liste technique visible (retour du 18/07 : « incompréhensible, ne sert à
-    // rien ») : une phrase simple + le bouton. Le détail vit replié, pour les curieux.
-    const n=grp.structure.length+grp.remplir.length;
-    const s=n>1?'s':'';
-    html+='<b style="font-size:15px">'+n+' petit'+s+' réglage'+s+' interne'+s+' détecté'+s+'</b>'
-      +'<p class="small" style="margin:4px 0 10px">Rien que vous ayez à comprendre ou à faire : on corrige et on re-vérifie pour vous.</p>'
-      +'<button onclick="auditFix()">Corriger automatiquement</button>'
-      +'<details style="margin-top:10px"><summary class="small" style="cursor:pointer;color:var(--muted)">Voir le détail technique</summary>'
-      +'<ul class="clean small" style="margin:8px 0 0;color:var(--muted)">'
-      +[...grp.structure, ...grp.remplir].map(t=>'<li>'+esc(humanizeIssue(t)||t)+'</li>').join('')
-      +'</ul></details>';
-  } else {
-    html+='<b class="ok">✓ Structure et champs complets, rien à corriger ici.</b>';
-  }
-  // Le groupe « à connecter dans n8n » n'est PLUS affiché ici : la carte « Vos comptes »,
-  // juste en dessous, dit déjà la même chose — le doublon créait de la confusion, et un
-  // nœud HTTP y était marqué « compte à connecter » sans que ça ait de sens (test du 18/07).
-  $('modifyDiag').innerHTML=html;
-}
-// textes techniques du diagnostic -> phrases compréhensibles par un non-technicien
-function humanizeIssue(t){
-  t=String(t||'').replace(/\\u([0-9a-fA-F]{4})/g,(m,h)=>String.fromCharCode(parseInt(h,16)));   // décode les é échappés
-  let m;
-  if((m=t.match(/expression référence \$\('(.+?)'\)/))) return 'Une étape fait référence à « '+m[1]+' » qui n\'existe plus dans l\'automatisation — on la recâble.';
-  if((m=t.match(/champ requis[^:]*:?\s*(\S+)/i))) return 'Un champ obligatoire est resté vide — on le complète.';
-  if(/code vide/i.test(t)) return 'Une étape de traitement est vide — on écrit son contenu.';
-  if(/n(œ|oe)ud inventé|type inconnu/i.test(t)) return 'Une étape utilise un module qui n\'existe pas — on la remplace par le bon.';
-  // du code, des accolades, du jargon ? -> null : la ligne sera REGROUPÉE en « réglage technique »
-  if(/[${}<>\\]|;|=>|typeVersion|json|node|\bid\b/i.test(t) || t.length>110) return null;
-  return t;
-}
+// (openModify / humanizeIssue retirés avec le formulaire de modification de l'étape 6 :
+//  les modifications ET les questions passent désormais par la conversation centrale.)
 // TRADUIT un changement décrit techniquement par le moteur (« Étape « X » :
 // queryParameters renseigné → {...} ») en une phrase claire. Renvoie null pour le
 // jargon pur (sendQuery/sendHeaders...) -> il sera regroupé en « réglages internes ».
@@ -2373,55 +2318,8 @@ function humanizeChange(t){
   if(/[{}<>\[\]]|→\s*\{|→\s*True|→\s*False|[a-z][A-Z]/.test(t)) return null;
   return t;   // phrase déjà lisible
 }
-// mode AUDIT : réparation INTERNE et déterministe -> on n'a RIEN à demander à
-// l'utilisateur (avant : des questions absurdes « quel modèle d'IA ? », « nom exact
-// du dossier ? » sans bonnes réponses — retour du 19/07)
-function auditFix(){
-  $('modifyText').value="Corrige tous les problèmes détectés et complète les champs manquants pour que l'automatisation soit parfaite et prête à tourner. Ne change rien d'autre : garde les choix existants (modèle d'IA, destinations, noms de dossiers et de feuilles) tels quels.";
-  modQDefs=[]; $('modifyQuestions').innerHTML='';
-  runModifyNow();
-}
-
-// étape 1 : demander des précisions si la modif est ambiguë
-async function applyModify(){
-  const instr=$('modifyText').value.trim();
-  if(instr.length<5){ toast('Décrivez la modification voulue.'); return; }
-  const base=(window._result && window._result.workflow);
-  if(!base){ toast('Aucune automatisation à modifier.'); return; }
-  $('modifyBtn').innerHTML='<span class="spin"></span>Analyse...';
-  const q=await api('modify-questions',{workflow:base, instruction:instr, known:_knownContext()});
-  const qs=filterModifyQuestions((q&&q.questions)||[], instr, base);   // enlève les questions déjà répondues / hors sujet
-  if(qs.length){
-    modQDefs=qs;
-    $('modifyQuestions').innerHTML='<p class="small" style="margin-bottom:6px">Une précision pour bien faire :</p>'
-      + qs.map((qq,i)=>optionBlock(qq,i,true)).join('')
-      + '<p class="small" style="margin-top:8px;color:var(--muted)">Vous ne savez pas quoi répondre ? Laissez vide et cliquez « Appliquer » : on garde vos réglages actuels.</p>';
-    $('modifyBtn').innerHTML='Appliquer et re-vérifier';
-    $('modifyBtn').setAttribute('onclick','runModifyNow()');
-  } else {
-    modQDefs=[]; $('modifyQuestions').innerHTML=''; runModifyNow();
-  }
-}
-// étape 2 : lancer la modification (avec les réponses éventuelles)
-async function runModifyNow(){
-  const instr=$('modifyText').value.trim();
-  let answers='';
-  if(modQDefs.length){
-    const r=collect('#modifyQuestions', modQDefs);
-    answers=Object.entries(r).map(([k,v])=>k+' : '+v).join(' ; ');
-  }
-  const base=(window._result && window._result.workflow);
-  const seq = (window._buildSeq = (window._buildSeq||0) + 1);   // même compteur que build : une opération plus récente supersède
-  window._isModify=true;
-  $('buildTitle').textContent='Modification en cours';
-  $('buildDesc').textContent='On applique votre changement et on vérifie la structure (connexions, champs, code). Cela ne prend que quelques secondes.';
-  show(5); resetBuildStudio(false); startTimer();
-  const d=await api('modify',{workflow:base, instruction:instr, answers, known:_knownContext()});
-  if(seq !== window._buildSeq) return;
-  window._job=d.job;
-  _saveActiveModify(d.job, false);   // ajustement (depuis le studio) survit aussi à la navigation
-  poll(d.job, seq);
-}
+// (auditFix / applyModify / runModifyNow retirés avec le formulaire de l'étape 6 : les
+//  modifications passent par la conversation — voir chatModify / runChatModify.)
 
 // reprise d'un run (depuis "Mes automatisations" ou la bannière), pas de tokens gâchés
 function allRuns(){ try{ return JSON.parse(localStorage.fluxo_runs||'[]'); }catch(e){ return []; } }
