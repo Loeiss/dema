@@ -188,19 +188,26 @@ function renderMain(){
     if(a && a.job && Date.now()-(a.ts||0) < 30*60*1000) activeBuild=a; }catch(e){}
   let draft=null; try{ const w=JSON.parse(localStorage.fluxo_wizard||'null');
     if(w && !w.done && (w.step||0)>=3 && Date.now()-(w.ts||0) < 7*24*3600*1000) draft=w; }catch(e){}
+  // même FORME de carte que les automatisations finies, avec un badge « En création »/
+  // « En construction » (couleur différente) et l'étape en cours. Clic = reprendre.
   let buildBanner='';
   if(activeBuild){
-    buildBanner='<div class="card" style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;background:var(--accent-soft);margin-bottom:18px">'
-      +'<span><span class="spin"></span> <b>'+esc(activeBuild.name||'Automatisation')+'</b> — en cours de création · étape : <b>Construction</b>.</span>'
-      +'<button class="primary" onclick="location.href=\'app.html\'">Voir l\'avancement</button></div>';
+    const nom=activeBuild.name||'Automatisation';
+    buildBanner='<div class="a-card a-card-progress" onclick="location.href=\'app.html\'">'
+      +'<div class="ic">'+esc((nom||'A')[0].toUpperCase())+'</div>'
+      +'<div style="display:flex;align-items:center;gap:8px;justify-content:space-between">'
+        +'<b>'+esc(nom)+'</b><span class="chip-progress">En construction</span></div>'
+      +'<div class="small" style="margin-top:4px"><span class="spin"></span> Étape : Construction</div>'
+      +'</div>';
   } else if(draft){
     const lbl=(draft.step>=5)?'Plan à valider (construction interrompue)':(draft.step===4?'Plan à valider':'Précisions à donner');
     const nom=draft.name || (draft.ask ? (draft.ask.charAt(0).toUpperCase()+draft.ask.slice(1,60)+(draft.ask.length>60?'…':'')) : 'Automatisation');
-    buildBanner='<div class="card" style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;background:var(--accent-soft);margin-bottom:18px">'
-      +'<span>✏️ <b>'+esc(nom)+'</b> — en cours de création · étape : <b>'+lbl+'</b></span>'
-      +'<div class="btn-row" style="gap:8px">'
-        +'<button class="ghost" onclick="discardDraft()" title="Supprimer définitivement cette automatisation en cours">🗑 Supprimer</button>'
-        +'<button class="primary" onclick="location.href=\'app.html\'">Reprendre</button></div>'
+    buildBanner='<div class="a-card a-card-progress" onclick="location.href=\'app.html\'">'
+      +'<button class="a-card-trash" onclick="event.stopPropagation();discardDraft()" title="Supprimer cette automatisation en cours">🗑</button>'
+      +'<div class="ic">'+esc((nom||'A')[0].toUpperCase())+'</div>'
+      +'<div style="display:flex;align-items:center;gap:8px;justify-content:space-between">'
+        +'<b>'+esc(nom)+'</b><span class="chip-progress">En création</span></div>'
+      +'<div class="small" style="margin-top:4px">Étape : '+esc(lbl)+'</div>'
       +'</div>';
   }
   b.innerHTML=
@@ -215,7 +222,7 @@ function renderMain(){
         +'<button class="mic-btn" type="button" data-voice="homeAsk" aria-label="Dicter à la voix"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>'
         +'<button class="primary" onclick="startFromHome()">Créer</button></span></div>'
     +'</div>'
-    +(buildBanner ? '<div class="sect-h">Automatisation en cours de création</div>'+buildBanner : '')
+    +(buildBanner ? '<div class="sect-h">Automatisation en cours de création</div><div class="card-grid" style="margin-bottom:24px">'+buildBanner+'</div>' : '')
     +(all.length
       ? '<div class="sect-h">Reprendre une automatisation</div><div class="card-grid">'+recent+'</div>'
         +(all.length>6?'<p class="small" style="margin-top:14px">'+all.length+' au total, toutes dans le panneau de gauche.</p>':'')
