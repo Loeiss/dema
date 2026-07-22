@@ -221,6 +221,19 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                 p["base"] = {"__rl": True, "mode": "id", "value": res["airtableBaseId"]}
             if _rl_empty(p.get("table")) and res.get("airtableTableId"):
                 p["table"] = {"__rl": True, "mode": "id", "value": res["airtableTableId"]}
+        # NOTION (S2.2) : databaseId/pageId vides remplis avec la base dorée « Fluxo
+        # Banc — Tâches » — même logique que Sheets/Slack. Convertit les conditionnels
+        # « Sortie notion, databaseId à connecter » (7 au run agents4) en exécutions
+        # RÉELLES jugées. Rempli seulement si la clé existe déjà sur le nœud.
+        if t.endswith(".notion"):
+            if "databaseId" in p and _rl_empty(p.get("databaseId")) \
+                    and res.get("notionDatabaseId"):
+                p["databaseId"] = {"__rl": True, "mode": "id",
+                                   "value": res["notionDatabaseId"]}
+            if "pageId" in p and _rl_empty(p.get("pageId")) \
+                    and res.get("notionParentPageId"):
+                p["pageId"] = {"__rl": True, "mode": "id",
+                               "value": res["notionParentPageId"]}
     return n_att
 
 

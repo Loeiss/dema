@@ -433,6 +433,33 @@ def test_folder_find_or_create():
     assert idem_fix.fix_folder_find_or_create(wf) == 0
 
 
+def test_notion_golden_fill():
+    """S2.2 : un nœud Notion à databaseId/pageId VIDE reçoit la base dorée au banc
+    (comme Sheets/Slack) — l'exécution devient jugeable au lieu de « à connecter ».
+    Une valeur déjà posée n'est JAMAIS écrasée ; clé absente -> rien d'ajouté."""
+    import live_verify as lv
+    lv._api = lambda *a, **k: ({}, 0)   # offline : pas d'inventaire vivant en test
+
+    res = (lv.GOLDEN.get("resources") or {})
+    assert res.get("notionDatabaseId"), "notionDatabaseId manquant dans golden_creds"
+
+    wf = {"nodes": [
+        _n("Sortie notion (exigée)", "n8n-nodes-base.notion",
+           {"resource": "databasePage", "operation": "create",
+            "databaseId": {"__rl": True, "mode": "list", "value": ""}}),
+        _n("Déjà réglé", "n8n-nodes-base.notion",
+           {"resource": "databasePage", "operation": "create",
+            "databaseId": {"__rl": True, "mode": "id", "value": "abc123"}}),
+        _n("Sans clé", "n8n-nodes-base.notion",
+           {"resource": "database", "operation": "search", "text": "x"})],
+        "connections": {}}
+    lv._attach_golden(wf, set())
+    p0 = wf["nodes"][0]["parameters"]
+    assert p0["databaseId"]["value"] == res["notionDatabaseId"]      # rempli
+    assert wf["nodes"][1]["parameters"]["databaseId"]["value"] == "abc123"  # intact
+    assert "databaseId" not in wf["nodes"][2]["parameters"]          # pas inventé
+
+
 def test_modify_delta_rules():
     """Règle du delta (Léo 22/07) : une modif ne re-questionne ni ne perd les valeurs
     non concernées. Cas canon : « ajoute une copie sur un Google Doc » sur un workflow

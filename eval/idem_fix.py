@@ -1843,6 +1843,19 @@ def fix_missing_output(wf: dict, ask: str, answers: str = "") -> int:
         -_d(n.get("name")),
         0 if (n.get("type") or "").lower().endswith(_PROD) else 1,
         n.get("name") or ""))[0]
+    # terminal = nœud de SERVICE (httpRequest sans compte, envoi...) : au banc il peut
+    # être désactivé « à connecter » -> tout ce qui pend derrière meurt (vu ag008 : la
+    # sortie ajoutée derrière un httpRequest Notion sans creds n'a jamais tourné). On
+    # remonte au producteur code/set DIRECT : même donnée, branche vivante.
+    if not (term.get("type") or "").lower().endswith(_PROD):
+        _tpreds = [s for s, cc in conns.items() for arr in (cc.get("main") or [])
+                   for l in (arr or []) if l and l.get("node") == term.get("name")]
+        _prod_preds = [next(n for n in nodes if n.get("name") == pr)
+                       for pr in _tpreds
+                       if any(n.get("name") == pr and (n.get("type") or "").lower()
+                              .endswith(_PROD) for n in nodes)]
+        if len(_prod_preds) == 1:
+            term = _prod_preds[0]
 
     emails = list(dict.fromkeys(re.findall(
         r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", f"{ask}\n{answers}")))

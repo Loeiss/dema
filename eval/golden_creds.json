@@ -65,6 +65,9 @@
     "airtableBaseId": "appcH2vjdpIVBiT8g",
     "airtableBaseName": "Sales CRM",
     "airtableTableId": "tblxR9fvVuOyhSA8d",
-    "airtableTableName": "Opportunities"
+    "airtableTableName": "Opportunities",
+    "notionDatabaseId": "321b3a80-c0a9-801b-9f57-eb3ecb50912a",
+    "notionDatabaseName": "Prospection CRM",
+    "notionParentPageId": "377b3a80-c0a9-8193-b791-f331332b3d19"
   }
 }
