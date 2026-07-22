@@ -267,6 +267,40 @@ def test_apify_call_declassified():
     assert mism == 0, f"{mism} incohérence(s) détecteur Apify sur corpus"
 
 
+def test_transcribe_endpoint_helpers():
+    """/api/transcribe (dictée Whisper) : mapping Content-Type -> extension, multipart
+    bien formé (fichier + model + language), et erreur propre si OPENAI_API_KEY absente."""
+    import importlib.util
+    import os as _os
+    spec = importlib.util.spec_from_file_location("srv_tr", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    # Content-Type -> (ext, mime) : webm par défaut, mp4 pour Safari
+    assert srv._audio_ext_mime("audio/webm;codecs=opus") == ("webm", "audio/webm")
+    assert srv._audio_ext_mime("audio/mp4") == ("mp4", "audio/mp4")
+    assert srv._audio_ext_mime("") == ("webm", "audio/webm")
+
+    # multipart : contient le fichier nommé, le modèle et la langue ; frontière cohérente
+    body, ct = srv._multipart_audio(b"\x00\x01BINARY", "audio/mp4", "fr")
+    assert ct.startswith("multipart/form-data; boundary=----fluxo")
+    b = ct.split("boundary=", 1)[1]
+    assert b.encode() in body and b'filename="audio.mp4"' in body
+    assert b'name="model"' in body and b"whisper-1" in body
+    assert b'name="language"' in body and b"fr\r\n" in body
+    assert b"\x00\x01BINARY" in body                      # octets bruts préservés
+    assert b.encode() not in b"\x00\x01BINARY"            # pas de collision de frontière
+
+    # sans clé -> erreur explicite (jamais de crash, jamais d'appel)
+    _prev = _os.environ.pop("OPENAI_API_KEY", None)
+    try:
+        text, err = srv._openai_transcribe(b"abc", "audio/webm", "fr")
+        assert text is None and err and "OPENAI_API_KEY" in err
+    finally:
+        if _prev is not None:
+            _os.environ["OPENAI_API_KEY"] = _prev
+
+
 def test_gate_off_reason():
     """Filet « exécuté et prouvé » (Léo 21/07 pt 1) : exec vide ou 100 % comptes -> raison
     nommée pour gate_off ; dès qu'un nœud a VRAIMENT produit -> None (pas de faux drapeau)."""
