@@ -102,9 +102,12 @@
 
   <div id="p5" hidden>
     <div class="studio-top">
-      <div style="display:flex;align-items:center;gap:12px">
-        <h3 style="font-size:18px;margin:0"><span class="spin" id="buildSpin"></span><span id="buildTitle">Construction</span></h3>
-        <span class="small" id="timer">0:00</span>
+      <div>
+        <div style="display:flex;align-items:center;gap:12px">
+          <h3 style="font-size:18px;margin:0"><span class="spin" id="buildSpin"></span><span id="buildTitle">Construction</span></h3>
+          <span class="small" id="timer">0:00</span>
+        </div>
+        <div id="buildSub" class="small" hidden style="color:var(--muted);margin-top:4px;max-width:520px"></div>
       </div>
       <div class="btn-row">
         <button class="secondary" id="buildStop" hidden onclick="stopBuild()">Arrêter la construction</button>
@@ -847,12 +850,26 @@ function smartName(prompt){
 function runName(){ return smartName($('ask').value); }
 // Écran Construction type studio (chat + Progression/Aperçu)
 let _logLines=[], _buildDone=false, _queuedChange='';
+// Bascule l'écran entre CRÉATION et MODIFICATION : en modif on masque le fil d'étapes
+// (sinon on croit repartir de zéro), on affiche un sous-titre explicite et on adapte les
+// libellés — pour qu'on voie clairement qu'on ajuste une automatisation DÉJÀ créée.
+function setBuildMode(isMod, name){
+  if($('steps')) $('steps').style.display = isMod ? 'none' : '';
+  if($('buildStop')) $('buildStop').textContent = isMod ? 'Arrêter la modification' : 'Arrêter la construction';
+  const sub=$('buildSub');
+  if(sub){
+    if(isMod){ sub.hidden=false;
+      sub.textContent='Modification de « '+(name||window._runName||'votre automatisation')+' » — on applique votre changement à une automatisation déjà créée et on re-vérifie, sans repartir de zéro.'; }
+    else { sub.hidden=true; sub.textContent=''; }
+  }
+}
 function resetBuildStudio(first){
   _logLines=[]; _buildDone=false; window._previewShown=false; window._keysAsked=false;
   window._realCosts=false; _pctNow=0; window._pctCeil=30; window._mileGen=window._mileVerif=false;
   if($('progfill')) $('progfill').style.width='0%';
   $('buildSpin').style.display='';
-  $('buildTitle').textContent=window._isModify?'Ajustement en cours':'Construction';   // un ajustement N'EST PAS une reconstruction (retour du 21/07)
+  $('buildTitle').textContent=window._isModify?'Modification en cours':'Construction';   // un ajustement N'EST PAS une reconstruction (retour du 21/07)
+  setBuildMode(window._isModify);
   $('buildDeploy').hidden=true; $('buildChat').innerHTML='';
   $('buildlog').innerHTML=''; $('buildGraph').innerHTML='';
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
@@ -966,7 +983,8 @@ function resetBuildProgress(title){
   _logLines=[]; _buildDone=false; window._previewShown=false; window._realCosts=false;
   _pctNow=0; window._pctCeil=30; window._mileGen=window._mileVerif=false;
   if($('progfill')) $('progfill').style.width='0%';
-  $('buildSpin').style.display=''; $('buildTitle').textContent=title||'Ajustement en cours';
+  $('buildSpin').style.display=''; $('buildTitle').textContent=title||'Modification en cours';
+  setBuildMode(true);   // écran clairement en mode « modification d'un workflow existant »
   $('buildlog').innerHTML='';
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
   ['cGen','cVerif','cFix','cTotal'].forEach(id=>{ if($(id)) $(id).textContent='…'; });
@@ -986,8 +1004,16 @@ async function runChatModify(instr, answers){
   let d;
   try{ d=await api('modify',{workflow:base, instruction:instr, answers:answers||'', known:_knownContext()}); }
   catch(e){ if(seq===window._buildSeq){ stopTimer(false); _buildDone=true; window._isModify=false; window._chatFromBuild=false;
-    $('buildSpin').style.display='none'; addBubble('ai','Le serveur n\'a pas répondu, réessayez dans un instant.'); } return; }
+    $('buildSpin').style.display='none'; enterConv(); addBubble('ai','Le serveur n\'a pas répondu, réessayez dans un instant.'); } return; }
   if(seq!==window._buildSeq) return;
+  // pas de job renvoyé -> on ne poll PAS dans le vide (sinon l'écran reste bloqué à l'infini)
+  if(!d || !d.job){
+    stopTimer(false); _buildDone=true; window._isModify=false; window._chatFromBuild=false;
+    $('buildSpin').style.display='none'; enterConv();
+    addBubble('ai', (d&&d.error) ? ('La modification n\'a pas pu démarrer : '+d.error+' Réessayez ou reformulez.')
+                                  : 'La modification n\'a pas pu démarrer. Votre automatisation n\'a pas été changée — réessayez.');
+    return;
+  }
   window._job=d.job;
   _saveActiveModify(d.job, true);   // l'ajustement survit à la navigation (lancé depuis le chat)
   poll(d.job, seq);
@@ -1115,6 +1141,7 @@ function _modsNow(wf){
 }
 // entrée/sortie du mode CONVERSATION central (chat large et centré + puces de suggestion)
 function enterConv(){ const p=$('p5'); if(p){ p.classList.add('conv'); p.classList.remove('building'); }
+  setBuildMode(false);   // conversation : fil d'étapes de nouveau visible, sous-titre modif retiré
   if($('pvToggle')) $('pvToggle').hidden=false; _renderAsstChips(); }
 // exitConv est appelé pile au démarrage d'un build/ajustement -> on marque aussi « building »
 // (le chat de gauche disparaît, la progression occupe le centre)
@@ -1348,18 +1375,26 @@ function gateSkip(){ window._n8nGateOk=true; $('n8nGate').hidden=true; build(); 
 // (les crédits ne partent qu'à la livraison), et on peut ajuster le plan puis relancer.
 function stopBuild(){
   if(_buildDone) return;
-  if(!confirm('Arrêter la construction en cours ?')) return;
+  const isMod=window._isModify;
+  if(!confirm(isMod?'Arrêter la modification en cours ?':'Arrêter la construction en cours ?')) return;
   const job=window._job;
   window._buildSeq=(window._buildSeq||0)+1;    // invalide la boucle de suivi en cours
   stopTimer(false); _buildDone=true;
-  $('buildSpin').style.display='none'; $('buildTitle').textContent='Arrêtée';
+  $('buildSpin').style.display='none';
   $('buildStop').hidden=true;
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
-  saveWizard({step:4, done:false});   // retour au Plan possible -> reste « en cours » sur Mes automatisations
-  // VRAI stop côté serveur (endpoint de Loeis, BRIEF_LEO.md tâche 1) : le build cesse
-  // de tourner — sans ça, on n'arrêtait que l'affichage et les tokens continuaient
+  // VRAI stop côté serveur (endpoint de Loeis, BRIEF_LEO.md tâche 1)
   if(job){ api('cancel',{job}).catch(()=>{}); }
-  // ON RESTE sur l'écran 5 avec un message CLAIR (avant : page vide — retour de Léo 21/07)
+  if(isMod){
+    // MODIFICATION annulée : le workflow d'origine est intact -> retour à la conversation
+    window._isModify=false; window._chatFromBuild=false;
+    enterConv();
+    addBubble('ai','Modification annulée — votre automatisation n\'a pas été changée. Dites-moi si vous voulez réessayer autrement.');
+    return;
+  }
+  // CONSTRUCTION arrêtée : on reste sur l'écran avec un message clair
+  $('buildTitle').textContent='Arrêtée';
+  saveWizard({step:4, done:false});   // retour au Plan possible -> reste « en cours » sur Mes automatisations
   if($('progfill')) $('progfill').style.width='0%';
   if($('progLabel')) $('progLabel').textContent='';
   if($('buildlog')) $('buildlog').innerHTML='<div class="notice" style="background:hsl(38 95% 92%)">'
@@ -1367,6 +1402,28 @@ function stopBuild(){
     +'<div class="small" style="margin-top:4px">Rien ne vous a été facturé. Vous pouvez ajuster le plan puis la relancer.</div>'
     +'<button class="primary" style="margin-top:10px" onclick="show(4)">Revenir au plan</button></div>';
   addBubble('ai','Construction arrêtée — rien ne vous a été facturé. Revenez au plan pour l\'ajuster, puis relancez quand vous voulez.');
+}
+// GARDE-FOU anti-blocage : quand un build/modif dépasse le délai raisonnable sans aboutir,
+// on arrête proprement et on l'explique (avant : l'écran tournait à l'infini).
+function pollTimedOut(job, seq){
+  if(seq!==undefined && seq!==window._buildSeq) return;
+  window._buildSeq=(window._buildSeq||0)+1;   // invalide la boucle
+  stopTimer(false); _buildDone=true; $('buildSpin').style.display='none';
+  if($('buildStop')) $('buildStop').hidden=true;
+  try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
+  if(job){ api('cancel',{job}).catch(()=>{}); }
+  const wasMod=window._isModify; window._isModify=false; window._chatFromBuild=false;
+  if(wasMod){
+    enterConv();
+    addBubble('ai','La modification prend anormalement longtemps et n\'a pas abouti — je n\'ai rien changé à votre automatisation. Réessayez, ou reformulez le changement plus simplement.');
+  } else {
+    $('buildTitle').textContent='À revoir';
+    if($('buildlog')) $('buildlog').innerHTML='<div class="notice" style="background:hsl(38 95% 92%)">'
+      +'<b>La construction n\'a pas abouti dans le temps imparti.</b>'
+      +'<div class="small" style="margin-top:4px">Réessayez depuis le plan — rien ne vous a été facturé.</div>'
+      +'<button class="primary" style="margin-top:10px" onclick="show(4)">Revenir au plan</button></div>';
+    addBubble('ai','La construction n\'a pas abouti (délai dépassé). Revenez au plan et relancez.');
+  }
 }
 
 // ── CRÉDITS ÉPUISÉS PENDANT LA CONSTRUCTION : on coupe pour de vrai et on pousse à recharger
@@ -1684,7 +1741,14 @@ async function poll(job, seq){
     showResult(d);
     if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>{ backToChat(); chatModify(q); }, 400); }
   }
-  else { _persistProgress(); setTimeout(()=>poll(job, seq),1500); }   // build en cours -> on mémorise le % (reprise sans reset)
+  else {
+    _persistProgress();
+    // GARDE-FOU anti-blocage : si ça n'aboutit pas au bout d'un temps anormal, on arrête et
+    // on le DIT (avant : l'écran tournait à l'infini). Une modif dépasse rarement ~3 min.
+    const elapsed=(Date.now()-_t0)/1000, limit=window._isModify?240:360;
+    if(elapsed>limit){ pollTimedOut(job, seq); return; }
+    setTimeout(()=>poll(job, seq),1500);   // build en cours -> on mémorise le % (reprise sans reset)
+  }
   }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job, seq),1500); }   // une erreur de rendu ne fige plus
 }
 function saveRun(d, opts){
@@ -1965,6 +2029,7 @@ function showResult(d, opts){
   window._runName=cleanName(window._runName||'Automatisation');
   const _cn=document.getElementById('crumbName'); if(_cn) _cn.textContent=window._runName;
   opts = opts || {};
+  setBuildMode(false);   // Résultat : on rétablit le fil d'étapes et on retire le sous-titre de modif
   show(6);
   $('repairBtn').hidden = !window._imported;            // visible seulement pour un import (un build est déjà vérifié pendant la construction)
   const keepId = (d && d.id) || (window._result && window._result.id);
