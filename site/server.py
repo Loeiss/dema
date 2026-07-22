@@ -673,19 +673,25 @@ def _multipart_audio(audio: bytes, content_type: str, lang: str,
     return body, f"multipart/form-data; boundary={boundary}"
 
 
-def _openai_transcribe(audio: bytes, content_type: str, lang: str) -> tuple:
-    """Transcrit l'audio brut via Whisper (API audio d'OpenAI). Renvoie (texte, None) ou
-    (None, message d'erreur). Appel PAYANT ; clé lue dans OPENAI_API_KEY (jamais en dur)."""
+def _transcribe(audio: bytes, content_type: str, lang: str) -> tuple:
+    """Transcrit l'audio brut via un fournisseur Whisper compatible OpenAI. PRÉFÈRE Groq
+    (gratuit, rapide, clé GROQ_API_KEY) puis OpenAI (OPENAI_API_KEY). Renvoie (texte, None)
+    ou (None, message d'erreur). Clés lues dans l'env, jamais en dur."""
     import ssl
     import urllib.error
     import urllib.request
-    key = os.environ.get("OPENAI_API_KEY", "")
-    if not key:
-        return None, ("transcription indisponible : OPENAI_API_KEY non configurée sur "
-                      "le serveur")
-    body, ct_header = _multipart_audio(audio, content_type, lang)
+    groq = os.environ.get("GROQ_API_KEY", "")
+    openai = os.environ.get("OPENAI_API_KEY", "")
+    if groq:
+        base, key, model = "https://api.groq.com/openai/v1", groq, "whisper-large-v3-turbo"
+    elif openai:
+        base, key, model = "https://api.openai.com/v1", openai, "whisper-1"
+    else:
+        return None, ("transcription indisponible : aucune clé configurée sur le serveur "
+                      "(GROQ_API_KEY ou OPENAI_API_KEY)")
+    body, ct_header = _multipart_audio(audio, content_type, lang, model=model)
     req = urllib.request.Request(
-        "https://api.openai.com/v1/audio/transcriptions", data=body, method="POST",
+        f"{base}/audio/transcriptions", data=body, method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": ct_header})
     try:
         raw = urllib.request.urlopen(
@@ -6334,7 +6340,7 @@ class H(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
         lang = "".join(c for c in (q.get("lang", ["fr"])[0] or "fr")[:5]
                        if c.isalnum()) or "fr"
-        text, err = _openai_transcribe(audio, self.headers.get("Content-Type", ""), lang)
+        text, err = _transcribe(audio, self.headers.get("Content-Type", ""), lang)
         if err:
             self._send({"ok": False, "error": err}, code=502)
         else:

@@ -291,14 +291,17 @@ def test_transcribe_endpoint_helpers():
     assert b"\x00\x01BINARY" in body                      # octets bruts préservés
     assert b.encode() not in b"\x00\x01BINARY"            # pas de collision de frontière
 
-    # sans clé -> erreur explicite (jamais de crash, jamais d'appel)
-    _prev = _os.environ.pop("OPENAI_API_KEY", None)
+    # sans AUCUNE clé -> erreur explicite (jamais de crash, jamais d'appel)
+    _po = _os.environ.pop("OPENAI_API_KEY", None)
+    _pg = _os.environ.pop("GROQ_API_KEY", None)
     try:
-        text, err = srv._openai_transcribe(b"abc", "audio/webm", "fr")
-        assert text is None and err and "OPENAI_API_KEY" in err
+        text, err = srv._transcribe(b"abc", "audio/webm", "fr")
+        assert text is None and err and ("OPENAI_API_KEY" in err or "GROQ_API_KEY" in err)
     finally:
-        if _prev is not None:
-            _os.environ["OPENAI_API_KEY"] = _prev
+        if _po is not None:
+            _os.environ["OPENAI_API_KEY"] = _po
+        if _pg is not None:
+            _os.environ["GROQ_API_KEY"] = _pg
 
 
 def test_gate_off_reason():
