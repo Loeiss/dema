@@ -27,9 +27,28 @@ SITE = pathlib.Path(__file__).parent
 EVAL = SITE.parent / "eval"
 DATA = SITE.parent / "data"
 sys.path.insert(0, str(EVAL))
-os.environ.setdefault("OPENROUTER_API_KEY",
-                      (SITE.parent / ".env").read_text()
-                      .split("OPENROUTER_API_KEY=")[1].split()[0])
+
+
+def _load_dotenv(path: pathlib.Path) -> None:
+    """Load local key/value settings when available, without overriding the shell.
+
+    Unit tests import this module without secrets and must therefore not depend on
+    a developer's ignored ``.env`` file. Production validates required settings
+    at process startup below, before opening the HTTP port.
+    """
+    if not path.exists():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key:
+            os.environ.setdefault(key, value.strip().strip("'\""))
+
+
+_load_dotenv(SITE.parent / ".env")
 
 from harness import extract_json, gen_openrouter, json_error  # noqa: E402
 from intake import (CONNECT_JSON_PROMPT, FREE_TEXT_RULE, MODIFY_Q_PROMPT,  # noqa: E402
@@ -6740,6 +6759,8 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        raise SystemExit("OPENROUTER_API_KEY absent : créez un fichier .env avant le démarrage.")
     port = int(os.environ.get("FLUXO_PORT", "8800"))
     # 127.0.0.1 par défaut : en production on reste DERRIÈRE nginx (jamais exposé en direct).
     # Mettre FLUXO_HOST=0.0.0.0 seulement si vraiment nécessaire (déconseillé).
