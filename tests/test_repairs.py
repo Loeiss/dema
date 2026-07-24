@@ -320,6 +320,20 @@ def test_openrouter_auth_failure_is_actionable():
     assert "OPENROUTER_API_KEY" in hint
 
 
+def test_live_candidate_requires_a_real_n8n_execution():
+    """Une barrière n8n indisponible ne vaut jamais une exécution sans erreur."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("srv_live_pick", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    wf = {"name": "candidate", "nodes": [], "connections": {}}
+    assert srv._best_live_candidate(None, wf, [], 0, None, []) is None
+    picked = srv._best_live_candidate(None, wf, [], 0, {"ran": True}, [])
+    assert picked and picked[0] == wf and picked[4] == 0
+
+
 def test_run_bounded_node_timeout():
     """Garde-fou par nœud (bug modify figé 22/07 sur un flux lent) : _run_bounded abandonne
     une fonction qui pend, sans bloquer le job, propage résultats et exceptions ; le statut

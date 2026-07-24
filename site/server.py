@@ -4663,6 +4663,8 @@ _SERVICE_HINTS = {
     "stripe": (".stripe", "api.stripe.com"),
     "slack": (".slack", "slack.com/api"),
     "notion": (".notion", "api.notion.com"),
+    "gmail": (".gmail", "gmail.googleapis.com"),
+    "google sheets": (".googlesheets", "sheets.googleapis.com"),
     "hubspot": (".hubspot", "hubapi.com"),
     "airtable": (".airtable", "api.airtable.com"),
     "telegram": (".telegram", "api.telegram.org"),
@@ -4693,6 +4695,22 @@ def _uncovered_services(ask_text: str, wf: dict) -> list:
         if re.search(r"\b" + kw, a) and not any(s in blob for s in sigs):
             missing.append(kw)
     return missing
+
+
+def _best_live_candidate(current, wf: dict, report: list, fixes: int,
+                         live: dict | None, live_bad: list):
+    """Keep only a candidate that was actually run by the real n8n gate.
+
+    A disabled gate is an unknown result, not a zero-error execution.  Treating it
+    as a winner used to let an older, semantically unrelated candidate replace the
+    best local build at the end of a job.
+    """
+    if not isinstance(live, dict) or not live.get("ran"):
+        return current
+    candidate = (wf, report, fixes, live, len(live_bad))
+    if current is None or candidate[4] < current[4]:
+        return candidate
+    return current
 
 
 def _slot_inventory(wf: dict) -> list:
@@ -5710,8 +5728,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 # parmi les candidats verts au build, on retient celui qui a le MOINS
                 # d'échecs en exécution réelle — preuve d'idempotence INCLUSE (un
                 # candidat non idempotent ne peut pas gagner face à un candidat prouvé)
-                if _gold is None or len(live_bad) < _gold[4]:
-                    _gold = (wf, report, fixes, lvr, len(live_bad))
+                _gold = _best_live_candidate(_gold, wf, report, fixes, lvr, live_bad)
                 if not live_bad:
                     if lvr and lvr.get("ran"):
                         n_ok = sum(1 for x in lvr.get("nodes") or []
