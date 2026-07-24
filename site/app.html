@@ -383,10 +383,12 @@ document.querySelectorAll('.step').forEach(s=>{
   s.addEventListener('click', ()=>{
     const k=+s.dataset.s;
     if(k===7){
-      // « Ajuster » : dès qu'une automatisation existe. Une opération en cours -> sa progression.
+      // « Ajuster » : dès qu'une automatisation existe -> la CONVERSATION. On ne montre la
+      // progression QUE si un job tourne vraiment (avant : run rouvert -> _buildDone encore
+      // faux -> écran Construction vide sans rien de lancé).
       const res=(window._result&&window._result.workflow)?window._result:window._buildResult;
       if(!(res && res.workflow)) return;
-      if(!_buildDone){ show(5); return; }
+      if(!_buildDone && window._job){ show(5); return; }
       window._result=window._result||res; window._buildResult=res; backToChat();
       return;
     }
