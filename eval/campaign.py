@@ -106,6 +106,11 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         corpus_path: pathlib.Path = CORPUS, state_path: pathlib.Path = STATE,
         results_path: pathlib.Path = RESULTS, split: str | None = None,
         ai_answers: bool = False) -> None:
+    # Les campagnes de curriculum s'isolent dans eval/results/<nom>. Créer les
+    # parents avant le premier résultat évite qu'un build terminé reste bloqué au
+    # moment même où il devrait devenir une leçon persistante.
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    results_path.parent.mkdir(parents=True, exist_ok=True)
     corpus = load_corpus(corpus_path, split)
     done: set[str] = set()
     spent = 0.0

@@ -56,6 +56,17 @@ def test_campaign_filters_dev_without_touching_holdout(tmp_path):
     assert [row["id"] for row in campaign.load_corpus(corpus, "holdout")] == ["holdout"]
 
 
+def test_campaign_creates_isolated_result_directories(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text('{"id":"dev","prompt":"A","split":"dev"}\n')
+    state = tmp_path / "nested" / "state.json"
+    results = tmp_path / "nested" / "results.jsonl"
+    monkeypatch.setattr(campaign, "load_corpus", lambda *_: [])
+    campaign.run(0, False, corpus_path=corpus, state_path=state,
+                 results_path=results, split="dev")
+    assert state.parent.is_dir() and results.parent.is_dir()
+
+
 def test_document_case_requires_business_roles_and_execution():
     case = {
         "id": "x",
