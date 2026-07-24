@@ -206,8 +206,12 @@ def _has_human_approval_gate(workflow: dict[str, Any]) -> bool:
     }
     if not approval_nodes:
         return False
-    if any(any(term in _node_text(node) for term in strong_terms) for node in nodes):
-        return True
+    # Un mot tel que « approuver » dans le corps d'un email n'est PAS une réponse
+    # humaine. Seule une opération qui attend explicitement la réponse le prouve.
+    for node in nodes:
+        operation = str((node.get("parameters") or {}).get("operation") or "").lower()
+        if any(term in operation for term in strong_terms):
+            return True
 
     neighbours: dict[str, set[str]] = defaultdict(set)
     for source, outputs in (workflow.get("connections") or {}).items():

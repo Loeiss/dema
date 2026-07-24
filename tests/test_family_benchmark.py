@@ -405,7 +405,11 @@ def test_approval_notification_without_response_gate_is_not_human_approval():
     wf = {
         "nodes": [
             _node("Préparer approbation", "n8n-nodes-base.code"),
-            _node("Notifier pour approbation", "n8n-nodes-base.gmail"),
+            _node(
+                "Notifier pour approbation",
+                "n8n-nodes-base.gmail",
+                message="Merci d'approuver ce brouillon avant envoi.",
+            ),
         ],
         "connections": {
             "Préparer approbation": {
