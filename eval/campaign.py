@@ -39,7 +39,7 @@ def post(path: str, obj: dict, timeout: int = 60) -> dict:
                                headers={"Content-Type": "application/json"})
     return json.loads(urllib.request.urlopen(r, timeout=timeout).read())
 
-def _answers_for(ask: str) -> str:
+def _answers_for(ask: str, use_model: bool = False) -> str:
     """CLIENT FICTIF : répond aux questions du build avec les ressources de TEST.
     Sans ça, toute demande exigeant une donnée client (URL du site, compte...) est
     condamnée au rouge (vu run impact 19/07 : 'page tarifs de MON site' -> URL vide).
@@ -52,11 +52,25 @@ def _answers_for(ask: str) -> str:
         return ""
     try:
         import json as _j
-        import pathlib
+        res = _j.load(open(HERE / "golden_creds.json")).get("resources") or {}
+        # Par défaut, la campagne est déterministe : les questions ne doivent pas
+        # consommer un second appel LLM avant même de mesurer le générateur. Les
+        # options proposées par l'intake donnent une réponse client réaliste et
+        # reproductible ; les questions libres reçoivent une ressource de banc.
+        if not use_model:
+            answers = []
+            fallback = ("Utiliser les ressources de test : canal Slack #general, "
+                        "classeur Google Sheets « Fluxo Test », dossier Drive « Fluxo Test ».")
+            for q in qs[:6]:
+                label = str(q.get("q") or "Question")[:180]
+                options = q.get("opts") or []
+                choice = str(options[0]) if options else fallback
+                answers.append(f"{label} : {choice}")
+            return " | ".join(answers)[:1200]
+
         import sys
-        sys.path.insert(0, str(pathlib.Path(__file__).parent))
+        sys.path.insert(0, str(HERE))
         from harness import gen_openrouter
-        res = _j.load(open(pathlib.Path(__file__).parent / "golden_creds.json")).get("resources") or {}
         persona = (
             "Tu es le CLIENT (PME française). Réponds à chaque question en UNE ligne "
             "concrète, avec ces ressources réelles de test quand c'est pertinent :\n"
@@ -90,7 +104,8 @@ def load_corpus(path: pathlib.Path = CORPUS, split: str | None = None) -> list[d
 
 def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         corpus_path: pathlib.Path = CORPUS, state_path: pathlib.Path = STATE,
-        results_path: pathlib.Path = RESULTS, split: str | None = None) -> None:
+        results_path: pathlib.Path = RESULTS, split: str | None = None,
+        ai_answers: bool = False) -> None:
     corpus = load_corpus(corpus_path, split)
     done: set[str] = set()
     spent = 0.0
@@ -111,7 +126,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 return
         t0 = time.time()
         try:
-            _ans = _answers_for(c["prompt"])
+            _ans = _answers_for(c["prompt"], use_model=ai_answers)
             job = post("/api/build", {"ask": c["prompt"], "answers": _ans,
                                       "plan": "", "sources": []})["job"]
             d = {}
@@ -318,6 +333,8 @@ if __name__ == "__main__":
                     help="état de reprise isolé pour cette campagne")
     ap.add_argument("--results", type=pathlib.Path, default=RESULTS,
                     help="résultats JSONL isolés pour cette campagne")
+    ap.add_argument("--ai-answers", action="store_true",
+                    help="utilise un second LLM pour simuler les réponses client (plus lent et coûteux)")
     ap.add_argument("--live", action="store_true",
                     help="exécution réelle dans le n8n de test (comptes dorés)")
     ap.add_argument("--workers", type=int, default=1,
@@ -329,4 +346,4 @@ if __name__ == "__main__":
     else:
         run(a.budget, a.resume, live=a.live, workers=a.workers,
             corpus_path=a.corpus, state_path=a.state, results_path=a.results,
-            split=a.split)
+            split=a.split, ai_answers=a.ai_answers)

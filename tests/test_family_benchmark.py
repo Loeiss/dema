@@ -5,6 +5,7 @@ HERE = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(HERE / "eval"))
 
 import family_benchmark as fb
+import campaign
 
 
 def _node(name, typ, **parameters):
@@ -43,6 +44,16 @@ def test_wilson_bound_blocks_small_sample_marketing_claims():
     assert fb.wilson_lower_bound(4, 4) < 0.60
     assert fb.wilson_lower_bound(97, 100) < 0.92
     assert fb.wilson_lower_bound(970, 1000) > 0.95
+
+
+def test_campaign_filters_dev_without_touching_holdout(tmp_path):
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(
+        '{"id":"dev","prompt":"A","split":"dev"}\n'
+        '{"id":"holdout","prompt":"B","split":"holdout"}\n'
+    )
+    assert [row["id"] for row in campaign.load_corpus(corpus, "dev")] == ["dev"]
+    assert [row["id"] for row in campaign.load_corpus(corpus, "holdout")] == ["holdout"]
 
 
 def test_document_case_requires_business_roles_and_execution():
