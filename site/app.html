@@ -107,9 +107,14 @@
 
   <div id="p5" hidden>
     <div class="studio-top">
-      <div>
-        <div style="display:flex;align-items:center;gap:12px">
-          <h3 style="font-size:18px;margin:0"><span class="spin" id="buildSpin"></span><span id="buildTitle">Construction</span></h3>
+      <div style="min-width:0;flex:1">
+        <!-- le NOM de l'automatisation, en grand et modifiable à tout moment (clic = renommer) -->
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h2 id="buildName" class="build-name" title="Cliquez pour renommer" onclick="editBuildName()">Automatisation</h2>
+          <button class="ghost build-name-edit" onclick="editBuildName()" title="Renommer" aria-label="Renommer">✎</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:3px">
+          <h3 style="font-size:15px;margin:0;font-weight:600;color:var(--muted)"><span class="spin" id="buildSpin"></span><span id="buildTitle">Construction</span></h3>
           <span class="small" id="timer">0:00</span>
         </div>
         <div id="buildSub" class="small" hidden style="color:var(--muted);margin-top:4px;max-width:520px"></div>
@@ -843,22 +848,51 @@ window.addEventListener('beforeunload', _persistProgress);
 // commande, horaires, politesse, articles). L'utilisateur peut toujours le renommer.
 const _NAME_STOP=(function(){
   const SA=s=>s.normalize('NFD').replace(/[̀-ͯ]/g,'');
-  return new Set(("le la les un une des de du au aux ce cet cette ces mon ma mes ton ta tes son sa ses je tu il elle on nous vous ils elles me te se moi toi lui leur leurs y en dans sur sous par pour avec sans que qui quoi dont ou où quand si comme plus moins tres tout tous toute toutes chaque puis ensuite aussi bien beaucoup ne pas depuis quelqu quelque est-ce peux-tu pourrais-tu recupere envoie envoyer envoyez cree creer fais faire lis lire lit analyse analyser surveille surveiller genere generer met mettre mets ajoute ajouter trie trier classe classer calcule calculer verifie verifier previens prevenir alerte alerter notifie notifier donne donner rappelle rappeler recois recevoir range ranger souhaite souhaiter veux voudrais aimerais peux pourrais faut besoin regarder monte descend descendre remplit remplir repond repondre reponds automatiquement quotidiennement matin soir midi jour journee semaine mois lundi mardi mercredi jeudi vendredi samedi dimanche heure temps important importante petit grand bon bonne nouvelle site mon a est sont etre ecris ecrire dit veut peut sais aille ai aie").split(/\s+/).map(SA));
+  return new Set(("le la les un une des de du au aux ce cet cette ces mon ma mes ton ta tes son sa ses je tu il elle on nous vous ils elles me te se moi toi lui leur leurs y en dans sur sous par pour avec sans que qui quoi dont ou où quand si comme plus moins tres tout tous toute toutes chaque puis ensuite aussi bien beaucoup ne pas depuis quelqu quelque est-ce peux-tu pourrais-tu recupere envoie envoyer envoyez cree creer fais faire lis lire lit analyse analyser surveille surveiller genere generer met mettre mets ajoute ajouter trie trier classe classer calcule calculer verifie verifier previens prevenir alerte alerter notifie notifier donne donner rappelle rappeler recois recevoir range ranger souhaite souhaiter veux voudrais aimerais peux pourrais faut besoin regarder gere gerer gerez monte descend descendre remplit remplir repond repondre reponds automatiquement quotidiennement matin soir midi jour journee semaine mois lundi mardi mercredi jeudi vendredi samedi dimanche heure temps important importante petit grand bon bonne nouvelle site mon a est sont etre ecris ecrire dit veut peut sais aille ai aie").split(/\s+/).map(SA));
 })();
+// Le GESTE principal de la demande devient le premier mot du nom (résume -> « Résumé ») :
+// le nom dit ce que FAIT l'automatisation, pas les premiers mots du prompt.
+const _NAME_ACTION=[
+  [/\bresum/i,'Résumé'],[/\bsurveill/i,'Veille'],[/\bcompar/i,'Comparatif'],
+  [/\bprevien|\balert/i,'Alerte'],[/\brappell/i,'Rappel'],[/\btradui/i,'Traduction'],
+  [/\b(trie|trier|classe|classer|range|ranger)\b/i,'Tri'],[/\bsauvegard/i,'Sauvegarde'],
+  [/\brapport\b/i,'Rapport'],[/\bbilan\b/i,'Bilan'],[/\brecap/i,'Récap']
+];
+// plateformes/services connus : prioritaires dans le nom (c'est eux qui rendent le nom précis)
+const _NAME_PLAT=new Set('reddit telegram gmail sheets drive slack notion amazon fnac instagram youtube twitter linkedin shopify whatsapp outlook discord spotify leboncoin vinted airbnb booking bitcoin ethereum coingecko velib twitch tiktok hubspot'.split(' '));
 function smartName(prompt){
   const SA=s=>s.normalize('NFD').replace(/[̀-ͯ]/g,'');
-  const raw=String(prompt||'').replace(/\([^)]*\)/g,' ');   // enlève les (détails)
-  const kept=[];
-  for(const w of raw.split(/[^A-Za-zÀ-ÿ0-9]+/)){            // coupe aussi sur ' et -
-    if(!w || /\d/.test(w)) continue;                       // « 7h30 », « 20h », « 5 » -> ignorés
-    const b=SA(w.toLowerCase());
+  let raw=String(prompt||'').replace(/\([^)]*\)/g,' ');   // enlève les (détails)
+  // 1) le geste principal (cherché sur le texte SANS accents pour matcher résume/resume)
+  let action=''; { const flat=SA(raw.toLowerCase());
+    for(const [re,noun] of _NAME_ACTION){ if(re.test(flat)){ action=noun; break; } } }
+  // 2) les r/sous-forums restent ENTIERS (« r/entrepreneur » ne devient plus « r entrepreneur »)
+  const subs=[]; raw=raw.replace(/\br\/[A-Za-z0-9_]+/g,(m)=>{ subs.push(m); return ' '.repeat(m.length); });
+  // 3) tokens avec position + noms propres (capitalisés en MILIEU de phrase : Lyon, Reddit, Fnac…)
+  const toks=[]; { const re=/[A-Za-zÀ-ÿ0-9]+/g; let m; while((m=re.exec(raw))) toks.push({w:m[0], off:m.index}); }
+  const proper=new Set();
+  toks.forEach((t,i)=>{ if(i===0) return;
+    const between=raw.slice(toks[i-1].off+toks[i-1].w.length, t.off);
+    if(!/[.!?:\n«"]/.test(between) && /^[A-ZÀ-Ý]/.test(t.w)) proper.add(SA(t.w.toLowerCase())); });
+  // 4) candidats dans l'ordre, entités marquées, sans le verbe déjà porté par le geste
+  const cand=[];
+  for(const t of toks){
+    if(/\d/.test(t.w)) continue;                            // « 7h30 », « 5 » -> ignorés
+    const b=SA(t.w.toLowerCase());
     if(b.length<3) continue;
     if(_NAME_STOP.has(b)||_NAME_STOP.has(b.replace(/s$/,''))||_NAME_STOP.has(b.replace(/es$/,''))) continue;
-    kept.push(w);
-    if(kept.length>=3) break;                              // 3 mots-clés max
+    if(action && SA(action.toLowerCase()).slice(0,5)===b.slice(0,5)) continue;
+    if(cand.some(c=>c.b===b)) continue;
+    cand.push({w:t.w, b, off:t.off, ent: proper.has(b)||_NAME_PLAT.has(b)});
   }
-  if(!kept.length) return 'Automatisation';
-  const n=kept.join(' ');
+  // 5) sélection : entités d'abord (elles font la précision), complétée par les mots-clés ;
+  //    ordre final = r/xxx en tête (le plus spécifique), puis ordre d'apparition
+  const slots=(action?2:3)-Math.min(subs.length,2);
+  const chosen=[...cand.filter(c=>c.ent), ...cand.filter(c=>!c.ent)].slice(0, Math.max(slots,0))
+    .sort((a,b2)=>a.off-b2.off).map(c=>c.w);
+  const parts=[...subs.slice(0,2), ...chosen];
+  if(!parts.length && !action) return 'Automatisation';
+  const n=((action?action+' ':'')+parts.join(' ')).trim().slice(0,48);
   return n.charAt(0).toUpperCase()+n.slice(1);
 }
 function runName(){ return smartName($('ask').value); }
@@ -867,6 +901,45 @@ let _logLines=[], _buildDone=false, _queuedChange='';
 // Bascule l'écran entre CRÉATION et MODIFICATION : en modif on masque le fil d'étapes
 // (sinon on croit repartir de zéro), on affiche un sous-titre explicite et on adapte les
 // libellés — pour qu'on voie clairement qu'on ajuste une automatisation DÉJÀ créée.
+// ── NOM en grand sur l'écran de construction : affiché, et renommable EN PLACE à tout
+// moment (pendant la construction, la conversation, après livraison). Le nouveau nom est
+// propagé partout : parcours, bandeau « en cours », run enregistré, fil d'Ariane, champ du plan.
+function setBuildName(v){ if($('buildName')) $('buildName').textContent = v || 'Automatisation'; }
+function editBuildName(){
+  const el=$('buildName'); if(!el || el.isContentEditable) return;
+  el.setAttribute('contenteditable','plaintext-only');
+  if(!el.isContentEditable) el.setAttribute('contenteditable','true');   // repli navigateurs sans plaintext-only
+  el.focus();
+  const r=document.createRange(); r.selectNodeContents(el);
+  const s=getSelection(); s.removeAllRanges(); s.addRange(r);
+  el.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); el.blur(); }
+                    if(e.key==='Escape'){ el.textContent=window._runName||'Automatisation'; el.blur(); } };
+  el.onblur=_commitBuildName;
+  // filet : un clic n'importe où ailleurs valide aussi (au cas où blur ne se déclenche pas)
+  setTimeout(()=>{ window._bnOutside=(e)=>{ if(e.target!==el) _commitBuildName(); };
+    document.addEventListener('mousedown', window._bnOutside); },0);
+}
+function _commitBuildName(){
+  const el=$('buildName'); if(!el) return;
+  if(window._bnOutside){ document.removeEventListener('mousedown', window._bnOutside); window._bnOutside=null; }
+  el.removeAttribute('contenteditable'); el.onblur=null; el.onkeydown=null;
+  const v=cleanName((el.textContent||'').replace(/\s+/g,' ').trim());
+  el.textContent = (v==='Automatisation' && window._runName) ? window._runName : v;
+  if(v===window._runName || (v==='Automatisation' && window._runName)) return;   // rien de neuf
+  window._runName=v;
+  saveWizard({name:v});
+  try{ const ab=JSON.parse(localStorage.fluxo_activeBuild||'null');
+    if(ab){ ab.name=v; localStorage.fluxo_activeBuild=JSON.stringify(ab); } }catch(e){}
+  try{ const id=(window._result&&window._result.id);
+    if(id){ const rs=JSON.parse(localStorage.fluxo_runs||'[]'); const r=rs.find(x=>x.id===id);
+      if(r){ r.name=v; localStorage.fluxo_runs=JSON.stringify(rs); } }
+    if(window._result) window._result.name=v;
+    if(window._buildResult) window._buildResult.name=v;
+  }catch(e){}
+  if($('crumbName')) $('crumbName').textContent=v;
+  if($('runNameInput')) $('runNameInput').value=v;
+  toast('Nom enregistré.');
+}
 function setBuildMode(isMod, name){
   if($('steps')) $('steps').style.display = isMod ? 'none' : '';
   if($('buildStop')) $('buildStop').textContent = isMod ? 'Arrêter la modification' : 'Arrêter la construction';
@@ -883,6 +956,7 @@ function resetBuildStudio(first){
   if($('progfill')) $('progfill').style.width='0%';
   $('buildSpin').style.display='';
   $('buildTitle').textContent=window._isModify?'Modification en cours':'Construction';   // un ajustement N'EST PAS une reconstruction (retour du 21/07)
+  setBuildName(window._runName);
   setBuildMode(window._isModify);
   $('buildDeploy').hidden=true; $('buildChat').innerHTML='';
   $('buildlog').innerHTML=''; $('buildGraph').innerHTML='';
@@ -998,6 +1072,7 @@ function resetBuildProgress(title){
   _pctNow=0; window._pctCeil=30; window._mileGen=window._mileVerif=false;
   if($('progfill')) $('progfill').style.width='0%';
   $('buildSpin').style.display=''; $('buildTitle').textContent=title||'Modification en cours';
+  setBuildName(window._runName);
   setBuildMode(true);   // écran clairement en mode « modification d'un workflow existant »
   $('buildlog').innerHTML='';
   ['kPlan','kGen','kVerif','kFix'].forEach(id=>markPhase(id,false));
@@ -1111,6 +1186,7 @@ function backToChat(){
   _buildDone=true; window._isModify=false;
   if(window._result){ window._buildResult=window._result; }
   show(5);
+  setBuildName(window._runName);
   $('buildTitle').textContent='Conversation'; $('buildSpin').style.display='none';
   if($('timer')) $('timer').textContent='';      // le vieux chrono n'a plus de sens ici
   $('buildDeploy').hidden=false;                 // on garde l'accès au déploiement
@@ -1476,6 +1552,7 @@ async function build(){
   window._source=null; window._deployedOnce=false;   // NOUVELLE automatisation = NOUVEAU workflow n8n (vu en réel : le build #20 a écrasé le #19)
   show(5); resetBuildStudio(true); startTimer();
   window._runName=cleanName(($('runNameInput')&&$('runNameInput').value.trim())||runName());   // le nom CHOISI par l'utilisateur
+  setBuildName(window._runName);   // affiché en grand sur l'écran de construction (renommable en place)
   saveWizard({name:window._runName, step:5, done:false});
   // COFFRE email : on capture l'email donné, et s'il manque on réutilise celui déjà enregistré
   let answers=answersString();

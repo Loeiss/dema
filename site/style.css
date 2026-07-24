@@ -655,6 +655,11 @@ body.prime{background:#fff}
 /* Construction en cours : pas de chat à gauche, la progression occupe le centre */
 #p5.building .studio{grid-template-columns:1fr;width:min(760px,95vw)}
 #p5.building .studio-left{display:none}
+/* le nom de l'automatisation, en grand et renommable en place (écran construction/conversation) */
+.build-name{font-size:24px;font-weight:700;letter-spacing:-.015em;line-height:1.25;margin:0;
+  cursor:text;overflow-wrap:anywhere;max-width:min(560px,80vw);border-radius:8px}
+.build-name[contenteditable]{outline:2px solid var(--accent);background:var(--card);padding:0 8px}
+.build-name-edit{padding:4px 9px;font-size:13px;flex-shrink:0}
 /* Activité : question non répondue signalée quand on tente de continuer */
 .qblock.qmiss{border-left:3px solid #e5484d;padding-left:13px}
 .qblock.qmiss > b{color:#c62a2f}
