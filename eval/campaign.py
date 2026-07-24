@@ -112,6 +112,14 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
     state_path.parent.mkdir(parents=True, exist_ok=True)
     results_path.parent.mkdir(parents=True, exist_ok=True)
     corpus = load_corpus(corpus_path, split)
+    progress_path = state_path.with_name(state_path.stem + "_progress.json")
+    progress_lock = threading.Lock()
+
+    def _progress(**values) -> None:
+        """Persist campaign liveness independently from completed results."""
+        values.setdefault("ts", int(time.time()))
+        with progress_lock:
+            progress_path.write_text(json.dumps(values, ensure_ascii=False) + "\n")
     done: set[str] = set()
     spent = 0.0
     if resume and state_path.exists():
@@ -119,6 +127,8 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         done, spent = set(st.get("done", [])), st.get("spent_eur", 0.0)
         print(f"Reprise : {len(done)} déjà faits, {spent:.2f} € déjà dépensés.")
     todo = [c for c in corpus if c["id"] not in done]
+    _progress(status="starting", total=len(corpus), remaining=len(todo),
+              split=split, corpus=str(corpus_path))
     print(f"{len(todo)} prompt(s) à passer, plafond {budget_eur:.2f} €, "
           f"{workers} en parallèle.")
     lock = threading.Lock()
@@ -131,16 +141,23 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 return
         t0 = time.time()
         try:
+            _progress(status="answering", id=c["id"], elapsed=0)
             _ans = _answers_for(c["prompt"], use_model=ai_answers)
             job = post("/api/build", {"ask": c["prompt"], "answers": _ans,
-                                      "plan": "", "sources": []})["job"]
+                                       "plan": "", "sources": []})["job"]
+            _progress(status="building", id=c["id"], job=job, elapsed=0)
             d = {}
             while time.time() - t0 < 720:
                 d = post("/api/status", {"job": job})
+                _progress(status="verifying", id=c["id"], job=job,
+                          elapsed=int(time.time() - t0), done=bool(d.get("done")),
+                          log_tail=str(d.get("log") or "")[-500:])
                 if d.get("done"):
                     break
                 time.sleep(4)
         except Exception as e:  # noqa: BLE001
+            _progress(status="failed", id=c["id"], elapsed=int(time.time() - t0),
+                      error=str(e)[:200])
             print(f"[{c['id']}] ERREUR RÉSEAU {e}", flush=True)
             return
         ex = d.get("exec") or []
@@ -260,9 +277,14 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 verdict = f"{row['cfg']}cfg/{row['bad']}err/{row.get('prod', 0)}prod"
             print(f"[{c['id']}] {row['secs']}s {credits}cr {row['nodes']}n -> "
                   f"{verdict} (cumul {state['spent']:.2f} €)", flush=True)
+            _progress(status="case_done", id=c["id"], job=job,
+                      elapsed=row["secs"], verdict=verdict,
+                      remaining=len(corpus) - len(state["done"]))
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         list(pool.map(_one, todo))
+    _progress(status="completed", total=len(corpus), completed=len(state["done"]),
+              spent_eur=round(state["spent"], 4))
     # JUGE DE SUBSTANCE : les vrais livrables (emails reçus) sont relus et notés —
     # « tout vert » inclut désormais un output final NON CREUX.
     if live:

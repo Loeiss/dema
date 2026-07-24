@@ -1,3 +1,4 @@
+import json
 import pathlib
 import sys
 
@@ -65,6 +66,8 @@ def test_campaign_creates_isolated_result_directories(tmp_path, monkeypatch):
     campaign.run(0, False, corpus_path=corpus, state_path=state,
                  results_path=results, split="dev")
     assert state.parent.is_dir() and results.parent.is_dir()
+    progress = state.with_name(state.stem + "_progress.json")
+    assert json.loads(progress.read_text())["status"] == "completed"
 
 
 def test_document_case_requires_business_roles_and_execution():
