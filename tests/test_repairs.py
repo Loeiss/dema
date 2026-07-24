@@ -739,6 +739,88 @@ def test_notion_database_row_is_not_false_idempotence_failure():
     assert not any(d["cls"] == "idempotence" for d in lint(wf))
 
 
+def test_sheet_create_is_repaired_despite_unrelated_drive_search():
+    """Une recherche Drive d'archive ne doit pas masquer un Sheet recréé à chaque run."""
+    wf = {"nodes": [
+        _n("Chaque matin", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Lister PDF", "n8n-nodes-base.googleDrive",
+           {"resource": "fileFolder", "operation": "search", "queryString": "pdf"}),
+        _n("Créer suivi", "n8n-nodes-base.googleSheets",
+           {"resource": "spreadsheet", "operation": "create", "title": "Suivi"}),
+    ], "connections": {
+        "Chaque matin": {"main": [[
+            {"node": "Lister PDF", "type": "main", "index": 0},
+            {"node": "Créer suivi", "type": "main", "index": 0},
+        ]]},
+    }}
+    assert idem_fix.fix_idempotent_storage(wf) == 1
+    assert wf["connections"]["Chaque matin"]["main"][0][1]["node"] == "Trouver feuille 1"
+    assert idem_fix.fix_idempotent_storage(wf) == 0
+
+
+def test_business_if_before_sheet_create_is_not_an_idempotence_guard():
+    """Un IF métier quelconque ne prouve pas qu'un Sheet existant a été recherché."""
+    wf = {"nodes": [
+        _n("Chaque matin", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Seulement si ventes", "n8n-nodes-base.if",
+           {"conditions": {"conditions": [{"leftValue": "={{ $json.total }}"}]}}),
+        _n("Créer rapport", "n8n-nodes-base.googleSheets",
+           {"resource": "spreadsheet", "operation": "create", "title": "Rapport"}),
+    ], "connections": {
+        "Chaque matin": {"main": [[
+            {"node": "Seulement si ventes", "type": "main", "index": 0}
+        ]]},
+        "Seulement si ventes": {"main": [[
+            {"node": "Créer rapport", "type": "main", "index": 0}
+        ]]},
+    }}
+    assert idem_fix.fix_idempotent_storage(wf) == 1
+    assert wf["connections"]["Seulement si ventes"]["main"][0][0]["node"] \
+        == "Trouver feuille 1"
+    assert idem_fix.fix_idempotent_storage(wf) == 0
+
+
+def test_idempotence_repair_never_reuses_an_existing_generated_id():
+    wf = {"nodes": [
+        _n("Chaque matin", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Ancien nœud", "n8n-nodes-base.noOp", {}, id="idem-search-1"),
+        _n("Créer rapport", "n8n-nodes-base.googleSheets",
+           {"resource": "spreadsheet", "operation": "create", "title": "Rapport"}),
+    ], "connections": {
+        "Chaque matin": {"main": [[
+            {"node": "Créer rapport", "type": "main", "index": 0}
+        ]]},
+    }}
+    assert idem_fix.fix_idempotent_storage(wf) == 1
+    ids = [node.get("id") for node in wf["nodes"] if node.get("id")]
+    assert len(ids) == len(set(ids))
+    assert "idem-search-2" in ids
+
+
+def test_build_meter_counts_live_tokens_and_verification_llm():
+    """Le budget voit le streaming et les juges, sans écraser le coût des nœuds."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "srv_meter", HERE / "site" / "server.py"
+    )
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+    job = {}
+    meter = srv.BuildMeter(job)
+
+    meter.live_gen(4000)
+    assert job["costs"]["total"] > srv.CR_BASE_PLAN
+    meter.usage("verif")(srv.FLASH, 0, 1000)
+    llm_verif = job["costs"]["verif"]
+    assert llm_verif > 0
+    meter.verif_nodes(2)
+    assert job["costs"]["verif"] == llm_verif + 2 * srv.CR_PER_NODE_VERIF
+    assert srv._credits_llm("modele-inconnu", 0, 1000) == max(
+        srv.CR_PER_1K_OUT.values()
+    )
+
+
 def test_nmcp_gate_mapping():
     """S1.4 : conversion n8n-mcp -> défauts Fluxo. Observation stricte : erreurs en sev
     « moyen » (jamais bloquant), warnings ignorés, illisible/None -> None (rien d'ajouté)."""

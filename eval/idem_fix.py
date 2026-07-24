@@ -36,22 +36,50 @@ def fix_idempotent_storage(wf: dict) -> int:
     types = [(n.get("type") or "").lower() for n in nodes]
     if not _is_recurring(types):
         return 0
-    # NE PAS DOUBLER : si le motif trouver-ou-créer est DÉJÀ présent, on ne ré-applique
-    # pas (sinon nœuds/noms dupliqués, auto-boucles — vu en réel sur DEUX builds : le
-    # garde ne reconnaissait que operation=="search", or n8n SUPPRIME ce champ à l'export
-    # (défaut de resource fileFolder) -> notre propre réparation re-posait le motif
-    # par-dessus l'existant. Critère complet désormais : id idem-*/read-*, operation
-    # search, resource fileFolder, ou présence de queryString/searchMethod."""
-    def _is_search(n):
-        if not (n.get("type") or "").lower().endswith(".googledrive"):
+    # NE PAS DOUBLER un motif déjà appliqué, mais raisonner PAR création. L'ancien
+    # garde global abandonnait toute réparation dès qu'une recherche Drive existait
+    # n'importe où dans le workflow. Un archivage PDF pouvait ainsi immuniser une
+    # création de Sheet totalement indépendante et non idempotente.
+    by_name = {n.get("name"): n for n in nodes}
+
+    def _is_drive_search(node: dict) -> bool:
+        if not (node.get("type") or "").lower().endswith(".googledrive"):
             return False
-        p0 = n.get("parameters") or {}
-        return (str(p0.get("operation")) == "search"
-                or str(p0.get("resource")).lower() == "filefolder"
-                or "queryString" in p0 or "searchMethod" in p0)
-    if any(str(n.get("id", "")).startswith(("idem-", "read-")) for n in nodes) \
-            or any(_is_search(n) for n in nodes):
-        return 0
+        params = node.get("parameters") or {}
+        return (
+            str(params.get("operation")).lower() == "search"
+            or str(params.get("resource")).lower() == "filefolder"
+            or "queryString" in params
+            or "searchMethod" in params
+        )
+
+    def _already_guarded(name: str) -> bool:
+        for predecessor in _preds(conns, name):
+            node = by_name.get(predecessor) or {}
+            if not (node.get("type") or "").lower().endswith(".if"):
+                continue
+            node_id = str(node.get("id") or "")
+            node_name = str(node.get("name") or "").lower()
+            if node_id.startswith("idem-if-") or (
+                "feuille" in node_name and "existe" in node_name
+            ):
+                return True
+            # Accepte aussi un motif trouver-ou-créer écrit manuellement : le IF teste
+            # un spreadsheetId et dépend d'une recherche Drive (directe ou via Code).
+            if "spreadsheetid" not in json.dumps(
+                node.get("parameters") or {}, ensure_ascii=False
+            ).lower():
+                continue
+            upstream = _preds(conns, predecessor)
+            candidates = [by_name.get(source) or {} for source in upstream]
+            for source in upstream:
+                candidates.extend(
+                    by_name.get(grandparent) or {}
+                    for grandparent in _preds(conns, source)
+                )
+            if any(_is_drive_search(candidate) for candidate in candidates):
+                return True
+        return False
     nfix = 0
     for C in list(nodes):
         t = (C.get("type") or "").lower()
@@ -59,6 +87,8 @@ def fix_idempotent_storage(wf: dict) -> int:
         if not (t.endswith(".googlesheets") and str(p.get("resource")) == "spreadsheet"):
             continue
         cname = C["name"]
+        if _already_guarded(cname):
+            continue
         title = str(p.get("title") or "Feuille")
         # TITRE : statique -> requête Drive littérale ; DYNAMIQUE (expression / date) ->
         # requête construite comme une EXPRESSION n8n (le {{ }} du titre s'évalue dans la
@@ -75,17 +105,20 @@ def fix_idempotent_storage(wf: dict) -> int:
         # EXISTANTS aussi (un motif partiel déjà présent porterait les mêmes noms ->
         # doublons, la catastrophe structurelle vue en réel).
         _names_set = {x.get("name") for x in nodes}
+        _ids_set = {str(x.get("id") or "") for x in nodes}
         k = nfix + 1
         while (f"Trouver feuille {k}" in _names_set or f"Id feuille {k}" in _names_set
                or f"Feuille {k} existe ?" in _names_set
-               or f"Feuille (id) {k}" in _names_set):
+               or f"Feuille (id) {k}" in _names_set
+               or any(f"idem-{part}-{k}" in _ids_set
+                      for part in ("search", "resolve", "if", "merge"))):
             k += 1
         s_name = f"Trouver feuille {k}"
         r_name = f"Id feuille {k}"
         if_name = f"Feuille {k} existe ?"
         merge_name = f"Feuille (id) {k}"
         search = {
-            "id": f"idem-search-{nfix}", "name": s_name,
+            "id": f"idem-search-{k}", "name": s_name,
             "type": "n8n-nodes-base.googleDrive", "typeVersion": 3,
             "position": [pos[0] - 500, pos[1]], "alwaysOutputData": True,
             "parameters": {"resource": "fileFolder", "operation": "search",
@@ -110,7 +143,7 @@ def fix_idempotent_storage(wf: dict) -> int:
                   f"try {{ src = $('{_preds_of_c[0]}').first().json || {{}}; }} "
                   "catch(e) {}\n") if _preds_of_c else "const src = {};\n"
         resolve = {
-            "id": f"idem-resolve-{nfix}", "name": r_name,
+            "id": f"idem-resolve-{k}", "name": r_name,
             "type": "n8n-nodes-base.code", "typeVersion": 2,
             "position": [pos[0] - 320, pos[1]],
             "parameters": {"jsCode":
@@ -120,7 +153,7 @@ def fix_idempotent_storage(wf: dict) -> int:
                   "  spreadsheetUrl: f ? ('https://docs.google.com/spreadsheets/d/' + f.id) : '' } }];"},
         }
         ifx = {
-            "id": f"idem-if-{nfix}", "name": if_name,
+            "id": f"idem-if-{k}", "name": if_name,
             "type": "n8n-nodes-base.if", "typeVersion": 2.3,
             "position": [pos[0] - 140, pos[1]],
             "parameters": {"conditions": {"combinator": "and", "conditions": [
@@ -130,7 +163,7 @@ def fix_idempotent_storage(wf: dict) -> int:
                             "typeValidation": "loose", "version": 2}}, "options": {}},
         }
         merge = {
-            "id": f"idem-merge-{nfix}", "name": merge_name,
+            "id": f"idem-merge-{k}", "name": merge_name,
             "type": "n8n-nodes-base.merge", "typeVersion": 3,
             "position": [pos[0] + 240, pos[1]], "parameters": {"mode": "append"},
         }

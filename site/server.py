@@ -534,7 +534,8 @@ def _openrouter_failure_hint(exc: Exception) -> str:
     return "OpenRouter n'a pas pu générer de réponse"
 
 
-def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None) -> str:
+def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None,
+             should_cancel=None) -> str:
     """Appel OpenRouter DIRECT en STREAMING. Pourquoi : (1) un gros workflow (30-40
     nœuds) prend 3-6 min de génération LÉGITIME — un plafond de durée totale la tuait ;
     en streaming on ne coupe que sur l'INACTIVITÉ (60 s sans un octet = vrai blocage,
@@ -555,7 +556,22 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
                        "messages": [{"role": "user", "content": prompt}]}).encode()
     last_error = ""
     for att in range(3):
+        if should_cancel and should_cancel():
+            return ""
         text, usage, t0 = [], None, time.time()
+        response_open = False
+
+        def _report_partial_usage() -> None:
+            if not on_usage or not response_open:
+                return
+            out_chars = sum(len(chunk) for chunk in text)
+            try:
+                # Le provider ne livre l'usage exact qu'au [DONE]. En cas d'arrêt,
+                # l'estimation conserve quand même le coût déjà engagé, retry compris.
+                on_usage(model, len(prompt) // 4, out_chars // 4)
+            except Exception:  # noqa: BLE001
+                pass
+
         try:
             req = urllib.request.Request(
                 "https://openrouter.ai/api/v1/chat/completions", data=body,
@@ -563,8 +579,12 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
                          "Authorization": f"Bearer {key}"})
             with urllib.request.urlopen(
                     req, timeout=60, context=ssl._create_unverified_context()) as r:
+                response_open = True
                 nchars = 0
                 for line in r:                       # timeout=60 par LECTURE = inactivité
+                    if should_cancel and should_cancel():
+                        _report_partial_usage()
+                        return ""
                     if time.time() - t0 > 900:   # flux VIVANT mais lent: un mega workflow (25k car.) depasse 420s (vu en reel, 3 moteurs tronques en plein JSON)
                         raise TimeoutError("génération > 420 s (garde-fou absolu)")
                     if not line.startswith(b"data: "):
@@ -600,6 +620,10 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
                     pass
             return out
         except Exception as exc:  # noqa: BLE001
+            if should_cancel and should_cancel():
+                _report_partial_usage()
+                return ""
+            _report_partial_usage()
             last_error = _openrouter_failure_hint(exc)
             time.sleep(3 * (att + 1))
     if on_error:
@@ -611,22 +635,45 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
 
 
 def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
-                on_tick=None, on_error=None) -> str:
+                on_tick=None, on_error=None, should_cancel=None) -> str:
     """Appel LLM borné. Le vrai anti-blocage est DANS _or_call (streaming : 60 s
     d'inactivité = coupé, 420 s absolu) ; ce wrapper reste le filet ultime (thread
     daemon) et le plafond des petits appels (intake, micro-fix) qui n'ont aucune
     raison de durer."""
     box: dict = {}
+    local_stop = threading.Event()
+
+    def _cancelled() -> bool:
+        return local_stop.is_set() or bool(should_cancel and should_cancel())
+
     def _do():
         try:
-            box["raw"] = _or_call(prompt, model, on_usage=on_usage, on_tick=on_tick,
-                                  on_error=on_error)
+            box["raw"] = _or_call(
+                prompt,
+                model,
+                on_usage=on_usage,
+                on_tick=on_tick,
+                on_error=on_error,
+                should_cancel=_cancelled,
+            )
         except Exception as e:  # noqa: BLE001
             box["err"] = str(e)
     th = threading.Thread(target=_do, daemon=True)
     th.start()
-    th.join(cap)
+    # Un join court permet au drapeau coopératif d'être vu sans abandonner un thread
+    # OpenRouter invisible qui continuerait à facturer après la réponse HTTP.
+    deadline = time.time() + cap
+    while th.is_alive() and time.time() < deadline:
+        th.join(min(1.0, max(0.0, deadline - time.time())))
+        if should_cancel and should_cancel():
+            local_stop.set()
+            th.join(2.0)
+            break
     if th.is_alive():
+        local_stop.set()
+        # La socket a un timeout de lecture de 60 s. On attend sa fermeture pour que
+        # le coût partiel soit compté avant de rendre la main et d'autoriser un retry.
+        th.join(65.0)
         if on_error:
             try:
                 on_error("la génération OpenRouter a dépassé le délai d'attente")
@@ -2317,7 +2364,8 @@ def _ce_execute(wf: dict, keyed: list | None = None, seed: dict | None = None):
     return report, inputs, node_outputs
 
 
-def _ce_llm_fix(js: str, input_items: list, problem: str, on_usage=None) -> str:
+def _ce_llm_fix(js: str, input_items: list, problem: str, on_usage=None,
+                should_cancel=None) -> str:
     import re
     sample = json.dumps(input_items[:1], ensure_ascii=False)[:1600]
     prompt = (
@@ -2330,7 +2378,13 @@ def _ce_llm_fix(js: str, input_items: list, problem: str, on_usage=None) -> str:
         "renvoyer des items {json:{...}} REMPLIS. Réponds UNIQUEMENT avec le code JS corrigé.\n\n"
         f"=== DONNÉE RÉELLE EN ENTRÉE ===\n{sample}\n\n=== PROBLÈME OBSERVÉ ===\n{problem}\n\n"
         f"=== CODE ACTUEL ===\n{js}\n\n=== CODE CORRIGÉ ===")
-    raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60)
+    raw = _gen_capped(
+        prompt,
+        FLASH,
+        on_usage=on_usage,
+        cap=60,
+        should_cancel=should_cancel,
+    )
     s = (raw or "").strip()
     m = re.search(r"```(?:js|javascript)?\s*(.*?)```", s, re.S)
     s = (m.group(1).strip() if m else s)
@@ -2394,7 +2448,8 @@ _BAD = ("crash", "empty", "undefined", "empty_field", "error", "config")
 
 def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
                          keyed: list | None = None, seed: dict | None = None,
-                         meter=None, deadline: float | None = None) -> list:
+                         meter=None, deadline: float | None = None,
+                         cancelled=None) -> list:
     """Exécute le workflow ENTIER sur vraie donnée + répare les nœuds Code fautifs.
     2 essais par nœud (Flash est stochastique) puis on l'abandonne ; ce qui reste
     cassé est signalé HONNÊTEMENT au lieu de faire semblant que ça marche.
@@ -2403,11 +2458,17 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
     if not _has_node():
         return []
     attempts, total, url_fixed = {}, 0, set()
+    report: list = []
+    node_outputs: dict = {}
     while total < max_fix:
+        if cancelled and cancelled():
+            return report
         if deadline and time.time() > deadline:
             log("Vérification : temps imparti atteint, on garde l'état actuel (honnête).")
             break
         report, inputs, node_outputs = _ce_execute(wf, keyed, seed)
+        if cancelled and cancelled():
+            return report
         bad = next((r for r in report if r["status"] in _BAD
                     and attempts.get(r["node"], 0) < 3), None)
         if not bad:
@@ -2434,7 +2495,10 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
             attempts[name] = attempts.get(name, 0) + 1
             js = (node.get("parameters") or {}).get("jsCode", "")
             newjs = _ce_llm_fix(js, inputs.get(name, [{"json": {}}]), bad["msg"],
-                                on_usage=(meter.usage("fix") if meter else None))
+                                on_usage=(meter.usage("fix") if meter else None),
+                                should_cancel=cancelled)
+            if cancelled and cancelled():
+                return report
             if newjs and newjs.strip() != js.strip():
                 test = _ce_run_js(_ce_ctx(node_outputs, inputs.get(name, [{"json": {}}])),
                                   False, newjs)
@@ -2448,6 +2512,8 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
                     progressed = True
         if not progressed and (not node or not node.get("type", "").lower().endswith(".code")):
             attempts[name] = 9   # nœud non-code non résolu -> on n'insiste pas
+    if cancelled and cancelled():
+        return report
     final, _, node_outputs = _ce_execute(wf, keyed, seed)
     for r in final:
         if r["status"] in _BAD:
@@ -3393,16 +3459,36 @@ COST = {"gen": 240, "verif": 90, "fix": 70}  # par unité (ancien barème fixe, 
 # modèle utilisé. Un build simple (Flash) coûte peu ; un cas difficile escaladé
 # (Sonnet/Opus) coûte plus — d'où la variation d'un build à l'autre, calculée et non
 # forfaitaire. Barème choisi pour une marge saine sur l'abonnement (voir MEMORY pricing).
-CR_PER_1K_OUT = {FLASH: 8, SONNET: 34, OPUS: 70}   # crédits / 1000 jetons de SORTIE
+# Les modèles hors trio historique sont tarifés dans une classe CONSERVATRICE : un
+# budget de campagne peut surestimer, jamais les compter au tarif Flash par accident.
+CR_PER_1K_OUT = {
+    FLASH: 8,
+    SONNET: 34,
+    OPUS: 70,
+    K27_CODE: 34,
+    K25: 70,
+    GLM: 70,
+    DSPRO: 34,
+    KIMI_K3: 70,
+}   # crédits / 1000 jetons de SORTIE
 CR_IN_FACTOR = 0.2                                  # les jetons d'ENTRÉE pèsent 1/5
 CR_PER_NODE_VERIF = 3                               # exécution réelle d'un nœud (données)
 CR_BASE_PLAN = 20                                   # analyse + plan (forfait d'entrée)
-_MODEL_LABEL = {FLASH: "Rapide", SONNET: "Renforcé (Sonnet)", OPUS: "Maximal (Opus)"}
+_MODEL_LABEL = {
+    FLASH: "Rapide",
+    SONNET: "Renforcé (Sonnet)",
+    OPUS: "Maximal (Opus)",
+    K27_CODE: "Renforcé (Kimi Code)",
+    K25: "Maximal (Kimi 2.5)",
+    GLM: "Maximal (GLM-5.2)",
+    DSPRO: "Renforcé (DeepSeek Pro)",
+    KIMI_K3: "Maximal (Kimi K3)",
+}
 
 
 def _credits_llm(model: str, pin: int, pout: int) -> int:
     """Crédits d'un appel LLM = jetons réels pondérés par le modèle (sortie + 1/5 entrée)."""
-    w = CR_PER_1K_OUT.get(model, CR_PER_1K_OUT[FLASH])
+    w = CR_PER_1K_OUT.get(model, max(CR_PER_1K_OUT.values()))
     return int(round((pout + CR_IN_FACTOR * pin) / 1000.0 * w))
 
 
@@ -3413,23 +3499,37 @@ class BuildMeter:
 
     def __init__(self, j: dict):
         self.j = j
-        self.tok = {"gen": 0, "fix": 0}
+        self.tok = {"gen": 0, "verif": 0, "fix": 0}
         self.cr = {"gen": 0, "verif": 0, "fix": 0}
-        self.calls = {"gen": 0, "fix": 0}
+        self.calls = {"gen": 0, "verif": 0, "fix": 0}
+        self.node_verif = 0
+        self.model_id = FLASH
         self.model = _MODEL_LABEL[FLASH]
         self.done = {"gen": False, "verif": False, "fix": False}
         self._live = 0                # jetons vus arriver pendant le streaming (estimés)
         self._flush()
 
     def _flush(self):
+        live_credits = _credits_llm(self.model_id, 0, self._live)
+        generation_credits = self.cr["gen"] + live_credits
+        verification_credits = self.cr["verif"] + self.node_verif
         self.j["costs"] = {
             "plan": CR_BASE_PLAN,
-            "gen": self.cr["gen"], "verif": self.cr["verif"], "fix": self.cr["fix"],
+            "gen": generation_credits,
+            "verif": verification_credits,
+            "fix": self.cr["fix"],
             "gen_done": self.done["gen"], "verif_done": self.done["verif"],
             "fix_done": self.done["fix"],
-            "gen_tok": self.tok["gen"] + self._live, "fix_tok": self.tok["fix"],
+            "gen_tok": self.tok["gen"] + self._live,
+            "verif_tok": self.tok["verif"],
+            "fix_tok": self.tok["fix"],
             "fix_n": self.calls["fix"], "model": self.model,
-            "total": (CR_BASE_PLAN + self.cr["gen"] + self.cr["verif"] + self.cr["fix"]),
+            "total": (
+                CR_BASE_PLAN
+                + generation_credits
+                + verification_credits
+                + self.cr["fix"]
+            ),
         }
 
     def usage(self, phase: str):
@@ -3449,11 +3549,12 @@ class BuildMeter:
         self._flush()
 
     def set_model(self, model: str):
+        self.model_id = model
         self.model = _MODEL_LABEL.get(model, self.model)
         self._flush()
 
     def verif_nodes(self, n: int):
-        self.cr["verif"] = int(n) * CR_PER_NODE_VERIF
+        self.node_verif = int(n) * CR_PER_NODE_VERIF
         self._flush()
 
     def mark(self, phase: str, done: bool = True):
@@ -4053,7 +4154,8 @@ def _node_schema_hint(ntype: str) -> str:
 
 
 def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
-                      meter=None, deadline: float | None = None) -> tuple[int, bool]:
+                      meter=None, deadline: float | None = None,
+                      cancelled=None) -> tuple[int, bool]:
     """Remplit les configurations incomplètes NŒUD PAR NŒUD (micro-appel ciblé avec les
     patrons exacts + noms des nodes amont), au lieu de régénérer tout le workflow (ce qui
     échoue : le modèle retombe dans les mêmes trous et abîme ce qui marchait). Renvoie
@@ -4068,6 +4170,8 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
     on_usage = meter.usage("fix") if meter else None
     nfill, code_changed = 0, False
     for g in gaps:
+        if cancelled and cancelled():
+            break
         if deadline and time.time() > deadline:
             log("Temps imparti : les configurations restantes seront signalées.")
             break
@@ -4091,7 +4195,13 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                       "Renvoie UNIQUEMENT le JSON des parameters, avec l'URL COMPLÈTE de "
                       "la bonne API publique (parties dynamiques en expression ={{ }}), "
                       "cohérente avec le RÔLE de ce node (son nom).")
-            raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60)
+            raw = _gen_capped(
+                prompt,
+                FLASH,
+                on_usage=on_usage,
+                cap=60,
+                should_cancel=cancelled,
+            )
             obj = extract_json(raw) if raw else None
             u = (obj or {}).get("url")
             u = u.get("value", "") if isinstance(u, dict) else (u or "")
@@ -4122,7 +4232,13 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                 f"Nodes amont reliés : {ups or '(aucun)'}\n"
                 f"But du workflow : {ask[:600]}\n\n=== CODE ACTUEL ===\n{js}\n\n"
                 "=== CODE CORRIGÉ (UNIQUEMENT le JS) ===")
-            raw = _gen_capped(prompt, DSPRO, on_usage=on_usage, cap=60)
+            raw = _gen_capped(
+                prompt,
+                DSPRO,
+                on_usage=on_usage,
+                cap=60,
+                should_cancel=cancelled,
+            )
             if not raw:
                 continue
             s = raw.strip()
@@ -4142,7 +4258,13 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                   f"{json.dumps(node.get('parameters') or {}, ensure_ascii=False)[:1200]}"
                   f"{_node_schema_hint(node.get('type') or '')}\n\n"
                   f"=== MANQUE PRÉCIS ===\n{g['msg']}\n\n=== PARAMETERS CORRIGÉS (JSON) ===")
-        raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=90)
+        raw = _gen_capped(
+            prompt,
+            FLASH,
+            on_usage=on_usage,
+            cap=90,
+            should_cancel=cancelled,
+        )
         if not raw:
             continue
         obj = extract_json(raw)
@@ -4908,7 +5030,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                 sources: list, feedback: str, log, model: str = FLASH,
                 on_wf=None, meter=None, deadline: float | None = None,
                 avail: str = "", skeleton: str = "",
-                preassembled: dict | None = None) -> tuple[dict, list, int]:
+                preassembled: dict | None = None,
+                cancelled=None) -> tuple[dict, list, int]:
     """UN cycle génération -> réparation déterministe -> exécution/réparation sur vraies
     données. Renvoie (workflow, exec_report, nb_fixes). wf={} si la génération échoue.
     `model` : modèle de génération (Flash par défaut, escaladé par la cascade si besoin).
@@ -4931,8 +5054,12 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
               "UNIQUEMENT le JSON du workflow.")
     # MODE ASSEMBLAGE : graphe prouvé déjà rempli -> AUCUNE génération (le canal de
     # mutation est fermé) ; on passe directement aux réparations + vérification.
+    if cancelled and cancelled():
+        return {}, [], 0
     wf = preassembled
     for _att in (range(0) if preassembled else range(2)):
+        if cancelled and cancelled():
+            return {}, [], 0
         if _att and deadline and time.time() > deadline:
             break   # temps imparti : on ne relance pas une 2e génération
         # cap GÉNÉREUX (le streaming coupe l'inactivité, pas la longueur : un workflow
@@ -4954,7 +5081,10 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
         raw = _gen_capped(prompt, model,
                           on_usage=(meter.usage("gen") if meter else None), cap=450,
                           on_tick=_tick_with_heartbeat,
-                          on_error=lambda message: log(f"Génération : {message}"))
+                          on_error=lambda message: log(f"Génération : {message}"),
+                          should_cancel=cancelled)
+        if cancelled and cancelled():
+            return {}, [], 0
         if not raw:
             log("Le moteur n'a rien produit (inactivité ou erreur), on retente.")
         wf = extract_json(raw)
@@ -5039,8 +5169,19 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
             pass
     if meter:
         meter.mark("gen")   # structure prête -> la ligne « Génération » se coche côté client
+    if cancelled and cancelled():
+        return wf, [], len(fixes)
     keyed = [s for s in (sources or []) if s.get("apiKey") and s.get("authStyle")]
-    report = _chain_verify_repair(wf, log, keyed=keyed, meter=meter, deadline=deadline)
+    report = _chain_verify_repair(
+        wf,
+        log,
+        keyed=keyed,
+        meter=meter,
+        deadline=deadline,
+        cancelled=cancelled,
+    )
+    if cancelled and cancelled():
+        return wf, report, len(fixes)
     # CONTRÔLE DE CONFIGURATION : les nodes à compte que la sandbox ne peut pas exécuter
     # doivent quand même être ENTIÈREMENT configurés (opération, champs). On REMPLIT
     # nœud par nœud (micro-appels ciblés, patrons exacts) — la régénération complète
@@ -5050,9 +5191,25 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     if gaps:
         log(f"{len(gaps)} configuration(s) incomplète(s) : remplissage ciblé nœud par nœud...")
         grace = (deadline + 60) if deadline else None
-        nfill, code_changed = _fill_config_gaps(wf, gaps, ask, plan, log, meter, grace)
+        nfill, code_changed = _fill_config_gaps(
+            wf,
+            gaps,
+            ask,
+            plan,
+            log,
+            meter,
+            grace,
+            cancelled=cancelled,
+        )
         if code_changed:   # le code a changé -> on re-prouve le flux sur données réelles
-            report = _chain_verify_repair(wf, log, keyed=keyed, meter=meter, deadline=grace)
+            report = _chain_verify_repair(
+                wf,
+                log,
+                keyed=keyed,
+                meter=meter,
+                deadline=grace,
+                cancelled=cancelled,
+            )
         gaps = _config_gaps(wf, f"{ask} {answers}")
         if on_wf and nfill:
             try:
@@ -5303,6 +5460,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
     j = JOBS[job]
     def log(m): j["log"] += m + "\n"
     try:
+        # Créé avant tout appel modèle : le cahier des charges fait partie du coût du
+        # build, pas d'un pré-traitement invisible au compteur de campagne.
+        meter = BuildMeter(j)
         log("Recherche d'exemples vérifiés (RAG)...")
         try:
             from recipe_library import as_prompt, retrieve  # noqa: E402
@@ -5371,7 +5531,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             import sys as _s
             _s.path.insert(0, str(EVAL))
             from validator_client import derive_checklist
-            _ck = derive_checklist(ask)
+            _ck = derive_checklist(ask, on_usage=meter.usage("gen"))
             _lignes = []
             if _ck.get("canaux_sortie"):
                 _lignes.append("Canaux de sortie EXIGÉS : " + ", ".join(_ck["canaux_sortie"]))
@@ -5428,7 +5588,6 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
                   K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", GLM: "renforcé (GLM-5.2)", KIMI_K3: "maximal (Kimi K3)"}
-        meter = BuildMeter(j)                 # crédits/jetons temps réel, par phase
         if big:
             log("Process d'ampleur détecté : moteur renforcé ("
                 + ("Kimi 2.5" if _patient else "GLM-5.2") + ") d'emblée.")
@@ -5526,7 +5685,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                             sources or [], feedback, log, model, _publish,
                                             meter=meter, deadline=deadline, avail=avail,
                                             skeleton=skeleton + exigences,
-                                            preassembled=_pre)
+                                            preassembled=_pre,
+                                            cancelled=lambda: bool(j.get("cancel")))
+            if j.get("cancel"):
+                break
             if not wf:
                 log("Génération incomplète, nouvelle tentative...")
                 continue
@@ -5556,6 +5718,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 # BARRIÈRE DE LIVRAISON : le build est vert -> exécution POUR DE VRAI
                 # avant de livrer. Un échec réel relance la boucle (régénération ciblée).
                 lvr = _live_gate(wf, log)
+                if j.get("cancel"):
+                    break
                 live_bad = []
                 # ÉCHEC BRUYANT : si la barrière ne peut pas tourner (clé n8n morte,
                 # n8n injoignable), la livraison est marquée NON GARANTIE — visible dans
@@ -5644,6 +5808,11 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                 "chemin rejet/cas-limite — on corrige avant de livrer.")
                         else:
                             _cov = _adv.get("coverage") or {}
+                            if _cov:
+                                # Conservé dans le livrable de preuve : le benchmark
+                                # peut distinguer une branche not_run couverte au run
+                                # adversarial d'un nœud réellement jamais exécuté.
+                                lvr = {**(lvr or {}), "coverage": _cov}
                             log("Branches forcées : chemin rejet/cas-limite exécuté "
                                 "sans erreur"
                                 + (f" (couverture {_cov.get('exercised')}/"
@@ -5731,7 +5900,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         log(f"Mode patch : réparation ciblée de {len(_gaps)} nœud(s), "
                             "sans régénérer le reste du workflow...")
                         _npf, _ = _fill_config_gaps(patchwf, _gaps, ask, plan, log,
-                                                    meter, deadline)
+                                                    meter, deadline,
+                                                    cancelled=lambda: bool(
+                                                        j.get("cancel")
+                                                    ))
                         _deterministic_reheal(patchwf)
                         if _npf and not _prod_high(patchwf):
                             lvr_p = _live_gate(patchwf, log)
@@ -5881,6 +6053,15 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 pass
             log(f"{len(bad)} étape(s) encore sans donnée, on cible et on régénère.")
 
+        if j.get("cancel"):
+            if not j.get("error"):
+                log("Construction annulée à votre demande.")
+                j["error"] = "annulé par l'utilisateur"
+            meter.mark("verif")
+            meter.mark("fix")
+            j["done"] = True
+            return
+
         if best is None:
             j["log"] += "La construction n'a pas abouti après plusieurs essais. Réessayez.\n"
             j["workflow"] = {}
@@ -5935,7 +6116,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 _out7 = " | ".join(e7.get("sample", "") for e7 in _lvn
                                    if e7.get("sample")
                                    and _types7.get(e7.get("node"), "").endswith(_DELIV7))[:2500]
-                _v7 = _vc7(ask, wf, _lvn, _out7)
+                _v7 = _vc7(
+                    ask, wf, _lvn, _out7, on_usage=meter.usage("fix")
+                )
                 j["verdict_client"] = _v7
                 try:                # relevé par JUGEMENT (débogage OPT-7 19/07 :
                     with open("/opt/fluxo/logs/opt7_fires.log", "a") as _fj:
@@ -5967,12 +6150,19 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             ask, answers, plan, recipes, shape, sources or [],
                             _fb7, log, model, _publish, meter=meter,
                             deadline=deadline, avail=avail,
-                            skeleton=skeleton + exigences, preassembled=None)
+                            skeleton=skeleton + exigences, preassembled=None,
+                            cancelled=lambda: bool(j.get("cancel")))
                         if _wf7:
                             _bad7, _ = _exec_split(_rep7)
                             if not _bad7:
                                 wf, report, fixes = _wf7, _rep7, _fx7
-                                _v7b = _vc7(ask, wf, _rep7, _out7)
+                                _v7b = _vc7(
+                                    ask,
+                                    wf,
+                                    _rep7,
+                                    _out7,
+                                    on_usage=meter.usage("fix"),
+                                )
                                 j["verdict_client"] = _v7b
                                 log("Cahier des charges retenté : build conforme adopté.")
                     except Exception:  # noqa: BLE001
@@ -6405,6 +6595,15 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
                         "gardant le reste intact :\n"
                         + "\n".join(f"- Étape « {r['node']} » : {r['msg']}{_hint(r)}"
                                     for r in bad))
+
+        if j.get("cancel"):
+            if not j.get("error"):
+                log("Construction annulée à votre demande.")
+                j["error"] = "annulé par l'utilisateur"
+            meter.mark("verif")
+            meter.mark("fix")
+            j["done"] = True
+            return
 
         if best is None:
             log("Modification inexploitable, automatisation inchangée, réessayez.")

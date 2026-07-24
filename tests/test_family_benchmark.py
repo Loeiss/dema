@@ -2,11 +2,14 @@ import json
 import pathlib
 import sys
 
+import pytest
+
 HERE = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(HERE / "eval"))
 
 import family_benchmark as fb
 import campaign
+import validator_client
 
 
 def _node(name, typ, **parameters):
@@ -22,8 +25,22 @@ def _document_workflow(with_approval=True):
         _node("Journal audit", "n8n-nodes-base.googleSheets"),
     ]
     if with_approval:
-        nodes.append(_node("Revue humaine approbation", "n8n-nodes-base.slack"))
-    return {"name": "Factures", "nodes": nodes, "connections": {}}
+        nodes += [
+            _node("Revue humaine approbation", "n8n-nodes-base.slack"),
+            _node(
+                "Décision approbation",
+                "n8n-nodes-base.if",
+                conditions={"conditions": [{"leftValue": "={{ $json.approuve }}"}]},
+            ),
+        ]
+    connections = {}
+    if with_approval:
+        connections["Revue humaine approbation"] = {
+            "main": [[
+                {"node": "Décision approbation", "type": "main", "index": 0}
+            ]]
+        }
+    return {"name": "Factures", "nodes": nodes, "connections": connections}
 
 
 def test_family_corpus_is_balanced_and_frozen():
@@ -68,6 +85,247 @@ def test_campaign_creates_isolated_result_directories(tmp_path, monkeypatch):
     assert state.parent.is_dir() and results.parent.is_dir()
     progress = state.with_name(state.stem + "_progress.json")
     assert json.loads(progress.read_text())["status"] == "completed"
+
+
+def test_campaign_default_answers_have_no_hidden_intake_call(monkeypatch):
+    def unexpected_post(*_args, **_kwargs):
+        raise AssertionError("/api/questions ne doit pas être appelé")
+
+    monkeypatch.setattr(campaign, "post", unexpected_post)
+    answer = campaign._answers_for("Automatise mes factures")
+    assert "ressources de test" in answer
+    assert "approbation humaine" in answer
+
+
+def test_client_validator_reports_all_llm_usage(monkeypatch):
+    usage = []
+
+    def fake_gen(prompt, model, system="", on_usage=None):
+        del system
+        if on_usage:
+            on_usage(model, 10, 20)
+        if "Exigence de forme à vérifier" in prompt:
+            return '{"respectee": true, "preuve": "français"}', 0.1
+        return (
+            '{"canaux_sortie":[],"declencheur":"non_dit",'
+            '"forme":["en français"],"services_nommes":[]}',
+            0.1,
+        )
+
+    monkeypatch.setattr(validator_client, "gen_openrouter", fake_gen)
+    result = validator_client.validate(
+        "Résume en français",
+        {"nodes": [], "connections": {}},
+        [],
+        "Voici le résumé en français.",
+        on_usage=lambda model, pin, pout: usage.append((model, pin, pout)),
+    )
+    assert result["verdict"] == "client_pret"
+    assert len(usage) == 2
+
+
+def test_campaign_cancels_at_observed_budget_and_stops_next_case(
+    tmp_path, monkeypatch
+):
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(
+        '{"id":"one","prompt":"A","split":"dev"}\n'
+        '{"id":"two","prompt":"B","split":"dev"}\n'
+    )
+    state = tmp_path / "state.json"
+    results = tmp_path / "results.jsonl"
+    statuses = iter([
+        {"done": False, "costs": {"total": 200}, "log": "génération"},
+        {"done": False, "costs": {"total": 600}, "log": "encore"},
+        {
+            "done": True,
+            "error": "annulé par l'utilisateur",
+            "costs": {"total": 620},
+            "workflow": {"nodes": [], "connections": {}},
+            "exec": [],
+        },
+    ])
+    builds = []
+    cancels = []
+
+    def fake_post(path, obj, timeout=60):
+        del timeout
+        if path == "/api/build":
+            builds.append(obj["ask"])
+            return {"job": "job1"}
+        if path == "/api/status":
+            return next(statuses)
+        if path == "/api/cancel":
+            cancels.append(obj["job"])
+            return {"ok": True}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(campaign, "post", fake_post)
+    monkeypatch.setattr(campaign.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(campaign, "HERE", tmp_path)
+    campaign.run(
+        0.5,
+        False,
+        corpus_path=corpus,
+        state_path=state,
+        results_path=results,
+        split="dev",
+    )
+
+    saved = json.loads(state.read_text())
+    progress = json.loads(
+        state.with_name(state.stem + "_progress.json").read_text()
+    )
+    row = json.loads(results.read_text())
+    assert builds == ["A"]
+    assert cancels == ["job1"]
+    assert saved["done"] == []
+    assert saved["spent_eur"] == 0.62
+    assert row["aborted"] == "budget"
+    assert progress["status"] == "budget_exhausted"
+
+
+def test_campaign_replaces_cost_snapshots_instead_of_adding_them(
+    tmp_path, monkeypatch
+):
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text('{"id":"one","prompt":"A","split":"dev"}\n')
+    state = tmp_path / "state.json"
+    results = tmp_path / "results.jsonl"
+    statuses = iter([
+        {"done": False, "costs": {"total": 200}},
+        {"done": False, "costs": {"total": 400}},
+        {
+            "done": True,
+            "costs": {"total": 700},
+            "workflow": {"nodes": [], "connections": {}},
+            "exec": [],
+        },
+    ])
+
+    def fake_post(path, _obj, timeout=60):
+        del timeout
+        if path == "/api/build":
+            return {"job": "job1"}
+        if path == "/api/status":
+            return next(statuses)
+        raise AssertionError(path)
+
+    monkeypatch.setattr(campaign, "post", fake_post)
+    monkeypatch.setattr(campaign.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(campaign, "HERE", tmp_path)
+    campaign.run(
+        2.0,
+        False,
+        corpus_path=corpus,
+        state_path=state,
+        results_path=results,
+        split="dev",
+    )
+
+    saved = json.loads(state.read_text())
+    assert saved["done"] == ["one"]
+    assert saved["spent_eur"] == pytest.approx(0.7)
+    assert json.loads(results.read_text())["credits"] == 700
+
+
+def test_campaign_family_contract_overrides_generic_false_positive():
+    case = {
+        "id": "strict",
+        "family": "document_ops",
+        "split": "dev",
+        "min_nodes": 3,
+        "required_capabilities": ["document_input", "human_approval"],
+    }
+    wf = {"nodes": [
+        _node("Facture Gmail", "n8n-nodes-base.gmailTrigger"),
+        _node("Slack Alert", "n8n-nodes-base.slack"),
+    ], "connections": {}}
+    build = {
+        "workflow": wf,
+        "verdict_client": {"verdict": "client_pret"},
+        "live": {"ran": True, "nodes": [{"status": "ok"}]},
+    }
+    strict = campaign.family_contract_grade(
+        case, wf, build, {n["type"] for n in wf["nodes"]}
+    )
+    assert strict["client_ready"] is False
+    assert strict["too_small"] is True
+    assert "human_approval" in strict["missing_capabilities"]
+    assert campaign.family_contract_verdict(strict, 0) == "echec"
+
+
+def test_campaign_family_contract_keeps_execution_only_gap_conditional():
+    strict = {
+        "client_ready": False,
+        "technical_ok": True,
+        "business_ok": True,
+        "safety_ok": True,
+        "execution": "not_run",
+    }
+    assert campaign.family_contract_verdict(strict, 0) == "conditionnel"
+    assert campaign.family_contract_verdict(strict, 1) == "echec"
+
+
+def test_campaign_family_execution_rejects_empty_and_uncovered_branches():
+    case = {
+        "id": "strict-live",
+        "family": "document_ops",
+        "split": "dev",
+        "min_nodes": 5,
+        "required_capabilities": [
+            "document_input",
+            "ai_extraction",
+            "validation",
+            "reconciliation",
+            "human_approval",
+            "audit",
+        ],
+    }
+    wf = _document_workflow()
+    catalog = {n["type"] for n in wf["nodes"]}
+    base = {
+        "workflow": wf,
+        "verdict_client": {"verdict": "client_pret"},
+    }
+
+    empty = {
+        **base,
+        "live": {
+            "ran": True,
+            "nodes": [{"status": "ok"}, {"status": "empty"}],
+        },
+    }
+    assert campaign.family_contract_grade(
+        case, wf, empty, catalog
+    )["execution"] == "not_run"
+
+    uncovered = {
+        **base,
+        "live": {
+            "ran": True,
+            "nodes": [{"status": "ok"}, {"status": "not_run"}],
+        },
+    }
+    assert campaign.family_contract_grade(
+        case, wf, uncovered, catalog
+    )["execution"] == "not_run"
+
+    covered = {
+        **base,
+        "live": {
+            "ran": True,
+            "nodes": [{"status": "ok"}, {"status": "not_run"}],
+            "coverage": {
+                "exercised": len(wf["nodes"]) - 1,
+                "total": len(wf["nodes"]),
+                "never_run": ["Facture Gmail"],
+            },
+        },
+    }
+    assert campaign.family_contract_grade(
+        case, wf, covered, catalog
+    )["execution"] == "passed"
 
 
 def test_document_case_requires_business_roles_and_execution():
@@ -119,3 +377,46 @@ def test_missing_approval_never_becomes_client_ready():
     assert "human_approval" in result["missing_capabilities"]
     assert result["safety_ok"] is False
     assert result["client_ready"] is False
+
+
+def test_french_approbation_is_human_approval():
+    wf = {
+        "nodes": [
+            _node("Préparer fiche approbation", "n8n-nodes-base.code"),
+            _node("Demander approbation Teams", "n8n-nodes-base.microsoftTeams"),
+            _node("Attendre réponse humaine", "n8n-nodes-base.wait"),
+        ],
+        "connections": {
+            "Demander approbation Teams": {
+                "main": [[
+                    {
+                        "node": "Attendre réponse humaine",
+                        "type": "main",
+                        "index": 0,
+                    }
+                ]]
+            }
+        },
+    }
+    assert "human_approval" in fb.capabilities(wf)
+
+
+def test_approval_notification_without_response_gate_is_not_human_approval():
+    wf = {
+        "nodes": [
+            _node("Préparer approbation", "n8n-nodes-base.code"),
+            _node("Notifier pour approbation", "n8n-nodes-base.gmail"),
+        ],
+        "connections": {
+            "Préparer approbation": {
+                "main": [[
+                    {
+                        "node": "Notifier pour approbation",
+                        "type": "main",
+                        "index": 0,
+                    }
+                ]]
+            }
+        },
+    }
+    assert "human_approval" not in fb.capabilities(wf)

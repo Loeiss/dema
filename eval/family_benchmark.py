@@ -58,6 +58,7 @@ CAPABILITY_PATTERNS: dict[str, tuple[str, ...]] = {
     "validation": ("code", ".if", ".switch", "validate", "contr.ol", "coh.rence"),
     "human_approval": (
         "approv",
+        "approb",
         "approval",
         "revue",
         "review",
@@ -182,14 +183,66 @@ def _node_text(node: dict[str, Any]) -> str:
     return json.dumps(node, ensure_ascii=False).lower()
 
 
+def _has_human_approval_gate(workflow: dict[str, Any]) -> bool:
+    """Require a real wait/decision edge, not an approval word in a notification."""
+    nodes = workflow.get("nodes") or []
+    by_name = {node.get("name"): node for node in nodes}
+    approval_terms = ("approv", "approb", "revue", "review", "human")
+    strong_terms = (
+        "sendandwait",
+        "waitforresponse",
+        "approvalstatus",
+        "approved",
+        "rejected",
+        "approuvé",
+        "approuve",
+        "refusé",
+        "refuse",
+    )
+    approval_nodes = {
+        node.get("name")
+        for node in nodes
+        if any(term in _node_text(node) for term in approval_terms)
+    }
+    if not approval_nodes:
+        return False
+    if any(any(term in _node_text(node) for term in strong_terms) for node in nodes):
+        return True
+
+    neighbours: dict[str, set[str]] = defaultdict(set)
+    for source, outputs in (workflow.get("connections") or {}).items():
+        for branch in (outputs.get("main") or []):
+            for link in branch or []:
+                target = link.get("node")
+                if target:
+                    neighbours[source].add(target)
+                    neighbours[target].add(source)
+    for approval_name in approval_nodes:
+        for neighbour_name in neighbours.get(approval_name, set()):
+            neighbour = by_name.get(neighbour_name) or {}
+            typ = (neighbour.get("type") or "").lower()
+            text = _node_text(neighbour)
+            is_control = typ.endswith((".wait", ".formtrigger", ".if", ".switch"))
+            if is_control and (
+                typ.endswith((".wait", ".formtrigger"))
+                or any(term in text for term in approval_terms + strong_terms)
+            ):
+                return True
+    return False
+
+
 def capabilities(workflow: dict[str, Any]) -> set[str]:
     """Return deterministic capabilities evidenced by workflow nodes."""
     blob = "\n".join(_node_text(n) for n in workflow.get("nodes") or [])
-    return {
+    found = {
         name
         for name, patterns in CAPABILITY_PATTERNS.items()
+        if name != "human_approval"
         if any(pattern in blob for pattern in patterns)
     }
+    if _has_human_approval_gate(workflow):
+        found.add("human_approval")
+    return found
 
 
 def load_workflow(path: pathlib.Path) -> dict[str, Any] | None:
