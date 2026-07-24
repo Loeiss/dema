@@ -667,6 +667,35 @@ def test_resource_answers_reach_sheets_and_notion_without_title_cross_talk():
                for n in notion["nodes"])
 
 
+def test_gemini_invoice_receives_the_real_pdf_binary():
+    """Une analyse de facture doit transmettre le PDF, pas seulement son sujet Gmail."""
+    wf = {"nodes": [
+        _n("Factures", "n8n-nodes-base.gmailTrigger",
+           {"filters": {"hasAttachment": True}}),
+        _n("Extraire PDF", "n8n-nodes-base.code",
+           {"jsCode": "return $input.all().map(i => ({json:i.json,binary:{data:i.binary.pdf}}));"}),
+        _n("Analyser", "@n8n/n8n-nodes-langchain.googleGemini",
+           {"resource": "text", "operation": "message",
+            "modelId": "models/gemini-flash-latest",
+            "messages": {"values": [{"content": "Extrais les champs de cette facture PDF"}]}}),
+    ], "connections": {}}
+
+    assert idem_fix.fix_gemini_pdf_binary_input(wf) == 1
+    p = wf["nodes"][2]["parameters"]
+    assert p["resource"] == "document" and p["operation"] == "analyze"
+    assert p["inputType"] == "binary" and p["binaryPropertyName"] == "data"
+    assert "facture PDF" in p["text"]
+    assert idem_fix.fix_gemini_pdf_binary_input(wf) == 0
+
+    # Un usage Gemini purement textuel n'est jamais modifié.
+    wf2 = {"nodes": [
+        _n("G", "@n8n/n8n-nodes-langchain.googleGemini",
+           {"resource": "text", "operation": "message",
+            "messages": {"values": [{"content": "Résume ce texte"}]}}),
+    ], "connections": {}}
+    assert idem_fix.fix_gemini_pdf_binary_input(wf2) == 0
+
+
 def test_nmcp_gate_mapping():
     """S1.4 : conversion n8n-mcp -> défauts Fluxo. Observation stricte : erreurs en sev
     « moyen » (jamais bloquant), warnings ignorés, illisible/None -> None (rien d'ajouté)."""

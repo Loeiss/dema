@@ -1089,6 +1089,59 @@ def fix_gemini_model_id(wf: dict) -> int:
     return nfix
 
 
+def fix_gemini_pdf_binary_input(wf: dict) -> int:
+    """Route a real Gmail PDF binary into Gemini's document analyzer.
+
+    A recurring invoice failure used a Gemini text-message operation while the
+    upstream Code node correctly exposed the PDF under ``binary.data``.  The prompt
+    looked plausible, but Gemini never saw the document.  This repair is intentionally
+    narrow: Gmail attachment workflow, binary-producing code, and a PDF/document prompt
+    must all be present.
+    """
+    nodes = wf.get("nodes") or []
+    has_gmail_attachment = any(
+        (n.get("type") or "").lower().endswith(".gmailtrigger")
+        and bool(((n.get("parameters") or {}).get("filters") or {}).get("hasAttachment"))
+        for n in nodes
+    )
+    has_binary_code = any(
+        (n.get("type") or "").lower().endswith(".code")
+        and "binary" in str((n.get("parameters") or {}).get("jsCode") or "").lower()
+        for n in nodes
+    )
+    if not (has_gmail_attachment and has_binary_code):
+        return 0
+
+    nfix = 0
+    for n in nodes:
+        if not (n.get("type") or "").endswith(".googleGemini"):
+            continue
+        p = n.setdefault("parameters", {})
+        if str(p.get("resource") or "text") != "text" \
+                or str(p.get("operation") or "message") != "message":
+            continue
+        values = ((p.get("messages") or {}).get("values") or [])
+        prompt = "\n".join(str(v.get("content") or "") for v in values
+                           if isinstance(v, dict))
+        if not any(word in prompt.lower() for word in ("pdf", "facture", "document")):
+            continue
+        mid = p.get("modelId")
+        mid_value = mid.get("value") if isinstance(mid, dict) else mid
+        model = str(mid_value or "models/gemini-flash-latest")
+        n["parameters"] = {
+            "resource": "document",
+            "operation": "analyze",
+            "modelId": {"__rl": True, "mode": "list", "value": model},
+            "text": prompt or "Analyse ce document.",
+            "inputType": "binary",
+            "binaryPropertyName": "data",
+            "simplify": True,
+            "options": {},
+        }
+        nfix += 1
+    return nfix
+
+
 # variantes de credential d'un MÊME service : le générateur choisit parfois la
 # variante OAuth quand le client a la variante token (vu build Pilotage : n8n
 # refuse l'activation « Missing required credential » alors que le compte existe)

@@ -4455,6 +4455,7 @@ _fix_schedule_interval = _fix_dg("fix_schedule_interval")
 _fix_splitout_source = _fix_dg("fix_splitout_source")
 _fix_folder_foc = _fix_dg("fix_folder_find_or_create")
 _fix_append_data = _fix_dg("fix_append_data_source")
+_fix_gemini_pdf_binary_input = _fix_dg("fix_gemini_pdf_binary_input")
 
 
 def _fix_trigger_intent(wf: dict, ask: str) -> int:
@@ -4631,7 +4632,8 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_structural_dedup, _fix_service_substitution,
                _fix_cred_variant, _fix_default_timezone,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
-               _fix_gemini_model_id, _fix_search_always_output,
+               _fix_gemini_model_id, _fix_gemini_pdf_binary_input,
+               _fix_search_always_output,
                _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_source_resilience,
