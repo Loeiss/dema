@@ -4713,6 +4713,18 @@ def _best_live_candidate(current, wf: dict, report: list, fixes: int,
     return current
 
 
+def _local_candidate_score(ask: str, answers: str, wf: dict, report: list) -> tuple:
+    """Rank local candidates by requested-service coverage before technical defects.
+
+    A clean-looking lead workflow must never outrank a noisier invoice workflow when
+    the request explicitly requires Google Sheets and Slack.  Live execution, when
+    available, still has priority through ``_best_live_candidate``.
+    """
+    bad, _ = _exec_split(report)
+    missing = _uncovered_services(f"{ask} {answers}", wf)
+    return len(missing), len(bad)
+
+
 def _slot_inventory(wf: dict) -> list:
     """MODE ASSEMBLAGE : les « cases métier » modifiables d'un graphe prouvé — feuilles
     string/nombre des parameters, HORS plomberie (expressions avec $(...) ou {{ }}, champs
@@ -5402,7 +5414,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         ladder = (([K25, K25, KIMI_K3] if _patient
                    else [GLM, SONNET, KIMI_K3]) if big else BUILD_LADDER)
         MAX_LOOPS = len(ladder)
-        best = None       # (wf, report, fixes, n_bad)
+        best = None       # (wf, report, fixes, n_bad, (services_absents, n_bad))
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
         _critic_used = False   # une seule régénération pilotée par la relecture (anti-boucle)
         _reheal_tried = False   # une seule auto-guérison déterministe sur échec réel
@@ -5515,8 +5527,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 log("Génération incomplète, nouvelle tentative...")
                 continue
             bad, keymiss = _exec_split(report)
-            if best is None or len(bad) < best[3]:
-                best = (wf, report, fixes, len(bad))
+            _local_score = _local_candidate_score(ask, answers, wf, report)
+            if best is None or _local_score < best[4]:
+                best = (wf, report, fixes, len(bad), _local_score)
             if not bad:
                 # VERROU STRUCTUREL AVANT DÉPLOIEMENT : un workflow structurellement cassé
                 # (nœuds/ids en double, auto-boucle, réf $('X') fantôme) ne doit PAS être
@@ -5877,7 +5890,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # rapport (l'exécution réelle fait autorité sur la vérification build).
         if _gold is not None:
             wf, report, fixes, _lvr, _n_live = _gold
-            best = (wf, report, fixes, 0)
+            best = (wf, report, fixes, 0, (0, 0))
             j["live"] = _lvr
             if _n_live:
                 log(f"L'exécution réelle signale encore {_n_live} étape(s) en échec — "
@@ -5899,7 +5912,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     else:
                         report.append({"node": _nd.get("node"), "status": "error",
                                        "msg": _msg})
-        wf, report, fixes, n_bad = best
+        wf, report, fixes, n_bad, _best_score = best
         # OPT-7 — LE JUGE AVANT LA LIVRAISON (mesure banc-25 : 8/39 builds VERTS
         # recalés sur des détails de forme « colonnes exactes, résumé en 5 points,
         # accroche+lien »...). On juge le candidat MAINTENANT ; un échec de forme

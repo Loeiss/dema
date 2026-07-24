@@ -334,6 +334,25 @@ def test_live_candidate_requires_a_real_n8n_execution():
     assert picked and picked[0] == wf and picked[4] == 0
 
 
+def test_local_candidate_score_prefers_requested_service_coverage():
+    """Un workflow hors périmètre ne gagne pas juste parce qu'il a moins d'erreurs."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("srv_local_score", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    ask = "Envoie vers Google Sheets, Slack et Notion"
+    lead = {"nodes": [{"type": "n8n-nodes-base.gmail"}], "connections": {}}
+    covered = {"nodes": [
+        {"type": "n8n-nodes-base.googleSheets"},
+        {"type": "n8n-nodes-base.slack"},
+        {"type": "n8n-nodes-base.notion"},
+    ], "connections": {}}
+    assert srv._local_candidate_score(ask, "", covered, [{"status": "error"}]) \
+        < srv._local_candidate_score(ask, "", lead, [])
+
+
 def test_run_bounded_node_timeout():
     """Garde-fou par nœud (bug modify figé 22/07 sur un flux lent) : _run_bounded abandonne
     une fonction qui pend, sans bloquer le job, propage résultats et exceptions ; le statut
