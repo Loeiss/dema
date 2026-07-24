@@ -657,7 +657,7 @@ body.prime{background:#fff}
 #p5.building .studio-left{display:none}
 /* MODE STUDIO : automatisation existante rouverte -> pas de pipeline de création,
    une barre sobre avec retour + deux vues (Aperçu / Discuter) */
-body.studio .steps{display:none}
+body.studio-mode .steps{display:none}
 #studioNav{display:flex;gap:8px;align-items:center;margin:24px 0;flex-wrap:wrap}
 .snav-back{font-size:13.5px;color:var(--muted);margin-right:10px;cursor:pointer}
 .snav-back:hover{color:var(--ink)}

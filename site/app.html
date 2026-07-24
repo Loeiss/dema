@@ -930,7 +930,9 @@ let _logLines=[], _buildDone=false, _queuedChange='';
 // le fil d'étapes ; l'affichage se concentre sur le workflow et le chat (retour Léo 24/07).
 function enterStudioMode(){
   window._studioMode=true;
-  document.body.classList.add('studio');
+  // classe « studio-mode » (PAS « studio » : cette classe-là est la grille 2 colonnes de
+  // l'écran de construction — posée sur body elle cassait toute la page, vu le 24/07)
+  document.body.classList.add('studio-mode');
   if($('studioNav')) $('studioNav').hidden=false;
 }
 function studioOverview(){
