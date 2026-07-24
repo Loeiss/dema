@@ -102,7 +102,10 @@ def lint(wf: dict) -> list[dict]:
             out.append({"sev": "haut", "cls": "idempotence", "node": name,
                         "msg": "crée un NOUVEAU Sheet à chaque exécution du cron "
                                "-> aucune mémoire d'un run à l'autre (dédup cassée)"})
-        if scheduled and str(p.get("operation")) == "create" and t.endswith((".googledocs", ".notion", ".airtable")):
+        # Notion/Airtable ``create`` is normally a record/page insertion, not the
+        # creation of a new database/base. It is therefore the intended behaviour of
+        # an invoice/log workflow and must not be flagged as a false idempotence bug.
+        if scheduled and str(p.get("operation")) == "create" and t.endswith(".googledocs"):
             out.append({"sev": "haut", "cls": "idempotence", "node": name,
                         "msg": "crée une ressource à chaque run du cron -> état non persistant"})
         # DOSSIER Drive créé à chaque run (cas Cofrex) : encombre le Drive de dossiers vides.

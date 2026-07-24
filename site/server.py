@@ -4456,6 +4456,7 @@ _fix_splitout_source = _fix_dg("fix_splitout_source")
 _fix_folder_foc = _fix_dg("fix_folder_find_or_create")
 _fix_append_data = _fix_dg("fix_append_data_source")
 _fix_gemini_pdf_binary_input = _fix_dg("fix_gemini_pdf_binary_input")
+_fix_unprotected_code_reference = _fix_dg("fix_unprotected_code_reference")
 
 
 def _fix_trigger_intent(wf: dict, ask: str) -> int:
@@ -4633,6 +4634,7 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_cred_variant, _fix_default_timezone,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
                _fix_gemini_model_id, _fix_gemini_pdf_binary_input,
+               _fix_unprotected_code_reference,
                _fix_search_always_output,
                _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
@@ -6323,6 +6325,8 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_broken_aggregator(wf)
     _fix_input_item_mode(wf)
     _fix_return_shape(wf)
+    _fix_gemini_pdf_binary_input(wf)
+    _fix_unprotected_code_reference(wf)
     _fix_idempotent_storage(wf)
     _fix_merge_recombine(wf)
     _fix_sheets_append(wf)

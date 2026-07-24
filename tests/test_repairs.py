@@ -696,6 +696,49 @@ def test_gemini_invoice_receives_the_real_pdf_binary():
     assert idem_fix.fix_gemini_pdf_binary_input(wf2) == 0
 
 
+def test_gmail_downloaded_pdf_routes_binary_directly_to_gemini():
+    """A Drive archive must never consume the PDF before document Gemini sees it."""
+    wf = {"nodes": [
+        _n("Télécharger", "n8n-nodes-base.gmail",
+           {"operation": "get", "options": {"downloadAttachments": True}}),
+        _n("Archiver", "n8n-nodes-base.googleDrive",
+           {"resource": "file", "operation": "upload"}),
+        _n("Préparer", "n8n-nodes-base.code", {"jsCode": "return $input.all();"}),
+        _n("Gemini", "@n8n/n8n-nodes-langchain.googleGemini",
+           {"resource": "text", "operation": "message", "modelId": "models/gemini-flash-latest",
+            "messages": {"values": [{"content": "Extrais cette facture PDF"}]}}),
+    ], "connections": {
+        "Télécharger": {"main": [[{"node": "Archiver", "type": "main", "index": 0}]]},
+        "Archiver": {"main": [[{"node": "Préparer", "type": "main", "index": 0}]]},
+        "Préparer": {"main": [[{"node": "Gemini", "type": "main", "index": 0}]]},
+    }}
+    assert idem_fix.fix_gemini_pdf_binary_input(wf) == 1
+    gemini = wf["nodes"][3]["parameters"]
+    assert gemini["resource"] == "document" and gemini["inputType"] == "binary"
+    assert any(x["node"] == "Gemini" for x in wf["connections"]["Télécharger"]["main"][0])
+    assert not wf["connections"]["Préparer"]["main"][0]
+    assert idem_fix.fix_gemini_pdf_binary_input(wf) == 0
+
+
+def test_unprotected_code_reference_is_guarded():
+    wf = {"nodes": [_n("Vérifier", "n8n-nodes-base.code", {
+        "jsCode": "const facture = $('Parser').item.json;\nreturn [{json: facture}];"})]}
+    assert idem_fix.fix_unprotected_code_reference(wf) == 1
+    code = wf["nodes"][0]["parameters"]["jsCode"]
+    assert "try { facture = $('Parser').item.json || {}; } catch (e) { return []; }" in code
+    assert idem_fix.fix_unprotected_code_reference(wf) == 0
+
+
+def test_notion_database_row_is_not_false_idempotence_failure():
+    from prod_lint import lint
+    wf = {"nodes": [
+        _n("Inbox", "n8n-nodes-base.gmailTrigger", {}),
+        _n("Créer une ligne", "n8n-nodes-base.notion",
+           {"resource": "database", "operation": "create"}),
+    ], "connections": {}}
+    assert not any(d["cls"] == "idempotence" for d in lint(wf))
+
+
 def test_nmcp_gate_mapping():
     """S1.4 : conversion n8n-mcp -> défauts Fluxo. Observation stricte : erreurs en sev
     « moyen » (jamais bloquant), warnings ignorés, illisible/None -> None (rien d'ajouté)."""

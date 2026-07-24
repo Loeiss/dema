@@ -1099,6 +1099,15 @@ def fix_gemini_pdf_binary_input(wf: dict) -> int:
     must all be present.
     """
     nodes = wf.get("nodes") or []
+    # Deux formes réelles existent : un Code expose explicitement binary.data, ou le
+    # nœud Gmail télécharge lui-même les pièces jointes. La seconde forme avait été
+    # oubliée : un passage intermédiaire par Drive perd alors le binaire avant Gemini.
+    attachment_nodes = [
+        n for n in nodes
+        if (n.get("type") or "").lower().endswith(".gmail")
+        and bool(((n.get("parameters") or {}).get("options") or {}).get(
+            "downloadAttachments"))
+    ]
     has_gmail_attachment = any(
         (n.get("type") or "").lower().endswith(".gmailtrigger")
         and bool(((n.get("parameters") or {}).get("filters") or {}).get("hasAttachment"))
@@ -1109,7 +1118,7 @@ def fix_gemini_pdf_binary_input(wf: dict) -> int:
         and "binary" in str((n.get("parameters") or {}).get("jsCode") or "").lower()
         for n in nodes
     )
-    if not (has_gmail_attachment and has_binary_code):
+    if not attachment_nodes and not (has_gmail_attachment and has_binary_code):
         return 0
 
     nfix = 0
@@ -1138,6 +1147,56 @@ def fix_gemini_pdf_binary_input(wf: dict) -> int:
             "simplify": True,
             "options": {},
         }
+        # Le binaire ne doit pas traverser Drive (sa sortie ne le contient plus). On
+        # branche Gemini directement sur le Gmail qui l'a téléchargé, tout en gardant
+        # la branche Drive si elle sert aussi à archiver le PDF.
+        if attachment_nodes:
+            source = attachment_nodes[0]["name"]
+            target = n.get("name")
+            conns = wf.setdefault("connections", {})
+            for src, cc in conns.items():
+                if src == source:
+                    continue
+                for output in cc.get("main") or []:
+                    output[:] = [link for link in output
+                                 if not (link and link.get("node") == target)]
+            links = conns.setdefault(source, {}).setdefault("main", [[]])
+            if not links:
+                links.append([])
+            if not any(link and link.get("node") == target for link in links[0]):
+                links[0].append({"node": target, "type": "main", "index": 0})
+        nfix += 1
+    return nfix
+
+
+def fix_unprotected_code_reference(wf: dict) -> int:
+    """Guard a simple cross-node Code reference against an unexecuted branch.
+
+    ``$('Source').item`` throws when an IF branch did not execute ``Source``. A
+    plain one-line assignment can be made safe without changing its happy-path value:
+    return no item on the absent branch rather than crashing the whole workflow.
+    """
+    nfix = 0
+    simple = re.compile(
+        r"(?m)^(?P<indent>\s*)const\s+(?P<var>[A-Za-z_$][\w$]*)\s*=\s*"
+        r"(?P<expr>\$\(['\"][^'\"]+['\"]\)\.(?:item|first)\.json)\s*;"
+    )
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".code"):
+            continue
+        params = node.get("parameters") or {}
+        key = "jsCode" if "jsCode" in params else "code"
+        code = str(params.get(key) or "")
+        if "try" in code or not simple.search(code):
+            continue
+
+        def guarded(m):
+            indent, var, expr = m.group("indent"), m.group("var"), m.group("expr")
+            return (f"{indent}let {var} = {{}};\n"
+                    f"{indent}try {{ {var} = {expr} || {{}}; }} "
+                    f"catch (e) {{ return []; }}")
+
+        params[key] = simple.sub(guarded, code)
         nfix += 1
     return nfix
 
