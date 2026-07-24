@@ -5989,14 +5989,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 log("Déclencheur manuel converti en planification (demande récurrente).")
             try:
                 from idem_fix import fix_sheet_by_title
-                if fix_sheet_by_title(wf, ask):
+                if fix_sheet_by_title(wf, f"{ask}\n{answers}"):
                     log("Classeur cité dans la demande : recherche par titre câblée "
                         "(trouvé chez vous au déploiement).")
             except Exception:  # noqa: BLE001
                 pass
             try:
                 from idem_fix import fix_notion_by_title
-                if fix_notion_by_title(wf, ask):
+                if fix_notion_by_title(wf, f"{ask}\n{answers}"):
                     log("Base/page Notion citée dans la demande : recherche par titre "
                         "câblée (databaseId/pageId résolu chez vous au déploiement).")
             except Exception:  # noqa: BLE001

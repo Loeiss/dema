@@ -648,6 +648,25 @@ def test_intake_requires_unnamed_sheets_and_notion_destinations():
     assert len(intake.ensure_resource_questions(ask, existing)) == 2
 
 
+def test_resource_answers_reach_sheets_and_notion_without_title_cross_talk():
+    """Les réponses métier nommées alimentent le bon réparateur, jamais l'autre."""
+    answers = (
+        "Dans quel tableau Google Sheets veux-tu enregistrer les résultats ? : Factures 2026"
+        " | Dans quelle base Notion veux-tu créer les éléments ? : Dépenses validées"
+    )
+    sheets = {"nodes": [_n("Écrire", "n8n-nodes-base.googleSheets",
+        {"operation": "append", "documentId": ""})], "connections": {}}
+    notion = {"nodes": [_n("Créer", "n8n-nodes-base.notion",
+        {"resource": "databasePage", "operation": "create", "databaseId": ""})],
+        "connections": {}}
+
+    assert idem_fix.fix_sheet_by_title(sheets, answers) == 1
+    assert any(n["name"] == "Trouver « Factures 2026 »" for n in sheets["nodes"])
+    assert idem_fix.fix_notion_by_title(notion, answers) == 1
+    assert any(n["name"] == "Trouver Notion « Dépenses validées »"
+               for n in notion["nodes"])
+
+
 def test_nmcp_gate_mapping():
     """S1.4 : conversion n8n-mcp -> défauts Fluxo. Observation stricte : erreurs en sev
     « moyen » (jamais bloquant), warnings ignorés, illisible/None -> None (rien d'ajouté)."""

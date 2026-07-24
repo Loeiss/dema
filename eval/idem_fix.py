@@ -1454,6 +1454,27 @@ def fix_trigger_intent(wf: dict, ask: str) -> int:
     return nfix
 
 
+def _resource_titles(text: str, markers: tuple[str, ...]) -> list[str]:
+    """Extract user-facing resource titles only from the relevant answer segment."""
+    found = []
+    for segment in re.split(r"[|\n]", text or ""):
+        low = segment.lower()
+        if not any(marker in low for marker in markers):
+            continue
+        quoted = [v.strip() for v in re.findall(r"«\s*([^»]{2,60})\s*»", segment)]
+        if quoted:
+            found.extend(quoted)
+            continue
+        if ":" not in segment:
+            continue
+        value = segment.rsplit(":", 1)[1].strip(" .")
+        generic = ("j'écris son nom", "je donne son nom", "utiliser une base existante",
+                   "utiliser un tableau existant")
+        if 2 <= len(value) <= 60 and not any(x in value.lower() for x in generic):
+            found.append(value)
+    return list(dict.fromkeys(found))
+
+
 def fix_sheet_by_title(wf: dict, ask: str) -> int:
     """La demande NOMME un classeur (« Ventes », « Prospects ») mais le nœud Sheets
     part avec documentId VIDE -> bloqué en statique, et le client devrait pointer la
@@ -1461,7 +1482,7 @@ def fix_sheet_by_title(wf: dict, ask: str) -> int:
     d'id -> le nœud lit/écrit ce classeur. Au banc, classeur absent => « à
     connecter » (déclassifié) ; chez le client, SA feuille est trouvée. Classe qui
     bloquait 2/3 archétypes du go/no-go (19/07). Déterministe, idempotent."""
-    titres = [t.strip() for t in re.findall(r"«\s*([^»]{2,40})\s*»", ask or "")]
+    titres = _resource_titles(ask, ("google sheet", "tableau", "feuille"))
     titres += [t.strip() for t in
                re.findall(r"[Gg]oogle [Ss]heets? ([A-ZÀ-Ý][\w-]{2,25})", ask or "")]
     titres = [t for t in titres if t]
@@ -1541,7 +1562,7 @@ def fix_notion_by_title(wf: dict, ask: str) -> int:
 
     Ordre : passe APRÈS fix_notion_database_page (qui a déjà remis la forme et enveloppé un
     databaseId nu en resourceLocator ; une valeur vide « » y survit et est remplie ici)."""
-    titres = [t.strip() for t in re.findall(r"«\s*([^»]{2,40})\s*»", ask or "")]
+    titres = _resource_titles(ask, ("notion", "page"))
     titres = [t for t in titres if t]
     if not titres:
         return 0

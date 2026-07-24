@@ -367,7 +367,7 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
     asks_sheet = any(word in asked for word in ("tableau", "sheet", "feuille"))
     if uses_sheets and not named_sheet and not asks_sheet:
         out.append({
-            "q": "Dans quel tableau veux-tu vérifier les doublons et enregistrer les résultats ?",
+            "q": "Dans quel tableau Google Sheets veux-tu vérifier les doublons et enregistrer les résultats ?",
             "opts": [
                 "Créer un nouveau tableau « Suivi des factures » pour moi",
                 "Utiliser un tableau existant — j'écris son nom",
