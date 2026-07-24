@@ -1,0 +1,51 @@
+# Benchmark des familles à forte valeur
+
+Ce banc compare les générateurs sur des workflows qui sont volontairement trop
+riches pour être réduits à « formulaire -> email ». Chaque cas demande 18 à 20
+nœuds minimum, de l'interprétation IA, des intégrations, une trace d'audit et
+un point de validation humaine.
+
+## Familles et hypothèses
+
+| Famille | Promesse client | Pourquoi elle est intéressante | Limite de sécurité |
+|---|---|---|---|
+| `document_ops` | Document financier contrôlé puis soumis à approbation | Valeur élevée et assertions numériques objectives | Jamais de paiement ou comptabilisation finale automatique |
+| `revenue_ops` | Lead enrichi, dédoublonné et préparé pour le commercial | International, directement lié au revenu, usage réel d'agent IA | Brouillon et validation avant tout contact sortant |
+| `ecommerce_ops` | Exception de commande résolue ou correctement escaladée | Mélange données structurées, politiques, support et actions | Jamais de remboursement, annulation ou geste commercial autonome |
+
+Le corpus versionné est [`family_benchmark.jsonl`](family_benchmark.jsonl). Il
+contient deux cas `dev` et deux cas `holdout` par famille. Le holdout ne doit
+jamais influencer les prompts, squelettes ou réparateurs.
+
+## Exécution
+
+1. Générer ou exporter un workflow par identifiant dans un dossier :
+   `doc_dev_01.json`, `doc_dev_02.json`, etc.
+2. Exécuter ces workflows avec `executor.py`; son `_exec_results.json` reste
+   dans le même dossier.
+3. Noter le dossier :
+
+```bash
+python3 eval/family_benchmark.py --outputs eval/outputs/fluxo \
+  --label Fluxo --report eval/results/family_fluxo.json
+```
+
+Le même corpus doit être passé à n8n Assistant/MCP et Zapier Copilot. Les
+workflows d'une autre plateforme sont comparables seulement après adaptation
+documentée des intégrations, jamais après réécriture manuelle de leur logique.
+
+## Contrat de score
+
+Un cas est `client_ready` seulement s'il a :
+
+1. une structure importable et uniquement des nodes existants ;
+2. le nombre minimal de nœuds requis ;
+3. chaque rôle métier défini par le cas (dédoublonnage, rapprochement,
+   escalade, audit, etc.) ;
+4. une approbation humaine avant l'action sensible ;
+5. un verdict d'exécution réelle `RUNS-CLEAN`.
+
+L'absence de résultat d'exécution est `not_run`, jamais un succès implicite.
+Quatre holdouts sont suffisants pour éliminer rapidement une famille, pas pour
+revendiquer un taux de 96 %. Après sélection, chaque famille gagnante doit être
+étendue à au moins 60 cas holdout totalement inédits.

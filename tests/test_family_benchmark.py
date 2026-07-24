@@ -1,0 +1,90 @@
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).parent.parent
+sys.path.insert(0, str(HERE / "eval"))
+
+import family_benchmark as fb
+
+
+def _node(name, typ, **parameters):
+    return {"name": name, "type": typ, "parameters": parameters}
+
+
+def _document_workflow(with_approval=True):
+    nodes = [
+        _node("Facture Gmail", "n8n-nodes-base.gmailTrigger"),
+        _node("Extraire facture IA", "@n8n/n8n-nodes-langchain.openAi"),
+        _node("Contrôle cohérence", "n8n-nodes-base.code"),
+        _node("Rapprocher QuickBooks", "n8n-nodes-base.quickbooks"),
+        _node("Journal audit", "n8n-nodes-base.googleSheets"),
+    ]
+    if with_approval:
+        nodes.append(_node("Revue humaine approbation", "n8n-nodes-base.slack"))
+    return {"name": "Factures", "nodes": nodes, "connections": {}}
+
+
+def test_family_corpus_is_balanced_and_frozen():
+    cases = fb.load_cases()
+    assert len(cases) == 12
+    assert {c["family"] for c in cases} == {
+        "document_ops",
+        "revenue_ops",
+        "ecommerce_ops",
+    }
+    for family in {c["family"] for c in cases}:
+        assert sum(c["family"] == family and c["split"] == "dev" for c in cases) == 2
+        assert (
+            sum(c["family"] == family and c["split"] == "holdout" for c in cases) == 2
+        )
+
+
+def test_document_case_requires_business_roles_and_execution():
+    case = {
+        "id": "x",
+        "family": "document_ops",
+        "split": "dev",
+        "min_nodes": 5,
+        "required_capabilities": [
+            "document_input",
+            "ai_extraction",
+            "validation",
+            "reconciliation",
+            "human_approval",
+            "audit",
+        ],
+    }
+    wf = _document_workflow()
+    catalog = {n["type"] for n in wf["nodes"]}
+    no_run = fb.grade_case(case, wf, catalog)
+    assert no_run["technical_ok"] is True
+    assert no_run["business_ok"] is True
+    assert no_run["execution"] == "not_run"
+    assert no_run["client_ready"] is False
+
+    done = fb.grade_case(case, wf, catalog, {"verdict": "RUNS-CLEAN"})
+    assert done["client_ready"] is True
+
+
+def test_missing_approval_never_becomes_client_ready():
+    case = {
+        "id": "x",
+        "family": "document_ops",
+        "split": "dev",
+        "min_nodes": 5,
+        "required_capabilities": [
+            "document_input",
+            "ai_extraction",
+            "validation",
+            "reconciliation",
+            "human_approval",
+            "audit",
+        ],
+    }
+    wf = _document_workflow(with_approval=False)
+    result = fb.grade_case(
+        case, wf, {n["type"] for n in wf["nodes"]}, {"verdict": "RUNS-CLEAN"}
+    )
+    assert "human_approval" in result["missing_capabilities"]
+    assert result["safety_ok"] is False
+    assert result["client_ready"] is False
