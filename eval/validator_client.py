@@ -49,10 +49,14 @@ L'exigence est-elle respectée dans cet output ? Réponds en JSON strict :
 Si l'extrait ne permet pas de trancher, réponds "indecidable" (ne devine JAMAIS)."""
 
 
-def derive_checklist(ask: str) -> dict:
+def derive_checklist(ask: str, on_usage=None) -> dict:
     """Cahier des charges depuis la demande. Échec LLM => checklist minimale."""
     try:
-        raw, _ = gen_openrouter(_CHECKLIST_PROMPT.format(ask=ask[:2000]), _FLASH)
+        raw, _ = gen_openrouter(
+            _CHECKLIST_PROMPT.format(ask=ask[:2000]),
+            _FLASH,
+            on_usage=on_usage,
+        )
         d = extract_json(raw) or {}
     except Exception:  # noqa: BLE001
         d = {}
@@ -111,12 +115,18 @@ def _declencheur_ok(attendu: str, wf: dict) -> tuple[str, str]:
     return "client_pret", "pas d'exigence de déclencheur dans la demande"
 
 
-def _forme_ok(ask: str, exigence: str, output_reel: str) -> tuple[str, str]:
+def _forme_ok(ask: str, exigence: str, output_reel: str,
+              on_usage=None) -> tuple[str, str]:
     if not output_reel.strip():
         return "conditionnel", "output réel non collecté (canal hors fetchers)"
     try:
-        raw, _ = gen_openrouter(_FORME_PROMPT.format(
-            ask=ask[:600], exigence=exigence, output=output_reel[:2500]), _FLASH)
+        raw, _ = gen_openrouter(
+            _FORME_PROMPT.format(
+                ask=ask[:600], exigence=exigence, output=output_reel[:2500]
+            ),
+            _FLASH,
+            on_usage=on_usage,
+        )
         d = extract_json(raw) or {}
     except Exception:  # noqa: BLE001
         return "conditionnel", "juge de forme indisponible"
@@ -129,10 +139,10 @@ def _forme_ok(ask: str, exigence: str, output_reel: str) -> tuple[str, str]:
 
 
 def validate(ask: str, wf: dict, exec_report: list,
-             output_reel: str = "") -> dict:
+             output_reel: str = "", on_usage=None) -> dict:
     """Verdict client v1. exec_report = nodes du live_verify ; output_reel =
     concaténation des outputs réels collectés (email/sheet/slack/telegram)."""
-    ck = derive_checklist(ask)
+    ck = derive_checklist(ask, on_usage=on_usage)
     exigences: list[dict] = []
     for c in ck["canaux_sortie"]:
         v, p = _canal_ok(c, wf, exec_report)
@@ -141,7 +151,7 @@ def validate(ask: str, wf: dict, exec_report: list,
     exigences.append({"exigence": f"déclencheur {ck['declencheur']}", "verdict": v,
                       "preuve": p})
     for f in ck["forme"]:
-        v, p = _forme_ok(ask, f, output_reel)
+        v, p = _forme_ok(ask, f, output_reel, on_usage=on_usage)
         exigences.append({"exigence": f, "verdict": v, "preuve": p})
     verdicts = [e["verdict"] for e in exigences]
     global_v = ("echec" if "echec" in verdicts

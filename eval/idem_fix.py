@@ -36,22 +36,50 @@ def fix_idempotent_storage(wf: dict) -> int:
     types = [(n.get("type") or "").lower() for n in nodes]
     if not _is_recurring(types):
         return 0
-    # NE PAS DOUBLER : si le motif trouver-ou-créer est DÉJÀ présent, on ne ré-applique
-    # pas (sinon nœuds/noms dupliqués, auto-boucles — vu en réel sur DEUX builds : le
-    # garde ne reconnaissait que operation=="search", or n8n SUPPRIME ce champ à l'export
-    # (défaut de resource fileFolder) -> notre propre réparation re-posait le motif
-    # par-dessus l'existant. Critère complet désormais : id idem-*/read-*, operation
-    # search, resource fileFolder, ou présence de queryString/searchMethod."""
-    def _is_search(n):
-        if not (n.get("type") or "").lower().endswith(".googledrive"):
+    # NE PAS DOUBLER un motif déjà appliqué, mais raisonner PAR création. L'ancien
+    # garde global abandonnait toute réparation dès qu'une recherche Drive existait
+    # n'importe où dans le workflow. Un archivage PDF pouvait ainsi immuniser une
+    # création de Sheet totalement indépendante et non idempotente.
+    by_name = {n.get("name"): n for n in nodes}
+
+    def _is_drive_search(node: dict) -> bool:
+        if not (node.get("type") or "").lower().endswith(".googledrive"):
             return False
-        p0 = n.get("parameters") or {}
-        return (str(p0.get("operation")) == "search"
-                or str(p0.get("resource")).lower() == "filefolder"
-                or "queryString" in p0 or "searchMethod" in p0)
-    if any(str(n.get("id", "")).startswith(("idem-", "read-")) for n in nodes) \
-            or any(_is_search(n) for n in nodes):
-        return 0
+        params = node.get("parameters") or {}
+        return (
+            str(params.get("operation")).lower() == "search"
+            or str(params.get("resource")).lower() == "filefolder"
+            or "queryString" in params
+            or "searchMethod" in params
+        )
+
+    def _already_guarded(name: str) -> bool:
+        for predecessor in _preds(conns, name):
+            node = by_name.get(predecessor) or {}
+            if not (node.get("type") or "").lower().endswith(".if"):
+                continue
+            node_id = str(node.get("id") or "")
+            node_name = str(node.get("name") or "").lower()
+            if node_id.startswith("idem-if-") or (
+                "feuille" in node_name and "existe" in node_name
+            ):
+                return True
+            # Accepte aussi un motif trouver-ou-créer écrit manuellement : le IF teste
+            # un spreadsheetId et dépend d'une recherche Drive (directe ou via Code).
+            if "spreadsheetid" not in json.dumps(
+                node.get("parameters") or {}, ensure_ascii=False
+            ).lower():
+                continue
+            upstream = _preds(conns, predecessor)
+            candidates = [by_name.get(source) or {} for source in upstream]
+            for source in upstream:
+                candidates.extend(
+                    by_name.get(grandparent) or {}
+                    for grandparent in _preds(conns, source)
+                )
+            if any(_is_drive_search(candidate) for candidate in candidates):
+                return True
+        return False
     nfix = 0
     for C in list(nodes):
         t = (C.get("type") or "").lower()
@@ -59,6 +87,8 @@ def fix_idempotent_storage(wf: dict) -> int:
         if not (t.endswith(".googlesheets") and str(p.get("resource")) == "spreadsheet"):
             continue
         cname = C["name"]
+        if _already_guarded(cname):
+            continue
         title = str(p.get("title") or "Feuille")
         # TITRE : statique -> requête Drive littérale ; DYNAMIQUE (expression / date) ->
         # requête construite comme une EXPRESSION n8n (le {{ }} du titre s'évalue dans la
@@ -75,17 +105,20 @@ def fix_idempotent_storage(wf: dict) -> int:
         # EXISTANTS aussi (un motif partiel déjà présent porterait les mêmes noms ->
         # doublons, la catastrophe structurelle vue en réel).
         _names_set = {x.get("name") for x in nodes}
+        _ids_set = {str(x.get("id") or "") for x in nodes}
         k = nfix + 1
         while (f"Trouver feuille {k}" in _names_set or f"Id feuille {k}" in _names_set
                or f"Feuille {k} existe ?" in _names_set
-               or f"Feuille (id) {k}" in _names_set):
+               or f"Feuille (id) {k}" in _names_set
+               or any(f"idem-{part}-{k}" in _ids_set
+                      for part in ("search", "resolve", "if", "merge"))):
             k += 1
         s_name = f"Trouver feuille {k}"
         r_name = f"Id feuille {k}"
         if_name = f"Feuille {k} existe ?"
         merge_name = f"Feuille (id) {k}"
         search = {
-            "id": f"idem-search-{nfix}", "name": s_name,
+            "id": f"idem-search-{k}", "name": s_name,
             "type": "n8n-nodes-base.googleDrive", "typeVersion": 3,
             "position": [pos[0] - 500, pos[1]], "alwaysOutputData": True,
             "parameters": {"resource": "fileFolder", "operation": "search",
@@ -110,7 +143,7 @@ def fix_idempotent_storage(wf: dict) -> int:
                   f"try {{ src = $('{_preds_of_c[0]}').first().json || {{}}; }} "
                   "catch(e) {}\n") if _preds_of_c else "const src = {};\n"
         resolve = {
-            "id": f"idem-resolve-{nfix}", "name": r_name,
+            "id": f"idem-resolve-{k}", "name": r_name,
             "type": "n8n-nodes-base.code", "typeVersion": 2,
             "position": [pos[0] - 320, pos[1]],
             "parameters": {"jsCode":
@@ -120,7 +153,7 @@ def fix_idempotent_storage(wf: dict) -> int:
                   "  spreadsheetUrl: f ? ('https://docs.google.com/spreadsheets/d/' + f.id) : '' } }];"},
         }
         ifx = {
-            "id": f"idem-if-{nfix}", "name": if_name,
+            "id": f"idem-if-{k}", "name": if_name,
             "type": "n8n-nodes-base.if", "typeVersion": 2.3,
             "position": [pos[0] - 140, pos[1]],
             "parameters": {"conditions": {"combinator": "and", "conditions": [
@@ -130,7 +163,7 @@ def fix_idempotent_storage(wf: dict) -> int:
                             "typeValidation": "loose", "version": 2}}, "options": {}},
         }
         merge = {
-            "id": f"idem-merge-{nfix}", "name": merge_name,
+            "id": f"idem-merge-{k}", "name": merge_name,
             "type": "n8n-nodes-base.merge", "typeVersion": 3,
             "position": [pos[0] + 240, pos[1]], "parameters": {"mode": "append"},
         }
@@ -1089,6 +1122,118 @@ def fix_gemini_model_id(wf: dict) -> int:
     return nfix
 
 
+def fix_gemini_pdf_binary_input(wf: dict) -> int:
+    """Route a real Gmail PDF binary into Gemini's document analyzer.
+
+    A recurring invoice failure used a Gemini text-message operation while the
+    upstream Code node correctly exposed the PDF under ``binary.data``.  The prompt
+    looked plausible, but Gemini never saw the document.  This repair is intentionally
+    narrow: Gmail attachment workflow, binary-producing code, and a PDF/document prompt
+    must all be present.
+    """
+    nodes = wf.get("nodes") or []
+    # Deux formes réelles existent : un Code expose explicitement binary.data, ou le
+    # nœud Gmail télécharge lui-même les pièces jointes. La seconde forme avait été
+    # oubliée : un passage intermédiaire par Drive perd alors le binaire avant Gemini.
+    attachment_nodes = [
+        n for n in nodes
+        if (n.get("type") or "").lower().endswith(".gmail")
+        and bool(((n.get("parameters") or {}).get("options") or {}).get(
+            "downloadAttachments"))
+    ]
+    has_gmail_attachment = any(
+        (n.get("type") or "").lower().endswith(".gmailtrigger")
+        and bool(((n.get("parameters") or {}).get("filters") or {}).get("hasAttachment"))
+        for n in nodes
+    )
+    has_binary_code = any(
+        (n.get("type") or "").lower().endswith(".code")
+        and "binary" in str((n.get("parameters") or {}).get("jsCode") or "").lower()
+        for n in nodes
+    )
+    if not attachment_nodes and not (has_gmail_attachment and has_binary_code):
+        return 0
+
+    nfix = 0
+    for n in nodes:
+        if not (n.get("type") or "").endswith(".googleGemini"):
+            continue
+        p = n.setdefault("parameters", {})
+        if str(p.get("resource") or "text") != "text" \
+                or str(p.get("operation") or "message") != "message":
+            continue
+        values = ((p.get("messages") or {}).get("values") or [])
+        prompt = "\n".join(str(v.get("content") or "") for v in values
+                           if isinstance(v, dict))
+        if not any(word in prompt.lower() for word in ("pdf", "facture", "document")):
+            continue
+        mid = p.get("modelId")
+        mid_value = mid.get("value") if isinstance(mid, dict) else mid
+        model = str(mid_value or "models/gemini-flash-latest")
+        n["parameters"] = {
+            "resource": "document",
+            "operation": "analyze",
+            "modelId": {"__rl": True, "mode": "list", "value": model},
+            "text": prompt or "Analyse ce document.",
+            "inputType": "binary",
+            "binaryPropertyName": "data",
+            "simplify": True,
+            "options": {},
+        }
+        # Le binaire ne doit pas traverser Drive (sa sortie ne le contient plus). On
+        # branche Gemini directement sur le Gmail qui l'a téléchargé, tout en gardant
+        # la branche Drive si elle sert aussi à archiver le PDF.
+        if attachment_nodes:
+            source = attachment_nodes[0]["name"]
+            target = n.get("name")
+            conns = wf.setdefault("connections", {})
+            for src, cc in conns.items():
+                if src == source:
+                    continue
+                for output in cc.get("main") or []:
+                    output[:] = [link for link in output
+                                 if not (link and link.get("node") == target)]
+            links = conns.setdefault(source, {}).setdefault("main", [[]])
+            if not links:
+                links.append([])
+            if not any(link and link.get("node") == target for link in links[0]):
+                links[0].append({"node": target, "type": "main", "index": 0})
+        nfix += 1
+    return nfix
+
+
+def fix_unprotected_code_reference(wf: dict) -> int:
+    """Guard a simple cross-node Code reference against an unexecuted branch.
+
+    ``$('Source').item`` throws when an IF branch did not execute ``Source``. A
+    plain one-line assignment can be made safe without changing its happy-path value:
+    return no item on the absent branch rather than crashing the whole workflow.
+    """
+    nfix = 0
+    simple = re.compile(
+        r"(?m)^(?P<indent>\s*)const\s+(?P<var>[A-Za-z_$][\w$]*)\s*=\s*"
+        r"(?P<expr>\$\(['\"][^'\"]+['\"]\)\.(?:item|first)\.json)\s*;"
+    )
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".code"):
+            continue
+        params = node.get("parameters") or {}
+        key = "jsCode" if "jsCode" in params else "code"
+        code = str(params.get(key) or "")
+        if "try" in code or not simple.search(code):
+            continue
+
+        def guarded(m):
+            indent, var, expr = m.group("indent"), m.group("var"), m.group("expr")
+            return (f"{indent}let {var} = {{}};\n"
+                    f"{indent}try {{ {var} = {expr} || {{}}; }} "
+                    f"catch (e) {{ return []; }}")
+
+        params[key] = simple.sub(guarded, code)
+        nfix += 1
+    return nfix
+
+
 # variantes de credential d'un MÊME service : le générateur choisit parfois la
 # variante OAuth quand le client a la variante token (vu build Pilotage : n8n
 # refuse l'activation « Missing required credential » alors que le compte existe)
@@ -1454,6 +1599,27 @@ def fix_trigger_intent(wf: dict, ask: str) -> int:
     return nfix
 
 
+def _resource_titles(text: str, markers: tuple[str, ...]) -> list[str]:
+    """Extract user-facing resource titles only from the relevant answer segment."""
+    found = []
+    for segment in re.split(r"[|\n]", text or ""):
+        low = segment.lower()
+        if not any(marker in low for marker in markers):
+            continue
+        quoted = [v.strip() for v in re.findall(r"«\s*([^»]{2,60})\s*»", segment)]
+        if quoted:
+            found.extend(quoted)
+            continue
+        if ":" not in segment:
+            continue
+        value = segment.rsplit(":", 1)[1].strip(" .")
+        generic = ("j'écris son nom", "je donne son nom", "utiliser une base existante",
+                   "utiliser un tableau existant")
+        if 2 <= len(value) <= 60 and not any(x in value.lower() for x in generic):
+            found.append(value)
+    return list(dict.fromkeys(found))
+
+
 def fix_sheet_by_title(wf: dict, ask: str) -> int:
     """La demande NOMME un classeur (« Ventes », « Prospects ») mais le nœud Sheets
     part avec documentId VIDE -> bloqué en statique, et le client devrait pointer la
@@ -1461,7 +1627,7 @@ def fix_sheet_by_title(wf: dict, ask: str) -> int:
     d'id -> le nœud lit/écrit ce classeur. Au banc, classeur absent => « à
     connecter » (déclassifié) ; chez le client, SA feuille est trouvée. Classe qui
     bloquait 2/3 archétypes du go/no-go (19/07). Déterministe, idempotent."""
-    titres = [t.strip() for t in re.findall(r"«\s*([^»]{2,40})\s*»", ask or "")]
+    titres = _resource_titles(ask, ("google sheet", "tableau", "feuille"))
     titres += [t.strip() for t in
                re.findall(r"[Gg]oogle [Ss]heets? ([A-ZÀ-Ý][\w-]{2,25})", ask or "")]
     titres = [t for t in titres if t]
@@ -1541,7 +1707,7 @@ def fix_notion_by_title(wf: dict, ask: str) -> int:
 
     Ordre : passe APRÈS fix_notion_database_page (qui a déjà remis la forme et enveloppé un
     databaseId nu en resourceLocator ; une valeur vide « » y survit et est remplie ici)."""
-    titres = [t.strip() for t in re.findall(r"«\s*([^»]{2,40})\s*»", ask or "")]
+    titres = _resource_titles(ask, ("notion", "page"))
     titres = [t for t in titres if t]
     if not titres:
         return 0

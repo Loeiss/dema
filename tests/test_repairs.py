@@ -304,6 +304,55 @@ def test_transcribe_endpoint_helpers():
             _os.environ["GROQ_API_KEY"] = _pg
 
 
+def test_openrouter_auth_failure_is_actionable():
+    """Une clé OpenRouter invalide ne doit jamais apparaître comme une réponse vide."""
+    import importlib.util
+
+    class _ProviderError(Exception):
+        code = 401
+
+    spec = importlib.util.spec_from_file_location("srv_or_auth", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    hint = srv._openrouter_failure_hint(_ProviderError())
+    assert "HTTP 401" in hint
+    assert "OPENROUTER_API_KEY" in hint
+
+
+def test_live_candidate_requires_a_real_n8n_execution():
+    """Une barrière n8n indisponible ne vaut jamais une exécution sans erreur."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("srv_live_pick", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    wf = {"name": "candidate", "nodes": [], "connections": {}}
+    assert srv._best_live_candidate(None, wf, [], 0, None, []) is None
+    picked = srv._best_live_candidate(None, wf, [], 0, {"ran": True}, [])
+    assert picked and picked[0] == wf and picked[4] == 0
+
+
+def test_local_candidate_score_prefers_requested_service_coverage():
+    """Un workflow hors périmètre ne gagne pas juste parce qu'il a moins d'erreurs."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("srv_local_score", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    ask = "Envoie vers Google Sheets, Slack et Notion"
+    lead = {"nodes": [{"type": "n8n-nodes-base.gmail"}], "connections": {}}
+    covered = {"nodes": [
+        {"type": "n8n-nodes-base.googleSheets"},
+        {"type": "n8n-nodes-base.slack"},
+        {"type": "n8n-nodes-base.notion"},
+    ], "connections": {}}
+    assert srv._local_candidate_score(ask, "", covered, [{"status": "error"}]) \
+        < srv._local_candidate_score(ask, "", lead, [])
+
+
 def test_run_bounded_node_timeout():
     """Garde-fou par nœud (bug modify figé 22/07 sur un flux lent) : _run_bounded abandonne
     une fonction qui pend, sans bloquer le job, propage résultats et exceptions ; le statut
@@ -578,6 +627,198 @@ def test_modify_delta_rules():
     assert srv._preserve_untouched_values(
         base, new3, "envoie plutôt à autre@zed.fr", "") == 0
     assert new3["nodes"][0]["parameters"]["sendTo"] == "autre@zed.fr"
+
+
+def test_intake_requires_unnamed_sheets_and_notion_destinations():
+    """Les destinations métier inconnues sont demandées avant de construire."""
+    import intake
+
+    ask = ("Quand une facture arrive, vérifie les doublons dans Google Sheets puis "
+           "crée une dépense validée dans Notion.")
+    qs = intake.ensure_resource_questions(ask, [])
+    assert len(qs) == 2
+    assert any("tableau" in q["q"].lower() for q in qs)
+    assert any("notion" in q["q"].lower() for q in qs)
+    assert all("api" not in q["q"].lower() for q in qs)
+
+    # Une destination nommée ou déjà demandée n'est jamais redemandée.
+    named = "Écris dans le Google Sheet « Factures » et la base Notion « Dépenses »."
+    assert intake.ensure_resource_questions(named, []) == []
+    existing = [{"q": "Quel tableau existant veux-tu utiliser ?", "opts": []}]
+    assert len(intake.ensure_resource_questions(ask, existing)) == 2
+
+
+def test_resource_answers_reach_sheets_and_notion_without_title_cross_talk():
+    """Les réponses métier nommées alimentent le bon réparateur, jamais l'autre."""
+    answers = (
+        "Dans quel tableau Google Sheets veux-tu enregistrer les résultats ? : Factures 2026"
+        " | Dans quelle base Notion veux-tu créer les éléments ? : Dépenses validées"
+    )
+    sheets = {"nodes": [_n("Écrire", "n8n-nodes-base.googleSheets",
+        {"operation": "append", "documentId": ""})], "connections": {}}
+    notion = {"nodes": [_n("Créer", "n8n-nodes-base.notion",
+        {"resource": "databasePage", "operation": "create", "databaseId": ""})],
+        "connections": {}}
+
+    assert idem_fix.fix_sheet_by_title(sheets, answers) == 1
+    assert any(n["name"] == "Trouver « Factures 2026 »" for n in sheets["nodes"])
+    assert idem_fix.fix_notion_by_title(notion, answers) == 1
+    assert any(n["name"] == "Trouver Notion « Dépenses validées »"
+               for n in notion["nodes"])
+
+
+def test_gemini_invoice_receives_the_real_pdf_binary():
+    """Une analyse de facture doit transmettre le PDF, pas seulement son sujet Gmail."""
+    wf = {"nodes": [
+        _n("Factures", "n8n-nodes-base.gmailTrigger",
+           {"filters": {"hasAttachment": True}}),
+        _n("Extraire PDF", "n8n-nodes-base.code",
+           {"jsCode": "return $input.all().map(i => ({json:i.json,binary:{data:i.binary.pdf}}));"}),
+        _n("Analyser", "@n8n/n8n-nodes-langchain.googleGemini",
+           {"resource": "text", "operation": "message",
+            "modelId": "models/gemini-flash-latest",
+            "messages": {"values": [{"content": "Extrais les champs de cette facture PDF"}]}}),
+    ], "connections": {}}
+
+    assert idem_fix.fix_gemini_pdf_binary_input(wf) == 1
+    p = wf["nodes"][2]["parameters"]
+    assert p["resource"] == "document" and p["operation"] == "analyze"
+    assert p["inputType"] == "binary" and p["binaryPropertyName"] == "data"
+    assert "facture PDF" in p["text"]
+    assert idem_fix.fix_gemini_pdf_binary_input(wf) == 0
+
+    # Un usage Gemini purement textuel n'est jamais modifié.
+    wf2 = {"nodes": [
+        _n("G", "@n8n/n8n-nodes-langchain.googleGemini",
+           {"resource": "text", "operation": "message",
+            "messages": {"values": [{"content": "Résume ce texte"}]}}),
+    ], "connections": {}}
+    assert idem_fix.fix_gemini_pdf_binary_input(wf2) == 0
+
+
+def test_gmail_downloaded_pdf_routes_binary_directly_to_gemini():
+    """A Drive archive must never consume the PDF before document Gemini sees it."""
+    wf = {"nodes": [
+        _n("Télécharger", "n8n-nodes-base.gmail",
+           {"operation": "get", "options": {"downloadAttachments": True}}),
+        _n("Archiver", "n8n-nodes-base.googleDrive",
+           {"resource": "file", "operation": "upload"}),
+        _n("Préparer", "n8n-nodes-base.code", {"jsCode": "return $input.all();"}),
+        _n("Gemini", "@n8n/n8n-nodes-langchain.googleGemini",
+           {"resource": "text", "operation": "message", "modelId": "models/gemini-flash-latest",
+            "messages": {"values": [{"content": "Extrais cette facture PDF"}]}}),
+    ], "connections": {
+        "Télécharger": {"main": [[{"node": "Archiver", "type": "main", "index": 0}]]},
+        "Archiver": {"main": [[{"node": "Préparer", "type": "main", "index": 0}]]},
+        "Préparer": {"main": [[{"node": "Gemini", "type": "main", "index": 0}]]},
+    }}
+    assert idem_fix.fix_gemini_pdf_binary_input(wf) == 1
+    gemini = wf["nodes"][3]["parameters"]
+    assert gemini["resource"] == "document" and gemini["inputType"] == "binary"
+    assert any(x["node"] == "Gemini" for x in wf["connections"]["Télécharger"]["main"][0])
+    assert not wf["connections"]["Préparer"]["main"][0]
+    assert idem_fix.fix_gemini_pdf_binary_input(wf) == 0
+
+
+def test_unprotected_code_reference_is_guarded():
+    wf = {"nodes": [_n("Vérifier", "n8n-nodes-base.code", {
+        "jsCode": "const facture = $('Parser').item.json;\nreturn [{json: facture}];"})]}
+    assert idem_fix.fix_unprotected_code_reference(wf) == 1
+    code = wf["nodes"][0]["parameters"]["jsCode"]
+    assert "try { facture = $('Parser').item.json || {}; } catch (e) { return []; }" in code
+    assert idem_fix.fix_unprotected_code_reference(wf) == 0
+
+
+def test_notion_database_row_is_not_false_idempotence_failure():
+    from prod_lint import lint
+    wf = {"nodes": [
+        _n("Inbox", "n8n-nodes-base.gmailTrigger", {}),
+        _n("Créer une ligne", "n8n-nodes-base.notion",
+           {"resource": "database", "operation": "create"}),
+    ], "connections": {}}
+    assert not any(d["cls"] == "idempotence" for d in lint(wf))
+
+
+def test_sheet_create_is_repaired_despite_unrelated_drive_search():
+    """Une recherche Drive d'archive ne doit pas masquer un Sheet recréé à chaque run."""
+    wf = {"nodes": [
+        _n("Chaque matin", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Lister PDF", "n8n-nodes-base.googleDrive",
+           {"resource": "fileFolder", "operation": "search", "queryString": "pdf"}),
+        _n("Créer suivi", "n8n-nodes-base.googleSheets",
+           {"resource": "spreadsheet", "operation": "create", "title": "Suivi"}),
+    ], "connections": {
+        "Chaque matin": {"main": [[
+            {"node": "Lister PDF", "type": "main", "index": 0},
+            {"node": "Créer suivi", "type": "main", "index": 0},
+        ]]},
+    }}
+    assert idem_fix.fix_idempotent_storage(wf) == 1
+    assert wf["connections"]["Chaque matin"]["main"][0][1]["node"] == "Trouver feuille 1"
+    assert idem_fix.fix_idempotent_storage(wf) == 0
+
+
+def test_business_if_before_sheet_create_is_not_an_idempotence_guard():
+    """Un IF métier quelconque ne prouve pas qu'un Sheet existant a été recherché."""
+    wf = {"nodes": [
+        _n("Chaque matin", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Seulement si ventes", "n8n-nodes-base.if",
+           {"conditions": {"conditions": [{"leftValue": "={{ $json.total }}"}]}}),
+        _n("Créer rapport", "n8n-nodes-base.googleSheets",
+           {"resource": "spreadsheet", "operation": "create", "title": "Rapport"}),
+    ], "connections": {
+        "Chaque matin": {"main": [[
+            {"node": "Seulement si ventes", "type": "main", "index": 0}
+        ]]},
+        "Seulement si ventes": {"main": [[
+            {"node": "Créer rapport", "type": "main", "index": 0}
+        ]]},
+    }}
+    assert idem_fix.fix_idempotent_storage(wf) == 1
+    assert wf["connections"]["Seulement si ventes"]["main"][0][0]["node"] \
+        == "Trouver feuille 1"
+    assert idem_fix.fix_idempotent_storage(wf) == 0
+
+
+def test_idempotence_repair_never_reuses_an_existing_generated_id():
+    wf = {"nodes": [
+        _n("Chaque matin", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Ancien nœud", "n8n-nodes-base.noOp", {}, id="idem-search-1"),
+        _n("Créer rapport", "n8n-nodes-base.googleSheets",
+           {"resource": "spreadsheet", "operation": "create", "title": "Rapport"}),
+    ], "connections": {
+        "Chaque matin": {"main": [[
+            {"node": "Créer rapport", "type": "main", "index": 0}
+        ]]},
+    }}
+    assert idem_fix.fix_idempotent_storage(wf) == 1
+    ids = [node.get("id") for node in wf["nodes"] if node.get("id")]
+    assert len(ids) == len(set(ids))
+    assert "idem-search-2" in ids
+
+
+def test_build_meter_counts_live_tokens_and_verification_llm():
+    """Le budget voit le streaming et les juges, sans écraser le coût des nœuds."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "srv_meter", HERE / "site" / "server.py"
+    )
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+    job = {}
+    meter = srv.BuildMeter(job)
+
+    meter.live_gen(4000)
+    assert job["costs"]["total"] > srv.CR_BASE_PLAN
+    meter.usage("verif")(srv.FLASH, 0, 1000)
+    llm_verif = job["costs"]["verif"]
+    assert llm_verif > 0
+    meter.verif_nodes(2)
+    assert job["costs"]["verif"] == llm_verif + 2 * srv.CR_PER_NODE_VERIF
+    assert srv._credits_llm("modele-inconnu", 0, 1000) == max(
+        srv.CR_PER_1K_OUT.values()
+    )
 
 
 def test_nmcp_gate_mapping():
