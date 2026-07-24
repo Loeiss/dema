@@ -39,6 +39,12 @@ def test_family_corpus_is_balanced_and_frozen():
         )
 
 
+def test_wilson_bound_blocks_small_sample_marketing_claims():
+    assert fb.wilson_lower_bound(4, 4) < 0.60
+    assert fb.wilson_lower_bound(97, 100) < 0.92
+    assert fb.wilson_lower_bound(970, 1000) > 0.95
+
+
 def test_document_case_requires_business_roles_and_execution():
     case = {
         "id": "x",

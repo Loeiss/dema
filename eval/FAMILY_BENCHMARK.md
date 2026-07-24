@@ -47,5 +47,32 @@ Un cas est `client_ready` seulement s'il a :
 
 L'absence de résultat d'exécution est `not_run`, jamais un succès implicite.
 Quatre holdouts sont suffisants pour éliminer rapidement une famille, pas pour
-revendiquer un taux de 96 %. Après sélection, chaque famille gagnante doit être
-étendue à au moins 60 cas holdout totalement inédits.
+revendiquer un taux de 96 %. Le rapport affiche donc aussi la **borne basse de
+Wilson à 95 %** : un petit échantillon vert reste volontairement incertain.
+Après sélection, chaque famille gagnante doit être étendue à au moins 60 cas
+holdout totalement inédits.
+
+## Boucle d'entraînement
+
+Le moteur ne s'entraîne jamais sur le holdout. La séquence est :
+
+1. construire les cas `dev` ;
+2. récupérer les défauts d'exécution et les convertir en détecteur, correcteur
+   et test de régression ;
+3. relancer uniquement `dev` jusqu'à stabilité ;
+4. lancer **une seule fois** le holdout pour mesurer la généralisation ;
+5. promouvoir les échecs du holdout vers une nouvelle version `dev` et créer un
+   nouveau holdout, plutôt que de retester le même jeu contaminé.
+
+Premier lot d'entraînement, avec un état et des résultats séparés du corpus
+marché :
+
+```bash
+python3 eval/campaign.py --base-url http://127.0.0.1:8802 \
+  --corpus eval/family_benchmark.jsonl --split dev --budget 1 \
+  --state eval/results/families_dev_state.json \
+  --results eval/results/families_dev.jsonl
+```
+
+`--split holdout` est réservé à la mesure. Il ne doit pas servir à ajouter des
+recettes, exemples RAG, règles système ou réparateurs.

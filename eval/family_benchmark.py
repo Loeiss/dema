@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 from collections import Counter, defaultdict
 from typing import Any
@@ -126,6 +127,22 @@ EXECUTION_CONDITIONAL = {
     "CONDITIONNEL",
     "NOT_RUN",
 }
+
+
+def wilson_lower_bound(successes: int, total: int, z: float = 1.96) -> float:
+    """Return the conservative 95% lower bound of a binomial success rate.
+
+    A raw 100% on four holdout cases is not evidence of a 97% product. This
+    deliberately makes small samples look uncertain, so the training loop can't
+    turn an early green streak into a marketing claim.
+    """
+    if total <= 0:
+        return 0.0
+    p = successes / total
+    z2 = z * z
+    centre = p + z2 / (2 * total)
+    spread = z * math.sqrt((p * (1 - p) + z2 / (4 * total)) / total)
+    return max(0.0, (centre - spread) / (1 + z2 / total))
 
 
 def load_cases(path: pathlib.Path = DEFAULT_CASES) -> list[dict[str, Any]]:
@@ -266,15 +283,15 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     def rates(items: list[dict[str, Any]]) -> dict[str, Any]:
         n = len(items)
+        ready = sum(r["client_ready"] for r in items)
         return {
             "n": n,
             "technical_ok": sum(r["technical_ok"] for r in items),
             "business_ok": sum(r["business_ok"] for r in items),
             "execution_passed": sum(r["execution"] == "passed" for r in items),
-            "client_ready": sum(r["client_ready"] for r in items),
-            "client_ready_rate": round(sum(r["client_ready"] for r in items) / n, 4)
-            if n
-            else 0,
+            "client_ready": ready,
+            "client_ready_rate": round(ready / n, 4) if n else 0,
+            "client_ready_lower_95": round(wilson_lower_bound(ready, n), 4),
         }
 
     return {
@@ -301,15 +318,16 @@ def markdown_report(
             "approbation humaine et exécution réelle verte."
         ),
         "",
-        "| Famille / split | N | Technique | Métier | Exécutés | Client-prêt |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| Famille / split | N | Technique | Métier | Exécutés | Client-prêt | Borne 95 % |",
+        "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for key, result in summary["families"].items():
         n = result["n"]
         lines.append(
             "| " + key + f" | {n} | {result['technical_ok']}/{n} | "
             f"{result['business_ok']}/{n} | {result['execution_passed']}/{n} | "
-            f"{result['client_ready']}/{n} ({result['client_ready_rate']:.0%}) |"
+            f"{result['client_ready']}/{n} ({result['client_ready_rate']:.0%}) | "
+            f"{result['client_ready_lower_95']:.0%} |"
         )
     failures = summary["failure_capabilities"]
     if failures:

@@ -76,18 +76,26 @@ def _answers_for(ask: str) -> str:
 
 
 
-def load_corpus() -> list[dict]:
-    if not CORPUS.exists():
-        raise SystemExit(f"Corpus absent : {CORPUS} (lancer d'abord la récolte).")
-    return [json.loads(l) for l in CORPUS.read_text().splitlines() if l.strip()]
+def load_corpus(path: pathlib.Path = CORPUS, split: str | None = None) -> list[dict]:
+    """Load a curriculum slice without ever mixing dev and holdout prompts."""
+    if not path.exists():
+        raise SystemExit(f"Corpus absent : {path} (lancer d'abord la récolte).")
+    rows = [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+    if split:
+        rows = [row for row in rows if row.get("split") == split]
+    if not rows:
+        raise SystemExit(f"Aucun prompt pour split={split!r} dans {path}.")
+    return rows
 
 
-def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -> None:
-    corpus = load_corpus()
+def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
+        corpus_path: pathlib.Path = CORPUS, state_path: pathlib.Path = STATE,
+        results_path: pathlib.Path = RESULTS, split: str | None = None) -> None:
+    corpus = load_corpus(corpus_path, split)
     done: set[str] = set()
     spent = 0.0
-    if resume and STATE.exists():
-        st = json.loads(STATE.read_text())
+    if resume and state_path.exists():
+        st = json.loads(state_path.read_text())
         done, spent = set(st.get("done", [])), st.get("spent_eur", 0.0)
         print(f"Reprise : {len(done)} déjà faits, {spent:.2f} € déjà dépensés.")
     todo = [c for c in corpus if c["id"] not in done]
@@ -217,10 +225,10 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
         with lock:
             state["spent"] += credits * EUR_PER_CREDIT
             state["done"].add(c["id"])
-            with open(RESULTS, "a") as f:
+            with open(results_path, "a") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            STATE.write_text(json.dumps({"done": sorted(state["done"]),
-                                         "spent_eur": state["spent"]}))
+            state_path.write_text(json.dumps({"done": sorted(state["done"]),
+                                              "spent_eur": state["spent"]}))
             # un livrable SANS workflow (0 nœud) n'a rien à se reprocher mais n'a rien
             # livré non plus : c'est un échec, jamais un VERT (vu en réel : p03 « VERT »
             # avec 0 nœud gonflait le taux).
@@ -246,14 +254,14 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1) -
             _judge(limit=12, semantic=True)
         except Exception as e:  # noqa: BLE001
             print("juge de substance indisponible:", str(e)[:100])
-        report()
+        report(results_path)
 
 
-def report() -> None:
-    if not RESULTS.exists():
+def report(results_path: pathlib.Path = RESULTS) -> None:
+    if not results_path.exists():
         print("Aucun résultat.")
         return
-    rows = [json.loads(l) for l in RESULTS.read_text().splitlines() if l.strip()]
+    rows = [json.loads(l) for l in results_path.read_text().splitlines() if l.strip()]
     if not rows:
         return
     latest: dict[str, dict] = {}
@@ -300,12 +308,25 @@ if __name__ == "__main__":
                     help="plafond de dépense en euros (jetons réels)")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--report", action="store_true")
+    ap.add_argument("--base-url", default=B,
+                    help="serveur Fluxo à entraîner (défaut : %(default)s)")
+    ap.add_argument("--corpus", type=pathlib.Path, default=CORPUS,
+                    help="corpus JSONL, par défaut le corpus marché")
+    ap.add_argument("--split", choices=("dev", "holdout"),
+                    help="entraîner sur une seule partition ; holdout réservé à l'évaluation")
+    ap.add_argument("--state", type=pathlib.Path, default=STATE,
+                    help="état de reprise isolé pour cette campagne")
+    ap.add_argument("--results", type=pathlib.Path, default=RESULTS,
+                    help="résultats JSONL isolés pour cette campagne")
     ap.add_argument("--live", action="store_true",
                     help="exécution réelle dans le n8n de test (comptes dorés)")
     ap.add_argument("--workers", type=int, default=1,
                     help="builds en parallèle (4 recommandé)")
     a = ap.parse_args()
+    B = a.base_url.rstrip("/")
     if a.report:
-        report()
+        report(a.results)
     else:
-        run(a.budget, a.resume, live=a.live, workers=a.workers)
+        run(a.budget, a.resume, live=a.live, workers=a.workers,
+            corpus_path=a.corpus, state_path=a.state, results_path=a.results,
+            split=a.split)
