@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 
 HERE = pathlib.Path(__file__).parent
@@ -346,6 +347,47 @@ def wants_deep_questions(ask: str) -> bool:
     actions = sum(1 for w in _Q_ACTIONS if w in t)
     multi = sum(t.count(w) for w in _Q_MULTI)
     return tools >= 2 or actions >= 3 or (multi >= 3 and actions >= 2)
+
+
+def ensure_resource_questions(ask: str, questions: list) -> list:
+    """Add missing business questions for Sheets and Notion destinations.
+
+    The language model is asked to collect every business value, but a missing
+    spreadsheet or Notion database makes an otherwise valid workflow impossible to
+    deliver.  This deterministic safety net runs after the model and never adds a
+    duplicate question when it already covered the destination.
+    """
+    text = (ask or "").lower()
+    out = list(questions or [])
+    asked = " ".join(str((q or {}).get("q") or q).lower() for q in out)
+
+    uses_sheets = "google sheet" in text or "google sheets" in text
+    named_sheet = bool(re.search(r"(?:google\s+sheet(?:s)?|tableau|feuille)\s*[«\"']",
+                                 text))
+    asks_sheet = any(word in asked for word in ("tableau", "sheet", "feuille"))
+    if uses_sheets and not named_sheet and not asks_sheet:
+        out.append({
+            "q": "Dans quel tableau veux-tu vérifier les doublons et enregistrer les résultats ?",
+            "opts": [
+                "Créer un nouveau tableau « Suivi des factures » pour moi",
+                "Utiliser un tableau existant — j'écris son nom",
+            ],
+            "multi": False,
+        })
+
+    uses_notion = "notion" in text
+    named_notion = bool(re.search(r"(?:base|database|tableau)\s+notion\s*[«\"']", text))
+    asks_notion = "notion" in asked or "base" in asked
+    if uses_notion and not named_notion and not asks_notion:
+        out.append({
+            "q": "Dans quelle base Notion veux-tu créer les éléments validés ?",
+            "opts": [
+                "Utiliser une base existante — j'écris son nom",
+                "Créer une nouvelle base « Dépenses fournisseurs » pour moi",
+            ],
+            "multi": False,
+        })
+    return out
 
 
 SOURCE_PROMPT = """Un client décrit une automatisation. Identifie les SOURCES DE DONNÉES

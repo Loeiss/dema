@@ -53,7 +53,7 @@ _load_dotenv(SITE.parent / ".env")
 from harness import extract_json, gen_openrouter, json_error  # noqa: E402
 from intake import (CONNECT_JSON_PROMPT, FREE_TEXT_RULE, MODIFY_Q_PROMPT,  # noqa: E402
                     PLAN_PROMPT, PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT,
-                    SOURCE_PROMPT, filter_known_questions, placed_values,
+                    SOURCE_PROMPT, ensure_resource_questions, filter_known_questions, placed_values,
                     wants_deep_questions)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
@@ -6548,6 +6548,7 @@ class H(BaseHTTPRequestHandler):
                 _qm = SONNET if wants_deep_questions(body.get("ask", "")) else FLASH
                 raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
                 arr = extract_json_array(raw)
+                arr = ensure_resource_questions(_ctx(body), arr)
                 if arr:
                     self._send({"questions": arr})
                 else:  # repli texte si le JSON casse

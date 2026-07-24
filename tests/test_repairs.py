@@ -629,6 +629,25 @@ def test_modify_delta_rules():
     assert new3["nodes"][0]["parameters"]["sendTo"] == "autre@zed.fr"
 
 
+def test_intake_requires_unnamed_sheets_and_notion_destinations():
+    """Les destinations métier inconnues sont demandées avant de construire."""
+    import intake
+
+    ask = ("Quand une facture arrive, vérifie les doublons dans Google Sheets puis "
+           "crée une dépense validée dans Notion.")
+    qs = intake.ensure_resource_questions(ask, [])
+    assert len(qs) == 2
+    assert any("tableau" in q["q"].lower() for q in qs)
+    assert any("notion" in q["q"].lower() for q in qs)
+    assert all("api" not in q["q"].lower() for q in qs)
+
+    # Une destination nommée ou déjà demandée n'est jamais redemandée.
+    named = "Écris dans le Google Sheet « Factures » et la base Notion « Dépenses »."
+    assert intake.ensure_resource_questions(named, []) == []
+    existing = [{"q": "Quel tableau existant veux-tu utiliser ?", "opts": []}]
+    assert len(intake.ensure_resource_questions(ask, existing)) == 2
+
+
 def test_nmcp_gate_mapping():
     """S1.4 : conversion n8n-mcp -> défauts Fluxo. Observation stricte : erreurs en sev
     « moyen » (jamais bloquant), warnings ignorés, illisible/None -> None (rien d'ajouté)."""
