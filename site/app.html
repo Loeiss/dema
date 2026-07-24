@@ -25,6 +25,7 @@
     <div class="step" data-s="4">4. Plan</div>
     <div class="step" data-s="5">5. Construction</div>
     <div class="step" data-s="6">6. Résultat</div>
+    <div class="step" data-s="7">7. Ajuster</div>
   </div>
 
   <div id="p1">
@@ -367,7 +368,8 @@ function show(n){
   // on retient la PLUS HAUTE étape atteinte : on peut revenir en arrière PUIS re-avancer
   // (avant : une fois revenu à l'étape 2, impossible de re-cliquer « Résultat »)
   window._maxStep=Math.max(window._maxStep||1, n);
-  for(let i=1;i<=6;i++) $('p'+i).hidden = (i!==n);
+  const panel=(n===7)?5:n;   // l'étape 7 « Ajuster » (conversation) vit sur le même écran que la construction
+  for(let i=1;i<=6;i++) $('p'+i).hidden = (i!==panel);
   document.querySelectorAll('.step').forEach(s=>{
     const k=+s.dataset.s;
     s.className='step'+(k<n?' done':k===n?' active':'');
@@ -380,15 +382,20 @@ function show(n){
 document.querySelectorAll('.step').forEach(s=>{
   s.addEventListener('click', ()=>{
     const k=+s.dataset.s;
+    if(k===7){
+      // « Ajuster » : dès qu'une automatisation existe. Une opération en cours -> sa progression.
+      const res=(window._result&&window._result.workflow)?window._result:window._buildResult;
+      if(!(res && res.workflow)) return;
+      if(!_buildDone){ show(5); return; }
+      window._result=window._result||res; window._buildResult=res; backToChat();
+      return;
+    }
     if(k > (window._maxStep||1)) return;                                  // jamais atteinte -> pas de saut en avant
     if(k===6 && !(window._result && window._result.workflow)) return;      // pas encore de résultat à montrer
     if(k===5){
-      // construction en COURS -> vue live ; workflow FINI -> mode Conversation (message
-      // d'accueil + Aperçu, sans la Progression figée). Avant : un écran jamais
-      // initialisé (chat vide, « Préparation... » gelé) — vu les 18 et 19/07.
+      // la Construction n'est cliquable QUE pendant qu'une construction/modification tourne
+      // (la conversation a désormais sa propre étape : 7. Ajuster)
       if(!_buildDone && window._job){ show(5); return; }
-      const res=(window._result&&window._result.workflow)?window._result:window._buildResult;
-      if(res && res.workflow){ window._result=window._result||res; window._buildResult=res; backToChat(); }
       return;
     }
     show(k);
@@ -634,11 +641,13 @@ function filterModifyQuestions(questions, instruction, workflow){
 }
 // contexte transmis au moteur pour qu'il n'ait PAS à redemander (email, chat ID, demande d'origine)
 function _knownContext(){
-  const bits=[];
-  if(localStorage.fluxo_email) bits.push('email déjà choisi: '+localStorage.fluxo_email);
-  if(localStorage.fluxo_telegram_chat) bits.push('chat ID Telegram déjà choisi: '+localStorage.fluxo_telegram_chat);
-  const w=loadWizard(); if(w && w.ask) bits.push('demande d\'origine: '+String(w.ask).slice(0,200));
-  return bits.join(' ; ');
+  // OBJET {clé: valeur} — nouveau contrat moteur (24/07) : le serveur fait known.items()/.get(),
+  // une chaîne le faisait planter (« 'str' object has no attribute 'get' », modify inutilisable).
+  const k={};
+  if(localStorage.fluxo_email) k['email']=localStorage.fluxo_email;
+  if(localStorage.fluxo_telegram_chat) k['chat ID Telegram']=localStorage.fluxo_telegram_chat;
+  const w=loadWizard(); if(w && w.ask) k['demande d\'origine']=String(w.ask).slice(0,200);
+  return k;
 }
 // rend les questions, restaure les réponses OU pré-coche le compte enregistré
 function renderQuestions(savedAnswers){
@@ -941,7 +950,8 @@ function _commitBuildName(){
   toast('Nom enregistré.');
 }
 function setBuildMode(isMod, name){
-  if($('steps')) $('steps').style.display = isMod ? 'none' : '';
+  // le fil d'étapes RESTE visible en modification (étape Construction active) : le marquage
+  // « c'est une modif, pas une re-création » est porté par le titre, le sous-titre et le bouton
   if($('buildStop')) $('buildStop').textContent = isMod ? 'Arrêter la modification' : 'Arrêter la construction';
   const sub=$('buildSub');
   if(sub){
@@ -1090,17 +1100,23 @@ async function runChatModify(instr, answers){
   const seq=(window._buildSeq=(window._buildSeq||0)+1);
   window._isModify=true; window._chatFromBuild=true;
   resetBuildProgress(); startTimer();
+  show(5);   // un CHANGEMENT demandé -> on repasse sur l'étape Construction (marquée « Modification »)
+  // retour propre à la conversation quand la modif ne démarre pas : chat DÉVERROUILLÉ
+  // (avant : il restait verrouillé « Disponible dès que c'est prêt… » -> chat inutilisable)
+  const backToConvWith=(msg)=>{
+    stopTimer(false); _buildDone=true; window._isModify=false; window._chatFromBuild=false;
+    $('buildSpin').style.display='none'; $('buildTitle').textContent='Conversation';
+    setChatLocked(false); enterConv(); show(7);
+    addBubble('ai', msg);
+  };
   let d;
   try{ d=await api('modify',{workflow:base, instruction:instr, answers:answers||'', known:_knownContext()}); }
-  catch(e){ if(seq===window._buildSeq){ stopTimer(false); _buildDone=true; window._isModify=false; window._chatFromBuild=false;
-    $('buildSpin').style.display='none'; enterConv(); addBubble('ai','Le serveur n\'a pas répondu, réessayez dans un instant.'); } return; }
+  catch(e){ if(seq===window._buildSeq) backToConvWith('Le serveur n\'a pas répondu, réessayez dans un instant.'); return; }
   if(seq!==window._buildSeq) return;
   // pas de job renvoyé -> on ne poll PAS dans le vide (sinon l'écran reste bloqué à l'infini)
   if(!d || !d.job){
-    stopTimer(false); _buildDone=true; window._isModify=false; window._chatFromBuild=false;
-    $('buildSpin').style.display='none'; enterConv();
-    addBubble('ai', (d&&d.error) ? ('La modification n\'a pas pu démarrer : '+d.error+' Réessayez ou reformulez.')
-                                  : 'La modification n\'a pas pu démarrer. Votre automatisation n\'a pas été changée — réessayez.');
+    backToConvWith((d&&d.error) ? ('La modification n\'a pas pu démarrer : '+d.error+' Réessayez ou reformulez.')
+                                 : 'La modification n\'a pas pu démarrer. Votre automatisation n\'a pas été changée — réessayez.');
     return;
   }
   window._job=d.job;
@@ -1185,7 +1201,7 @@ async function exportClient(ev){
 function backToChat(){
   _buildDone=true; window._isModify=false;
   if(window._result){ window._buildResult=window._result; }
-  show(5);
+  show(7);   // la conversation a SA propre étape « 7. Ajuster » (plus l'écran Construction)
   setBuildName(window._runName);
   $('buildTitle').textContent='Conversation'; $('buildSpin').style.display='none';
   if($('timer')) $('timer').textContent='';      // le vieux chrono n'a plus de sens ici
@@ -1479,7 +1495,7 @@ async function stopBuild(){
   if(isMod){
     // MODIFICATION annulée : le workflow d'origine est intact -> retour à la conversation
     window._isModify=false; window._chatFromBuild=false;
-    enterConv();
+    $('buildTitle').textContent='Conversation'; setChatLocked(false); enterConv(); show(7);
     addBubble('ai','Modification annulée — votre automatisation n\'a pas été changée. Dites-moi si vous voulez réessayer autrement.');
     return;
   }
@@ -1504,8 +1520,9 @@ function pollTimedOut(job, seq){
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
   if(job){ api('cancel',{job}).catch(()=>{}); }
   const wasMod=window._isModify; window._isModify=false; window._chatFromBuild=false;
+  setChatLocked(false);   // quoi qu'il arrive, le chat redevient utilisable
   if(wasMod){
-    enterConv();
+    $('buildTitle').textContent='Conversation'; enterConv(); show(7);
     addBubble('ai','La modification prend anormalement longtemps et n\'a pas abouti — je n\'ai rien changé à votre automatisation. Réessayez, ou reformulez le changement plus simplement.');
   } else {
     $('buildTitle').textContent='À revoir';
@@ -1781,28 +1798,20 @@ async function poll(job, seq){
     if(isMod && window._chatFromBuild){
       const wasResumed=window._resumedFromActive; window._resumedFromActive=false;
       window._isModify=false; window._chatFromBuild=false; _buildDone=true;
-      enterConv();   // ajustement fini : on revient au chat central + puces
-      // ajustement REPRIS mais le job a été perdu (serveur redémarré) : l'ajustement
-      // n'a pas abouti, on revient calmement au workflow au lieu d'un message alarmant
-      if(d.error && wasResumed){
-        addBubble('ai','Votre ajustement n\'a pas pu aboutir (le serveur a redémarré pendant). Redites-le-moi, je le réapplique.');
-        setPreviewTab(true); setProgressTab(false); $('buildTitle').textContent='Conversation';
-        const _bw=(window._buildResult&&window._buildResult.workflow);
-        if(_bw&&_bw.nodes) setTimeout(()=>{ try{ renderGraph(_bw, (window._buildResult.exec)||[], (window._buildResult.modules&&window._buildResult.modules.length)?window._buildResult.modules:describeMods(_bw), 'buildGraph'); }catch(e){} },40);
+      if(d.error){
+        // échec (y compris reprise perdue) -> retour à la CONVERSATION (étape 7) avec l'explication
+        $('buildTitle').textContent='Conversation'; enterConv(); show(7);
+        addBubble('ai', wasResumed
+          ? 'Votre ajustement n\'a pas pu aboutir (le serveur a redémarré pendant). Redites-le-moi, je le réapplique.'
+          : 'La modification n\'est pas passée : '+d.error+' Reformulez ou demandez autre chose.');
+        if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>chatModify(q), 400); }
         return;
       }
-      if(d.error){ $('buildTitle').textContent='À revoir';
-        addBubble('ai','La modification n\'est pas passée : '+d.error+' Reformulez ou demandez autre chose.'); }
-      else {
-        saveRun(d,{update:true}); window._buildResult=window._result;
-        $('buildTitle').textContent='Prête';
-        if(d.workflow && d.workflow.nodes){ setPreviewTab(true); pvTab('preview'); const wfm=d.workflow;
-          setTimeout(()=>renderGraph(wfm, d.exec||[], d.modules||[], 'buildGraph'),40); }
-        $('buildDeploy').hidden=false;
-        addBubble('ai','C\'est appliqué et re-vérifié. On continue ? Dites-moi le prochain changement'
-          +(window._deployedOnce?', et redéployez quand vous voulez pousser la mise à jour dans votre n8n.':' ou ouvrez le déploiement.'));
-      }
-      if(_queuedChange){ const q=_queuedChange; _queuedChange=''; setTimeout(()=>chatModify(q), 400); }
+      // SUCCÈS -> on atterrit sur le RÉSULTAT (avec le bandeau « Ce qui a changé »), comme
+      // pour une création. La conversation reste accessible via l'étape 7 (retour Léo 24/07).
+      saveRun(d,{update:true});
+      if(_queuedChange){ const q=_queuedChange; _queuedChange=''; backToChat(); setTimeout(()=>chatModify(q), 400); return; }
+      showResult(d,{modified:true});
       return;
     }
     // MODIFICATION depuis le studio : on retourne directement au studio de résultat
