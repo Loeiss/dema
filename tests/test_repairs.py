@@ -304,6 +304,22 @@ def test_transcribe_endpoint_helpers():
             _os.environ["GROQ_API_KEY"] = _pg
 
 
+def test_openrouter_auth_failure_is_actionable():
+    """Une clé OpenRouter invalide ne doit jamais apparaître comme une réponse vide."""
+    import importlib.util
+
+    class _ProviderError(Exception):
+        code = 401
+
+    spec = importlib.util.spec_from_file_location("srv_or_auth", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    hint = srv._openrouter_failure_hint(_ProviderError())
+    assert "HTTP 401" in hint
+    assert "OPENROUTER_API_KEY" in hint
+
+
 def test_run_bounded_node_timeout():
     """Garde-fou par nœud (bug modify figé 22/07 sur un flux lent) : _run_bounded abandonne
     une fonction qui pend, sans bloquer le job, propage résultats et exceptions ; le statut

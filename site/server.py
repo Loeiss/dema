@@ -514,7 +514,27 @@ BUILD_LADDER = [FLASH, FLASH, SONNET, OPUS]   # 2 tours Flash, puis Sonnet, puis
 _OR_MAX_OUT = {FLASH: 16000, SONNET: 32000, OPUS: 32000}   # plafond de sortie par modèle
 
 
-def _or_call(prompt: str, model: str, on_usage=None, on_tick=None) -> str:
+def _openrouter_failure_hint(exc: Exception) -> str:
+    """Return a safe, actionable message for a failed OpenRouter request.
+
+    The raw provider response may contain implementation details and is not useful to
+    a non-technical user.  Keep the known classes explicit so a bad local API key is
+    not presented as an unexplained empty generation.
+    """
+    status = getattr(exc, "code", None)
+    if status in (401, 403):
+        return (f"authentification OpenRouter refusée (HTTP {status}) : vérifiez "
+                "OPENROUTER_API_KEY dans le fichier .env")
+    if status == 429:
+        return "OpenRouter limite temporairement les requêtes : réessayez dans un instant"
+    if status and 500 <= status < 600:
+        return f"OpenRouter est indisponible temporairement (HTTP {status})"
+    if isinstance(exc, TimeoutError):
+        return "OpenRouter n'a pas répondu avant le délai d'attente"
+    return "OpenRouter n'a pas pu générer de réponse"
+
+
+def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None) -> str:
     """Appel OpenRouter DIRECT en STREAMING. Pourquoi : (1) un gros workflow (30-40
     nœuds) prend 3-6 min de génération LÉGITIME — un plafond de durée totale la tuait ;
     en streaming on ne coupe que sur l'INACTIVITÉ (60 s sans un octet = vrai blocage,
@@ -533,6 +553,7 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None) -> str:
                        "stream": True,
                        "stream_options": {"include_usage": True},
                        "messages": [{"role": "user", "content": prompt}]}).encode()
+    last_error = ""
     for att in range(3):
         text, usage, t0 = [], None, time.time()
         try:
@@ -578,13 +599,19 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None) -> str:
                 except Exception:  # noqa: BLE001
                     pass
             return out
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            last_error = _openrouter_failure_hint(exc)
             time.sleep(3 * (att + 1))
+    if on_error:
+        try:
+            on_error(last_error or "OpenRouter n'a pas pu générer de réponse")
+        except Exception:  # noqa: BLE001
+            pass
     return ""
 
 
 def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
-                on_tick=None) -> str:
+                on_tick=None, on_error=None) -> str:
     """Appel LLM borné. Le vrai anti-blocage est DANS _or_call (streaming : 60 s
     d'inactivité = coupé, 420 s absolu) ; ce wrapper reste le filet ultime (thread
     daemon) et le plafond des petits appels (intake, micro-fix) qui n'ont aucune
@@ -592,13 +619,19 @@ def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
     box: dict = {}
     def _do():
         try:
-            box["raw"] = _or_call(prompt, model, on_usage=on_usage, on_tick=on_tick)
+            box["raw"] = _or_call(prompt, model, on_usage=on_usage, on_tick=on_tick,
+                                  on_error=on_error)
         except Exception as e:  # noqa: BLE001
             box["err"] = str(e)
     th = threading.Thread(target=_do, daemon=True)
     th.start()
     th.join(cap)
     if th.is_alive():
+        if on_error:
+            try:
+                on_error("la génération OpenRouter a dépassé le délai d'attente")
+            except Exception:  # noqa: BLE001
+                pass
         return ""   # abandonné : le caller traite comme une génération vide (retente/loge)
     return box.get("raw", "") or ""
 
@@ -4886,7 +4919,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
 
         raw = _gen_capped(prompt, model,
                           on_usage=(meter.usage("gen") if meter else None), cap=450,
-                          on_tick=_tick_with_heartbeat)
+                          on_tick=_tick_with_heartbeat,
+                          on_error=lambda message: log(f"Génération : {message}"))
         if not raw:
             log("Le moteur n'a rien produit (inactivité ou erreur), on retente.")
         wf = extract_json(raw)
