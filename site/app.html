@@ -28,6 +28,14 @@
     <div class="step" data-s="7">7. Ajuster</div>
   </div>
 
+  <!-- MODE STUDIO (automatisation existante rouverte) : pas de pipeline de création,
+       juste deux vues centrées sur le workflow et le chat -->
+  <div id="studioNav" hidden>
+    <a class="snav-back" href="projets.html">← Mes automatisations</a>
+    <span class="snav-tab" data-v="overview" onclick="studioOverview()">Aperçu &amp; déploiement</span>
+    <span class="snav-tab" data-v="chat" onclick="studioChat()">Discuter &amp; ajuster</span>
+  </div>
+
   <div id="p1">
     <div class="card">
       <h3 id="p1Title">D'abord, parlez-nous de votre activité</h3>
@@ -370,6 +378,11 @@ function show(n){
   window._maxStep=Math.max(window._maxStep||1, n);
   const panel=(n===7)?5:n;   // l'étape 7 « Ajuster » (conversation) vit sur le même écran que la construction
   for(let i=1;i<=6;i++) $('p'+i).hidden = (i!==panel);
+  // mode studio : la barre à deux vues suit l'écran affiché (Aperçu = p6, Discuter = p5)
+  if(window._studioMode && $('studioNav')){
+    $('studioNav').querySelector('[data-v="overview"]').classList.toggle('on', panel===6);
+    $('studioNav').querySelector('[data-v="chat"]').classList.toggle('on', panel===5);
+  }
   document.querySelectorAll('.step').forEach(s=>{
     const k=+s.dataset.s;
     s.className='step'+(k<n?' done':k===n?' active':'');
@@ -912,6 +925,25 @@ let _logLines=[], _buildDone=false, _queuedChange='';
 // Bascule l'écran entre CRÉATION et MODIFICATION : en modif on masque le fil d'étapes
 // (sinon on croit repartir de zéro), on affiche un sous-titre explicite et on adapte les
 // libellés — pour qu'on voie clairement qu'on ajuste une automatisation DÉJÀ créée.
+// ── MODE STUDIO : automatisation existante rouverte -> pas de pipeline de création.
+// Une barre « ← Mes automatisations · Aperçu & déploiement · Discuter & ajuster » remplace
+// le fil d'étapes ; l'affichage se concentre sur le workflow et le chat (retour Léo 24/07).
+function enterStudioMode(){
+  window._studioMode=true;
+  document.body.classList.add('studio');
+  if($('studioNav')) $('studioNav').hidden=false;
+}
+function studioOverview(){
+  const res=(window._result&&window._result.workflow)?window._result:window._buildResult;
+  if(!(res && res.workflow)) return;
+  if(window._resultRendered){ show(6); } else { window._result=res; showResult(res); }
+}
+function studioChat(){
+  const res=(window._result&&window._result.workflow)?window._result:window._buildResult;
+  if(!(res && res.workflow)) return;
+  if(!_buildDone && window._job){ show(5); return; }   // une opération tourne -> sa progression
+  window._result=window._result||res; window._buildResult=res; backToChat();
+}
 // ── NOM en grand sur l'écran de construction : affiché, et renommable EN PLACE à tout
 // moment (pendant la construction, la conversation, après livraison). Le nouveau nom est
 // propagé partout : parcours, bandeau « en cours », run enregistré, fil d'Ariane, champ du plan.
@@ -1143,6 +1175,7 @@ function openImported(wf, sourceName){
   window._buildResult=d; window._result=d;
   if($('crumbName')) $('crumbName').textContent=(wf.name||sourceName||'Workflow importé').slice(0,48);
   saveRun(d,{name: wf.name||sourceName||'Workflow importé'});
+  enterStudioMode();   // un import EST une automatisation existante -> mode studio
   showResult(d,{});
   toast('Workflow importé. Lancez « Vérifier et réparer » pour l\'exécuter sur données réelles.');
 }
@@ -2133,6 +2166,7 @@ function showResult(d, opts){
   window._runName=cleanName(window._runName||'Automatisation');
   const _cn=document.getElementById('crumbName'); if(_cn) _cn.textContent=window._runName;
   opts = opts || {};
+  window._resultRendered=true;   // l'Aperçu (mode studio) peut désormais se réafficher sans re-rendre
   setBuildMode(false);   // Résultat : on rétablit le fil d'étapes et on retire le sous-titre de modif
   show(6);
   $('repairBtn').hidden = !window._imported;            // visible seulement pour un import (un build est déjà vérifié pendant la construction)
@@ -2524,6 +2558,7 @@ if(_resumingBuild){
     if(saved){ window._result=saved; window._buildResult=saved; window._runName=saved.name;
       if('source' in saved) window._source=saved.source; }
     window._isModify=true; window._chatFromBuild=!!_activeBuild.chatFromBuild;
+    enterStudioMode();   // on modifie une automatisation EXISTANTE -> mode studio
     setTimeout(()=>{
       show(5); resetBuildProgress('Ajustement en cours'); startTimer(_activeBuild.ts); _restoreProgress(_activeBuild);
       addBubble('ai','Je reprends : votre ajustement a continué pendant votre absence.');
@@ -2544,6 +2579,7 @@ if(resumeId && !_resumingBuild){
   localStorage.removeItem('fluxo_resumeId');
   const r=allRuns().find(x=>x.id===resumeId);
   if(r){ window._result=r; window._runName=r.name;
+    enterStudioMode();   // automatisation EXISTANTE -> mode studio (pas le pipeline de création)
     // reprise DIRECTE au résultat (là où ça s'est arrêté), protégée : un rendu qui casse
     // ne doit jamais te laisser coincé sur l'étape 1
     setTimeout(()=>{ try{ showResult(r); }catch(e){ show(6); } }, 50); }
@@ -2555,6 +2591,7 @@ if(resumeId && !_resumingBuild){
 if(new URLSearchParams(location.search).get('demo')){
   fetch('demo.json').then(r=>r.json()).then(d=>{
     window._result=d; window._runName=d.name;
+    enterStudioMode();   // la démo montre une automatisation finie -> mode studio
     setTimeout(()=>showResult(d),60);
   }).catch(()=>{});
 }
