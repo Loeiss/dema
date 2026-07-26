@@ -1,0 +1,18 @@
+[
+ {
+  "role": "plan",
+  "model": "deepseek/deepseek-v4-flash",
+  "avg": 100,
+  "usd": 0.00041,
+  "price_source": "openrouter-live",
+  "secs": 42.1,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 100,
+    "note": "12 lignes de contrat",
+    "secs": 42.1
+   }
+  ]
+ }
+]

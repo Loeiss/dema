@@ -67,7 +67,9 @@ def gen_claude(prompt: str, model: str) -> str:
     return "".join(b.get("text", "") for b in d.get("content", []))
 
 
-def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None) -> tuple[str, float]:
+def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None,
+                   timeout_s: int = 120, max_tokens: int = 16000,
+                   max_attempts: int = 4) -> tuple[str, float]:
     """OpenAI-compatible generation via OpenRouter (DeepSeek & all open models).
 
     Returns (text, latency_seconds) — latency matters: the speed thesis is that
@@ -81,7 +83,7 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None) -> 
         raise SystemExit("Set OPENROUTER_API_KEY (openrouter.ai -> Keys).")
     body = json.dumps({
         "model": model,
-        "max_tokens": 16000,
+        "max_tokens": max(1, max_tokens),
         **({"reasoning": {"enabled": False}} if "deepseek" in model else {}),
         # le flag anti-thinking n'existe QUE pour DeepSeek (mesuré : Moonshot
         # renvoie 400 dessus — K3 = raisonnement toujours actif, K2.7 = sans)
@@ -96,11 +98,11 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None) -> 
     )
     t0 = time.time()
     last_err = ""
-    for attempt in range(4):
+    for attempt in range(max(1, max_attempts)):
         try:
             req_i = urllib.request.Request(req.full_url, data=req.data,
                                            headers=dict(req.header_items()))
-            with urllib.request.urlopen(req_i, timeout=300, context=_CTX) as r:
+            with urllib.request.urlopen(req_i, timeout=max(1, timeout_s), context=_CTX) as r:
                 raw = r.read().decode("utf-8", "replace")
             d = json.loads(raw)
             if d.get("error"):
@@ -122,11 +124,14 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None) -> 
             return text, time.time() - t0
         except Exception as e:  # noqa: BLE001 - network/provider flakiness
             last_err = last_err or str(e)[:160]
+            if attempt + 1 >= max(1, max_attempts):
+                break
             wait = 5 * (attempt + 1)
-            print(f"    retry {attempt+1}/3 dans {wait}s ({last_err[:80]})", flush=True)
+            print(f"    retry {attempt + 1}/{max(1, max_attempts) - 1} dans {wait}s "
+                  f"({last_err[:80]})", flush=True)
             time.sleep(wait)
             last_err = ""
-    print(f"    ÉCHEC après 4 tentatives", flush=True)
+    print(f"    ÉCHEC après {max(1, max_attempts)} tentative(s)", flush=True)
     return "", time.time() - t0
 
 

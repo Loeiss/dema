@@ -353,6 +353,37 @@ def test_local_candidate_score_prefers_requested_service_coverage():
         < srv._local_candidate_score(ask, "", lead, [])
 
 
+def test_named_integrations_are_required_before_first_generation():
+    """Salesforce/Zendesk must not be discovered only after a costly live run."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("srv_contract", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    generic_crm = {"nodes": [
+        {"name": "Créer CRM", "type": "n8n-nodes-base.googleSheets"},
+    ], "connections": {}}
+    ask = "Synchronise Salesforce, Zendesk, Pipedrive et Xero"
+    assert srv._uncovered_services(ask, generic_crm) == [
+        "salesforce", "pipedrive", "zendesk", "xero",
+    ]
+
+    requirements = srv._generation_requirement_lines({
+        "canaux_sortie": ["email"],
+        "declencheur": "recurrent",
+        "services_nommes": ["Salesforce", "Zendesk", "Salesforce"],
+        "forme": ["en français"],
+    })
+    assert requirements == [
+        "Canaux de sortie EXIGÉS : email",
+        "Déclencheur exigé : recurrent",
+        "Intégrations explicitement demandées : Salesforce, Zendesk. Elles doivent "
+        "avoir des nœuds réels, câblés et utiles ; un outil générique ne les remplace pas.",
+        "Forme du contenu : en français",
+    ]
+
+
 def test_run_bounded_node_timeout():
     """Garde-fou par nœud (bug modify figé 22/07 sur un flux lent) : _run_bounded abandonne
     une fonction qui pend, sans bloquer le job, propage résultats et exceptions ; le statut

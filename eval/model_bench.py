@@ -18,8 +18,10 @@ import argparse
 import json
 import pathlib
 import re
+import ssl
 import sys
 import time
+import urllib.request
 
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
@@ -29,20 +31,69 @@ from js_lint import js_syntax_error  # noqa: E402
 from node_smoke import smoke_code  # noqa: E402
 from prod_lint import lint  # noqa: E402
 
-# $/M tokens (entrée, sortie) — OpenRouter, juillet 2026
+
+def _write_results(out_path: str, results: list[dict]) -> None:
+    """Persist completed cells immediately so a slow provider loses no evidence."""
+    path = pathlib.Path(out_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(results, ensure_ascii=False, indent=1))
+    tmp.replace(path)
+
+# USD / million tokens (entrée, sortie).  Snapshot is intentionally only a
+# fallback: OpenRouter prices and routes change, so a paid run fetches the
+# official public model catalogue once at its start and records its source.
+# Snapshot refreshed from https://openrouter.ai/api/v1/models on 26/07/2026.
 PRICES = {
     "deepseek/deepseek-v4-flash": (0.14, 0.28),
-    "moonshotai/kimi-k2.5": (0.375, 2.025),
+    "moonshotai/kimi-k2.5": (0.57, 2.85),
     "moonshotai/kimi-k2.7-code": (0.72, 3.50),
-    "minimax/minimax-m3": (0.60, 2.40),
+    "minimax/minimax-m3": (0.30, 1.20),
     "moonshotai/kimi-k3": (3.00, 15.00),
-    "anthropic/claude-sonnet-5": (2.00, 10.00),   # promo jusqu'au 31/08
-    "deepseek/deepseek-v4-pro": (0.60, 2.20),
-    "poolside/laguna-xs-2.1": (0.30, 1.20),
-    "mistralai/devstral-2512": (0.10, 0.30),
-    "z-ai/glm-5.2": (1.40, 4.40),
-    "qwen/qwen3.7-max": (1.25, 3.75),
+    "anthropic/claude-sonnet-5": (2.00, 10.00),
+    "anthropic/claude-opus-4.8": (5.00, 25.00),
+    "deepseek/deepseek-v4-pro": (0.435, 0.87),
+    "poolside/laguna-xs-2.1": (0.06, 0.12),
+    "mistralai/devstral-2512": (0.40, 2.00),
+    "z-ai/glm-5.2": (0.6692, 2.1032),
+    "qwen/qwen3.7-max": (1.475, 4.425),
 }
+
+
+def prices_from_openrouter_catalog(payload: dict, fallback: dict[str, tuple[float, float]] | None = None
+                                  ) -> dict[str, tuple[float, float]]:
+    """Merge OpenRouter's public per-token catalogue into a known price table.
+
+    OpenRouter returns USD per token as decimal strings.  Keeping unknown or
+    malformed entries on the fallback makes a temporary catalogue outage unable
+    to turn a benchmark into a fictional zero-cost result.
+    """
+    prices = dict(fallback or PRICES)
+    for row in payload.get("data") or []:
+        model = row.get("id")
+        values = row.get("pricing") or {}
+        if model not in prices:
+            continue
+        try:
+            prompt = float(values["prompt"]) * 1_000_000
+            completion = float(values["completion"]) * 1_000_000
+        except (KeyError, TypeError, ValueError):
+            continue
+        if prompt >= 0 and completion >= 0:
+            prices[model] = (prompt, completion)
+    return prices
+
+
+def load_live_prices(timeout: int = 12) -> tuple[dict[str, tuple[float, float]], str]:
+    """Fetch the official OpenRouter catalogue once, with a reproducible fallback."""
+    try:
+        with urllib.request.urlopen(
+                "https://openrouter.ai/api/v1/models", timeout=timeout,
+                context=ssl._create_unverified_context()) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        return prices_from_openrouter_catalog(payload), "openrouter-live"
+    except Exception:  # noqa: BLE001 - a benchmark must still be runnable offline
+        return dict(PRICES), "snapshot-2026-07-26"
 
 # quels modèles concourent par rôle (les chers seulement là où ils visent)
 CANDIDATES = {
@@ -243,10 +294,16 @@ def score_questions(raw: str) -> tuple[int, str]:
     return 100, f"{len(arr)} questions propres"
 
 
-def run(roles: list, out_path: str) -> None:
+def run(roles: list, out_path: str, models: set[str] | None = None,
+        tasks_per_role: int = 0, live_prices: bool = True,
+        timeout_s: int = 90, max_tokens: int = 12000) -> None:
+    prices, price_source = load_live_prices() if live_prices else (dict(PRICES), "snapshot-2026-07-26")
     results = []
     for role in roles:
-        for model in CANDIDATES.get(role, []):
+        candidates = CANDIDATES.get(role, [])
+        if models is not None:
+            candidates = [model for model in candidates if model in models]
+        for model in candidates:
             cells = []
             usage = {"pt": 0, "ct": 0}
 
@@ -261,15 +318,25 @@ def run(roles: list, out_path: str) -> None:
                      "judge": [(n, _JUDGE_PROMPT.format(d=d), exp)
                                for n, d, exp in JUDGE_TASKS],
                      "questions": [("factures", QUESTIONS_TASK, "")]}[role]
+            if tasks_per_role:
+                tasks = tasks[:tasks_per_role]
             for name, prompt, extra in tasks:
                 t0 = time.time()
                 try:
-                    raw, _ = gen_openrouter(prompt, model, on_usage=_on_usage)
+                    raw, _ = gen_openrouter(
+                        prompt, model, on_usage=_on_usage, timeout_s=timeout_s,
+                        max_tokens=max_tokens, max_attempts=1,
+                    )
                 except Exception as e:  # noqa: BLE001
                     cells.append({"task": name, "score": 0,
                                   "note": f"API: {str(e)[:60]}", "secs": 0})
                     continue
                 secs = round(time.time() - t0, 1)
+                if not raw.strip():
+                    cells.append({"task": name, "score": 0,
+                                  "note": "infrastructure: réponse vide ou timeout",
+                                  "secs": secs, "unavailable": True})
+                    continue
                 if role == "generation":
                     sc, note = score_generation(raw, extra)
                 elif role == "code":
@@ -282,19 +349,20 @@ def run(roles: list, out_path: str) -> None:
                     sc, note = score_questions(raw)
                 cells.append({"task": name, "score": sc, "note": note[:90],
                               "secs": secs})
-            pin, pout = PRICES.get(model, (1, 4))
-            eur = (usage["pt"] * pin + usage["ct"] * pout) / 1e6 * 0.92
+            pin, pout = prices.get(model, (1, 4))
+            usd = (usage["pt"] * pin + usage["ct"] * pout) / 1e6
             avg = round(sum(c["score"] for c in cells) / max(1, len(cells)))
-            row = {"role": role, "model": model, "avg": avg, "eur": round(eur, 4),
+            row = {"role": role, "model": model, "avg": avg,
+                   "usd": round(usd, 6), "price_source": price_source,
                    "secs": round(sum(c["secs"] for c in cells), 1), "cells": cells}
             results.append(row)
+            _write_results(out_path, results)
             print(f"[{role:>10}] {model:<32} score {avg:>3} | "
-                  f"{row['secs']:>5}s | {eur:.3f} €", flush=True)
+                  f"{row['secs']:>5}s | ${usd:.4f}", flush=True)
             for c in cells:
                 print(f"      - {c['task']:<10} {c['score']:>3}  {c['note']}",
                       flush=True)
-    pathlib.Path(out_path).write_text(json.dumps(results, ensure_ascii=False,
-                                                 indent=1))
+    _write_results(out_path, results)
     print(f"\nrésultats -> {out_path}")
 
 
@@ -302,5 +370,19 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--roles", default="generation,code,plan,judge,questions")
     ap.add_argument("--out", default=str(HERE / "model_bench_results.json"))
+    ap.add_argument("--models", default="",
+                    help="liste limitée de modèles séparés par des virgules")
+    ap.add_argument("--tasks-per-role", type=int, default=0,
+                    help="0=toutes les épreuves, sinon plafond par rôle")
+    ap.add_argument("--offline-prices", action="store_true",
+                    help="utilise le snapshot versionné au lieu du catalogue OpenRouter live")
+    ap.add_argument("--timeout", type=int, default=90,
+                    help="secondes maximum par appel fournisseur (défaut: 90)")
+    ap.add_argument("--max-tokens", type=int, default=12000,
+                    help="plafond de sortie par appel (défaut: 12000)")
     a = ap.parse_args()
-    run([r.strip() for r in a.roles.split(",") if r.strip()], a.out)
+    selected = {m.strip() for m in a.models.split(",") if m.strip()} or None
+    run([r.strip() for r in a.roles.split(",") if r.strip()], a.out,
+        models=selected, tasks_per_role=max(0, a.tasks_per_role),
+        live_prices=not a.offline_prices, timeout_s=max(1, a.timeout),
+        max_tokens=max(1, a.max_tokens))

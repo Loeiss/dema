@@ -4792,6 +4792,10 @@ _SERVICE_HINTS = {
     "gmail": (".gmail", "gmail.googleapis.com"),
     "google sheets": (".googlesheets", "sheets.googleapis.com"),
     "hubspot": (".hubspot", "hubapi.com"),
+    "salesforce": (".salesforce", "salesforce.com"),
+    "pipedrive": (".pipedrive", "api.pipedrive.com"),
+    "zendesk": (".zendesk", "zendesk.com/api"),
+    "xero": (".xero", "api.xero.com"),
     "airtable": (".airtable", "api.airtable.com"),
     "telegram": (".telegram", "api.telegram.org"),
     # « calendrier »/« agenda » nus sont ambigus (vu p10 : « calendrier GoHighLevel »,
@@ -4821,6 +4825,33 @@ def _uncovered_services(ask_text: str, wf: dict) -> list:
         if re.search(r"\b" + kw, a) and not any(s in blob for s in sigs):
             missing.append(kw)
     return missing
+
+
+def _generation_requirement_lines(checklist: dict) -> list[str]:
+    """Convert the client contract into generation constraints.
+
+    The same explicit integrations checked by the final client validator must be
+    visible before the first generation.  Otherwise a cheap first draft can look
+    structurally clean while silently replacing Salesforce or Zendesk with a
+    generic Sheet, wasting a full retry before the missing scope is detected.
+    """
+    lines: list[str] = []
+    channels = [str(value) for value in checklist.get("canaux_sortie") or [] if value]
+    if channels:
+        lines.append("Canaux de sortie EXIGÉS : " + ", ".join(channels))
+    trigger = checklist.get("declencheur")
+    if trigger not in (None, "", "non_dit"):
+        lines.append("Déclencheur exigé : " + str(trigger))
+    services = list(dict.fromkeys(
+        str(value) for value in checklist.get("services_nommes") or [] if value
+    ))
+    if services:
+        lines.append("Intégrations explicitement demandées : " + ", ".join(services)
+                     + ". Elles doivent avoir des nœuds réels, câblés et utiles ; "
+                       "un outil générique ne les remplace pas.")
+    for shape in checklist.get("forme") or []:
+        lines.append("Forme du contenu : " + str(shape))
+    return lines
 
 
 def _best_live_candidate(current, wf: dict, report: list, fixes: int,
@@ -5532,13 +5563,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             _s.path.insert(0, str(EVAL))
             from validator_client import derive_checklist
             _ck = derive_checklist(ask, on_usage=meter.usage("gen"))
-            _lignes = []
-            if _ck.get("canaux_sortie"):
-                _lignes.append("Canaux de sortie EXIGÉS : " + ", ".join(_ck["canaux_sortie"]))
-            if _ck.get("declencheur") not in (None, "", "non_dit"):
-                _lignes.append("Déclencheur exigé : " + _ck["declencheur"])
-            for _f in _ck.get("forme") or []:
-                _lignes.append("Forme du contenu : " + _f)
+            _lignes = _generation_requirement_lines(_ck)
             if _lignes:
                 exigences = ("\n\n=== CAHIER DES CHARGES DU CLIENT (le juge de "
                              "livraison vérifiera CHAQUE ligne sur l'output réel) ===\n- "
