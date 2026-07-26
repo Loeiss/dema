@@ -54,9 +54,10 @@ def _answers_for(ask: str, use_model: bool = False) -> str:
         return (
             "Utiliser les ressources de test : canal Slack #general ; classeur "
             "Google Sheets « Fluxo Test » ; dossier Drive « Fluxo Test » ; email "
-            "test@example.com ; toute action externe irréversible doit demander une "
-            "approbation humaine. Si une ressource manque, créer un brouillon ou une "
-            "alerte explicite plutôt que d'inventer un identifiant."
+            "test@example.com ; toute action externe irréversible doit être contrôlée, "
+            "journalisée et routée vers une exception sûre si les données sont "
+            "insuffisantes. Si une ressource manque, créer un brouillon ou une alerte "
+            "explicite plutôt que d'inventer un identifiant."
         )
     try:
         qs = post("/api/questions", {"ask": ask}).get("questions") or []
@@ -451,7 +452,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 pass
         # Le contrat famille est le DERNIER juge : il voit aussi le live_verify local
         # éventuel et empêche le validateur général de déclarer prêt un graphe trop
-        # petit, incomplet ou sans approbation humaine.
+        # petit, incomplet ou sans garde-fou de sûreté adapté au cas.
         strict = family_contract_grade(c, d.get("workflow") or {}, d)
         if strict is not None:
             row["client_general"] = row.get("client")
@@ -460,8 +461,10 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 "technical_ok": strict["technical_ok"],
                 "business_ok": strict["business_ok"],
                 "safety_ok": strict["safety_ok"],
+                "safety_mode": strict["safety_mode"],
                 "execution": strict["execution"],
                 "missing_capabilities": strict["missing_capabilities"],
+                "missing_safety_capabilities": strict["missing_safety_capabilities"],
                 "n_nodes": strict["n_nodes"],
                 "min_nodes": strict["min_nodes"],
             }
