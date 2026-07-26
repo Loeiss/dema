@@ -3,14 +3,14 @@
 Ce banc compare les générateurs sur des workflows qui sont volontairement trop
 riches pour être réduits à « formulaire -> email ». Chaque cas demande 18 à 20
 nœuds minimum, de l'interprétation IA, des intégrations, une trace d'audit et
-un point de validation humaine.
+un traitement sûr et autonome des exceptions.
 
 ## Familles et hypothèses
 
 | Famille | Promesse client | Pourquoi elle est intéressante | Limite de sécurité |
 |---|---|---|---|
-| `document_ops` | Document financier contrôlé puis soumis à approbation | Valeur élevée et assertions numériques objectives | Jamais de paiement ou comptabilisation finale automatique |
-| `revenue_ops` | Lead enrichi, dédoublonné et préparé pour le commercial | International, directement lié au revenu, usage réel d'agent IA | Brouillon et validation avant tout contact sortant |
+| `document_ops` | Document financier contrôlé puis écrit en brouillon ou routé en exception | Valeur élevée et assertions numériques objectives | Jamais de paiement ou comptabilisation finale automatique |
+| `revenue_ops` | Lead enrichi, dédoublonné et traité selon un score fiable | International, directement lié au revenu, usage réel d'agent IA | Contact automatique seulement si les critères sont vérifiés ; exception sinon |
 | `ecommerce_ops` | Exception de commande résolue ou correctement escaladée | Mélange données structurées, politiques, support et actions | Jamais de remboursement, annulation ou geste commercial autonome |
 
 Le corpus versionné est [`family_benchmark.jsonl`](family_benchmark.jsonl). Il
