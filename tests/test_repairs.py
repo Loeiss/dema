@@ -5,6 +5,8 @@ import json
 import pathlib
 import sys
 
+import pytest
+
 HERE = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(HERE / "eval"))
 
@@ -351,6 +353,21 @@ def test_local_candidate_score_prefers_requested_service_coverage():
     ], "connections": {}}
     assert srv._local_candidate_score(ask, "", covered, [{"status": "error"}]) \
         < srv._local_candidate_score(ask, "", lead, [])
+
+
+def test_efficiency_policy_is_explicit_and_leaves_current_unchanged():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("srv_policy", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    assert srv._build_ladder(False, False) == srv.BUILD_LADDER
+    assert srv._build_ladder(True, True, "efficient_v1") == [
+        srv.GPT_OSS_120B, srv.MINIMAX_M3, srv.KIMI_K3,
+    ]
+    with pytest.raises(ValueError, match="politique modèle inconnue"):
+        srv._build_ladder(False, False, "unknown")
 
 
 def test_named_integrations_are_required_before_first_generation():

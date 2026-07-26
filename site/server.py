@@ -503,12 +503,30 @@ DSPRO = "deepseek/deepseek-v4-pro"  # banc: 100/100 role code en 11s/0,1c   # ba
 # contenus vides par OpenRouter (vu banc + build réel) : écarté de la génération.
 KIMI_K3 = "moonshotai/kimi-k3"
 OPUS = "anthropic/claude-opus-4.8"
+GPT_OSS_120B = "openai/gpt-oss-120b"
+MINIMAX_M3 = "minimax/minimax-m3"
 # Cascade de fiabilité : Flash par défaut (la boucle rattrape ses erreurs de format pour
 # 0 token). On n'escalade vers un modèle FORT que si la boucle n'atteint pas le vert, car
 # le seul gain que la boucle ne rattrape pas est la justesse SÉMANTIQUE (bon nœud, bon
 # paramètre), là où Claude est vraiment devant. Rare -> quasi gratuit en moyenne.
 # Mesuré (eval Fluxo) : Flash+boucle 52% > Sonnet+boucle 50%, à 1/17e du coût.
 BUILD_LADDER = [FLASH, FLASH, SONNET, OPUS]   # 2 tours Flash, puis Sonnet, puis Opus
+
+
+def _build_ladder(big: bool, campaign: bool, policy: str = "current") -> list[str]:
+    """Return an explicitly selected generation policy without changing production.
+
+    ``efficient_v1`` is an experiment only: GPT-OSS has earned a cheap role-level
+    screen, but must still pass the complete real-n8n policy benchmark before it
+    can replace the current cascade for users.
+    """
+    if policy == "current":
+        return (([K25, K25, KIMI_K3] if campaign else [GLM, SONNET, KIMI_K3])
+                if big else BUILD_LADDER)
+    if policy == "efficient_v1":
+        return ([GPT_OSS_120B, MINIMAX_M3, KIMI_K3]
+                if big else [GPT_OSS_120B, MINIMAX_M3, SONNET, OPUS])
+    raise ValueError(f"politique modèle inconnue : {policy}")
 
 
 _OR_MAX_OUT = {FLASH: 16000, SONNET: 32000, OPUS: 32000}   # plafond de sortie par modèle
@@ -5482,7 +5500,7 @@ def _idem_violations(wf: dict, lvr2: dict | None) -> list:
 
 
 def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None = None,
-              client_n8n: dict | None = None) -> None:
+              client_n8n: dict | None = None, policy: str = "current") -> None:
     """Build FIABLE : boucle fermée générer -> exécuter sur vraies données -> si un échec
     n'est PAS une clé manquante, régénérer en ciblant l'erreur, jusqu'au TOUT-VERT. On ne
     livre que quand chaque étape produit vraiment des données, ou que le seul blocage
@@ -5600,8 +5618,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # -> réservé au MODE CAMPAGNE (patient) ; l'INTERACTIF repasse sur Sonnet
         # (rapide) en attendant les chiffres MiniMax.
         _patient = os.environ.get("FLUXO_CAMPAIGN") == "1"
-        ladder = (([K25, K25, KIMI_K3] if _patient
-                   else [GLM, SONNET, KIMI_K3]) if big else BUILD_LADDER)
+        ladder = _build_ladder(big, _patient, policy)
+        j["policy"] = policy
         MAX_LOOPS = len(ladder)
         best = None       # (wf, report, fixes, n_bad, (services_absents, n_bad))
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
@@ -5612,12 +5630,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _struct_regen = False   # une seule régénération pilotée par la structure invalide
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
-                  K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", GLM: "renforcé (GLM-5.2)", KIMI_K3: "maximal (Kimi K3)"}
+                  K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", GLM: "renforcé (GLM-5.2)", KIMI_K3: "maximal (Kimi K3)",
+                  GPT_OSS_120B: "efficace (GPT-OSS 120B)", MINIMAX_M3: "renforcé (MiniMax M3)"}
         if big:
             log("Process d'ampleur détecté : moteur renforcé ("
-                + ("Kimi 2.5" if _patient else "GLM-5.2") + ") d'emblée.")
-            j["escalated"] = _MNAME[K25 if _patient else GLM]
-            meter.set_model(K25 if _patient else GLM)
+                + _MNAME.get(ladder[0], ladder[0]) + ") d'emblée.")
+            j["escalated"] = _MNAME.get(ladder[0], ladder[0])
+            meter.set_model(ladder[0])
             # CONTRAT D'ARCHITECTURE : le modèle qui RÉFLÉCHIT n'écrit pas le
             # workflow (700 lignes = cher + mutations), il écrit le PLAN — nœuds,
             # champs consommés/produits, cas limites (~300 tokens = centimes).
@@ -6804,7 +6823,8 @@ class H(BaseHTTPRequestHandler):
                     _cn8n = {"url": body["n8n_url"], "key": body["api_key"]}
                 threading.Thread(target=run_build, args=(
                     job, body["ask"], body.get("answers", ""),
-                    body.get("plan", ""), body.get("sources") or [], _cn8n),
+                    body.get("plan", ""), body.get("sources") or [], _cn8n,
+                    body.get("policy", "current")),
                     daemon=True).start()
                 self._send({"job": job})
             elif p == "/api/repair":
@@ -6836,7 +6856,7 @@ class H(BaseHTTPRequestHandler):
                                 ("log", "done", "costs", "workflow", "modules",
                                  "guide", "changes", "error", "exec", "live",
                                  "escalated", "preview", "verdict_client",
-                                 "dry_run")})
+                                 "dry_run", "policy")})
             elif p == "/api/dry-run":
                 self._send(_client_dry_run(body.get("workflow") or {},
                                            body.get("n8n_url") or "",

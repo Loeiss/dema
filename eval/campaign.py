@@ -173,7 +173,7 @@ def family_contract_verdict(strict: dict, prod_high: int) -> str:
 def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         corpus_path: pathlib.Path = CORPUS, state_path: pathlib.Path = STATE,
         results_path: pathlib.Path = RESULTS, split: str | None = None,
-        ai_answers: bool = False) -> None:
+        ai_answers: bool = False, policy: str = "current") -> None:
     if budget_eur < 0:
         raise ValueError("Le budget doit être positif ou nul.")
     # Plusieurs appels modèle en vol rendraient le dépassement proportionnel au nombre
@@ -274,7 +274,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 if state["stop_reason"]:
                     return
             job = post("/api/build", {"ask": c["prompt"], "answers": _ans,
-                                      "plan": "", "sources": []})["job"]
+                                      "plan": "", "sources": [], "policy": policy})["job"]
             with lock:
                 active_costs[job] = 0.0
                 cancel_now = bool(state["stop_reason"])
@@ -351,6 +351,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         row = {
             "id": c["id"], "domain": c.get("domain"),
             "complexity": c.get("complexity"), "source": c.get("source"),
+            "policy": policy,
             "secs": int(time.time() - t0), "credits": credits,
             "model": cost.get("model"),
             "nodes": len((d.get("workflow") or {}).get("nodes") or []),
@@ -594,6 +595,8 @@ if __name__ == "__main__":
                     help="exécution réelle dans le n8n de test (comptes dorés)")
     ap.add_argument("--workers", type=int, default=1,
                     help="builds en parallèle (forcé à 1 avec budget contrôlé)")
+    ap.add_argument("--policy", default="current",
+                    help="politique serveur : current ou efficient_v1")
     a = ap.parse_args()
     B = a.base_url.rstrip("/")
     if a.report:
@@ -601,4 +604,4 @@ if __name__ == "__main__":
     else:
         run(a.budget, a.resume, live=a.live, workers=a.workers,
             corpus_path=a.corpus, state_path=a.state, results_path=a.results,
-            split=a.split, ai_answers=a.ai_answers)
+            split=a.split, ai_answers=a.ai_answers, policy=a.policy)
