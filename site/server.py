@@ -1592,6 +1592,56 @@ def _enforce_user_values(wf: dict, ask: str, answers: str, log=lambda m: None) -
     return fixed
 
 
+_CLIENT_DOMAIN_SERVICES = (
+    "shopify", "woocommerce", "wordpress", "prestashop", "magento", "zendesk",
+    "salesforce",
+)
+
+
+def _malformed_http_origin(url: object) -> bool:
+    """Return whether a literal HTTP URL has a scheme but no host.
+
+    ``https:///admin/...`` looks superficially like an URL to a loose validator, but
+    n8n rejects it at runtime.  Keep expressions alone unless they already contain
+    this impossible literal prefix; their resolved value is checked during a run.
+    """
+    value = str(url or "").strip()
+    if value.startswith("="):
+        value = value[1:].lstrip()
+    return bool(re.match(r"^https?://(?:/|$)", value, re.I))
+
+
+def _needs_client_domain(node: dict) -> bool:
+    """Whether a raw HTTP node targets a service whose hostname belongs to the client."""
+    text = " ".join((str(node.get("name") or ""),
+                     json.dumps(node.get("parameters") or {}, ensure_ascii=False))).lower()
+    return any(service in text for service in _CLIENT_DOMAIN_SERVICES)
+
+
+def _clear_malformed_http_origins(wf: dict) -> int:
+    """Remove impossible HTTP origins instead of retrying them or inventing a tenant.
+
+    A Shopify store, a Zendesk workspace or a Salesforce org has no universal domain.
+    Clearing the malformed value deliberately leaves an honest configuration gap that
+    the setup flow can collect from the customer.
+    """
+    fixed = 0
+    for node in wf.get("nodes") or []:
+        if "httprequest" not in (node.get("type") or "").lower():
+            continue
+        params = node.setdefault("parameters", {})
+        value = params.get("url")
+        raw = value.get("value") if isinstance(value, dict) else value
+        if not _malformed_http_origin(raw):
+            continue
+        if isinstance(value, dict):
+            value["value"] = ""
+        else:
+            params["url"] = ""
+        fixed += 1
+    return fixed
+
+
 def _autofill_urls(wf: dict, sources: list) -> int:
     """Rebranche les URL de fetch laissées VIDES par la génération, depuis les
     sources DÉJÀ sondées/vérifiées par source_check. Déterministe et sûr : on ne
@@ -1609,7 +1659,7 @@ def _autofill_urls(wf: dict, sources: list) -> int:
         p = n.setdefault("parameters", {})
         url = p.get("url")
         url = url.get("value") if isinstance(url, dict) else url
-        if url and str(url).strip():
+        if url and str(url).strip() and not _malformed_http_origin(url):
             continue   # déjà remplie -> on ne touche pas
         # meilleure source : recouvrement de mots avec le nom du node, sinon 1re libre
         words = set(re.findall(r"\w+", (n.get("name") or "").lower()))
@@ -4206,6 +4256,17 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
         t = (node.get("type") or "").lower()
         ups = ", ".join(f"« {p} »" for p in dict.fromkeys(parents.get(g["node"]) or []))
         if "httprequest" in t:
+            # Les services multi-tenant n'ont pas d'URL publique universelle : une
+            # tentative de remplissage par LLM fabrique typiquement https:///admin/… .
+            # On attend le domaine réel du compte, au lieu de livrer un faux workflow.
+            current_url = (node.get("parameters") or {}).get("url")
+            current_url = (current_url.get("value", "") if isinstance(current_url, dict)
+                           else (current_url or ""))
+            if _needs_client_domain(node) and (not current_url
+                                               or _malformed_http_origin(current_url)):
+                log(f"Étape « {g['node']} » : domaine du compte requis (Shopify, Zendesk, "
+                    "Salesforce…); aucune URL n'est inventée.")
+                continue
             # remplissage AUTORISÉ mais VALIDÉ PAR EXÉCUTION : on ne garde une URL que
             # si elle est dynamique (jugée ensuite sur donnée réelle) ou si elle répond
             # vraiment (données, ou 401/403 = auth attendue). Jamais de garbage muet
@@ -4229,7 +4290,7 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
             u = (obj or {}).get("url")
             u = u.get("value", "") if isinstance(u, dict) else (u or "")
             keep = False
-            if u and "{{" in u:
+            if u and "{{" in u and not _malformed_http_origin(u):
                 keep = True          # dynamique : la vérification tranchera sur donnée réelle
             elif u:
                 body_, code_ = _ce_fetch(u)
@@ -5154,6 +5215,10 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     nfill = _autofill_urls(wf, sources or [])
     if nfill:
         log(f"{nfill} adresse(s) de source rétablie(s) depuis la vérification.")
+    nbadurl = _clear_malformed_http_origins(wf)
+    if nbadurl:
+        log(f"{nbadurl} URL(s) sans domaine retirée(s) : le domaine du compte sera demandé, "
+            "jamais inventé.")
     if _fix_ofgl_urls(wf):
         log("Appel(s) OFGL corrigé(s) (dataset et syntaxe refine).")
     nyears = _fill_ofgl_years(wf)
@@ -6447,6 +6512,10 @@ def run_repair(job: str, wf: dict, sources: list, n8n: dict | None = None) -> No
         nfill = _autofill_urls(wf, sources or [])
         if nfill:
             log(f"{nfill} adresse(s) de source rétablie(s) depuis la vérification.")
+        nbadurl = _clear_malformed_http_origins(wf)
+        if nbadurl:
+            log(f"{nbadurl} URL(s) sans domaine retirée(s) : le domaine du compte sera demandé, "
+                "jamais inventé.")
         nofgl = _fix_ofgl_urls(wf)
         if nofgl:
             log(f"{nofgl} appel(s) OFGL corrigé(s) (dataset et syntaxe refine).")

@@ -50,6 +50,19 @@ def _is_external_http(n: dict) -> bool:
     return url.startswith("http") or url.startswith("={{") or "://" in url
 
 
+def _malformed_http_origin(url: object) -> bool:
+    """Catch a scheme with no host, e.g. ``https:///admin``.
+
+    This was previously accepted because it begins with ``https`` although n8n cannot
+    execute it.  Expressions are kept for the runtime verifier unless they contain the
+    same literal impossible prefix.
+    """
+    value = str(url or "").strip()
+    if value.startswith("="):
+        value = value[1:].lstrip()
+    return bool(re.match(r"^https?://(?:/|$)", value, re.I))
+
+
 def lint(wf: dict) -> list[dict]:
     """Renvoie la liste des défauts prêt-pour-prod d'un workflow n8n."""
     out: list[dict] = []
@@ -130,11 +143,12 @@ def lint(wf: dict) -> list[dict]:
         # que c'est détectable statiquement. Bloquant : la cascade doit régénérer.
         if t.endswith(".httprequest") and not n.get("disabled"):
             _u = str(p.get("url") or "").strip()
-            if not _u or (_u not in ("", ) and not _u.startswith(("http", "={{", "={{ "))
-                    and "://" not in _u):
+            if (not _u or _malformed_http_origin(_u)
+                    or (_u not in ("", ) and not _u.startswith(("http", "={{", "={{ "))
+                        and "://" not in _u)):
                 out.append({"sev": "haut", "cls": "config", "node": name,
-                            "msg": "URL du nœud HTTP vide ou invalide -> « Invalid URL » "
-                                   "garanti à l'exécution"})
+                            "msg": "URL du nœud HTTP vide, sans domaine ou invalide -> "
+                                   "« Invalid URL » garanti à l'exécution"})
         # SHEET NOURRI DE MÉTADONNÉES (fichier Léo 19/07) : un append autoMap dont
         # l'amont direct ne produit QUE des clés techniques (spreadsheetId, id, url...)
         # écrit un tableau creux — les données réelles (liste produite ailleurs) ne
