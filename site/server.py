@@ -4281,17 +4281,18 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                   f"{json.dumps(node.get('parameters') or {}, ensure_ascii=False)[:1200]}"
                   f"{_node_schema_hint(node.get('type') or '')}\n\n"
                   f"=== MANQUE PRÉCIS ===\n{g['msg']}\n\n=== PARAMETERS CORRIGÉS (JSON) ===")
-        raw = _gen_capped(
-            prompt,
-            FLASH,
-            on_usage=on_usage,
-            cap=90,
-            should_cancel=cancelled,
-        )
-        if not raw:
+        # GPT-OSS est utilisé seulement pour ce patch borné (un node, un JSON), jamais
+        # pour réécrire tout le graphe. Une sortie vide/invalide repasse aussitôt à Flash.
+        raw = _gen_capped(prompt, GPT_OSS_120B, on_usage=on_usage, cap=45,
+                          should_cancel=cancelled)
+        obj = extract_json(raw) if raw else None
+        if not isinstance(obj, dict) or not obj:
+            raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60,
+                              should_cancel=cancelled)
+            obj = extract_json(raw) if raw else None
+        if not obj:
             continue
-        obj = extract_json(raw)
-        if isinstance(obj, dict) and obj:
+        if isinstance(obj, dict):
             node["parameters"] = obj
             nfill += 1
             log(f"Étape « {g['node']} » : configuration complétée (patron vérifié).")
@@ -5655,7 +5656,16 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     "rejet, données manquantes). AUCUN code, AUCUN JSON de "
                     "workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
                     + f"{ask}\n{answers}"[:1500],
-                    SONNET, on_usage=meter.usage("gen"), cap=90)
+                    GPT_OSS_120B, on_usage=meter.usage("gen"), cap=60)
+                if not _arch or len(_arch) <= 200:
+                    _arch = _gen_capped(
+                        "Architecte n8n. Écris le CONTRAT D'ARCHITECTURE du workflow "
+                        "pour cette demande : liste ordonnée des nœuds (type n8n réel), "
+                        "et pour CHACUN une ligne « consomme: champs -> produit: "
+                        "champs », plus les 3 cas limites à gérer. AUCUN code, AUCUN "
+                        "JSON de workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
+                        + f"{ask}\n{answers}"[:1500],
+                        SONNET, on_usage=meter.usage("gen"), cap=90)
                 if _arch and len(_arch) > 200:
                     feedback += ("\n\n=== CONTRAT D'ARCHITECTURE (respecte-le "
                                  "NŒUD PAR NŒUD, champs compris) ===\n" + _arch[:2400])
