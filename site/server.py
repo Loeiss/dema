@@ -526,6 +526,11 @@ def _build_ladder(big: bool, campaign: bool, policy: str = "current") -> list[st
     if policy == "efficient_v1":
         return ([GPT_OSS_120B, MINIMAX_M3, KIMI_K3]
                 if big else [GPT_OSS_120B, MINIMAX_M3, SONNET, OPUS])
+    if policy == "efficient_v2":
+        # Une seconde passe GPT-OSS reçoit les défauts ciblés à coût quasi nul.
+        # K3 reste un dernier recours fiable pour les gros processus.
+        return ([GPT_OSS_120B, GPT_OSS_120B, KIMI_K3]
+                if big else [GPT_OSS_120B, GPT_OSS_120B, SONNET, OPUS])
     raise ValueError(f"politique modèle inconnue : {policy}")
 
 
