@@ -1642,6 +1642,17 @@ def _clear_malformed_http_origins(wf: dict) -> int:
     return fixed
 
 
+def _generation_attempts(model: str) -> int:
+    """Keep one expensive full-workflow attempt, then let the ladder escalate.
+
+    A timed-out large response can still consume thousands of tokens. Repeating the
+    same provider immediately produced no new evidence in the ecommerce live run,
+    whereas the next model is an independent recovery path. Flash remains cheap
+    enough to merit its historical second formatting attempt.
+    """
+    return 2 if model == FLASH else 1
+
+
 def _autofill_urls(wf: dict, sources: list) -> int:
     """Rebranche les URL de fetch laissées VIDES par la génération, depuis les
     sources DÉJÀ sondées/vérifiées par source_check. Déterministe et sûr : on ne
@@ -5173,7 +5184,7 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     if cancelled and cancelled():
         return {}, [], 0
     wf = preassembled
-    for _att in (range(0) if preassembled else range(2)):
+    for _att in (range(0) if preassembled else range(_generation_attempts(model))):
         if cancelled and cancelled():
             return {}, [], 0
         if _att and deadline and time.time() > deadline:

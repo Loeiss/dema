@@ -38,3 +38,10 @@ def test_missing_origin_is_blocked_and_never_invented(monkeypatch):
     )
     assert (filled, changed) == (0, False)
     assert generated == []
+
+
+def test_expensive_generation_timeout_escalates_instead_of_repeating_provider():
+    """A costly full-workflow timeout must hand off to the next ladder model."""
+    assert server._generation_attempts(server.FLASH) == 2
+    assert server._generation_attempts(server.GLM) == 1
+    assert server._generation_attempts(server.SONNET) == 1
