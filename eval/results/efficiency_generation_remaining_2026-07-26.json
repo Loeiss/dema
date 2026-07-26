@@ -1,0 +1,36 @@
+[
+ {
+  "role": "generation",
+  "model": "bytedance-seed/seed-1.6-flash",
+  "profile": "efficiency",
+  "avg": 30,
+  "usd": 0.000852,
+  "price_source": "openrouter-live",
+  "secs": 21.6,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 30,
+    "note": "2 connexion(s) malformée(s)",
+    "secs": 21.6
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "z-ai/glm-4.7-flash",
+  "profile": "efficiency",
+  "avg": 0,
+  "usd": 0.001282,
+  "price_source": "openrouter-live",
+  "secs": 66.7,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 0,
+    "note": "JSON de workflow illisible",
+    "secs": 66.7
+   }
+  ]
+ }
+]

@@ -1,0 +1,54 @@
+[
+ {
+  "role": "generation",
+  "model": "qwen/qwen3.5-flash-02-23",
+  "profile": "efficiency",
+  "avg": 60,
+  "usd": 0.002028,
+  "price_source": "openrouter-live",
+  "secs": 52.3,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 60,
+    "note": "propre",
+    "secs": 52.3
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-oss-120b",
+  "profile": "efficiency",
+  "avg": 85,
+  "usd": 0.000187,
+  "price_source": "openrouter-live",
+  "secs": 27.7,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 27.7
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "xiaomi/mimo-v2.5",
+  "profile": "efficiency",
+  "avg": 0,
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "secs": 45.4,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 45.4,
+    "unavailable": true
+   }
+  ]
+ }
+]
