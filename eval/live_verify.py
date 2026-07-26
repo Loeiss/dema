@@ -22,6 +22,28 @@ import urllib.request
 import uuid
 
 HERE = pathlib.Path(__file__).parent
+
+
+def _load_dotenv(path: pathlib.Path) -> None:
+    """Load local test credentials for CLI campaigns without overriding the shell.
+
+    The web server already loads this ignored file, but a campaign imports this module
+    in a separate Python process. Without this bridge its final live gate silently runs
+    with no n8n API header although the local test instance is configured.
+    """
+    if not path.exists():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key:
+            os.environ.setdefault(key, value.strip().strip("'\""))
+
+
+_load_dotenv(HERE.parent / ".env")
 GOLDEN = json.load(open(HERE / "golden_creds.json"))
 SCHEMAS = json.load(open(HERE / "schemas.json"))
 try:
