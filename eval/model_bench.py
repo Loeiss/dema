@@ -256,11 +256,26 @@ def score_generation(raw: str, ask: str) -> tuple[int, str]:
     else:
         notes.append("graphe trivial/décâblé")
     names = {n.get("name") for n in nodes}
-    dead = [t for src, c in conns.items() for o in (c.get("main") or [])
-            for l in (o or []) if l and l.get("node") not in names]
+    dead, malformed_connections = [], 0
+    for _source, connection in conns.items():
+        if not isinstance(connection, dict):
+            malformed_connections += 1
+            continue
+        for output in connection.get("main") or []:
+            if not isinstance(output, list):
+                malformed_connections += 1
+                continue
+            for link in output:
+                if not isinstance(link, dict):
+                    malformed_connections += 1
+                elif link.get("node") not in names:
+                    dead.append(link)
     if dead:
         s -= 15
         notes.append(f"{len(dead)} connexion(s) pendante(s)")
+    if malformed_connections:
+        s -= 30
+        notes.append(f"{malformed_connections} connexion(s) malformée(s)")
     try:
         hauts = [d for d in lint(wf) if d.get("sev") == "haut"
                  and d.get("cls") != "credential"]

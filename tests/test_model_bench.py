@@ -42,3 +42,11 @@ def test_efficiency_profile_uses_paid_recent_candidates_with_price_fallbacks():
     assert all(":free" not in model for model in generation)
     assert all(model in model_bench.PRICES for role in model_bench.EFFICIENCY_CANDIDATES.values()
                for model in role)
+
+
+def test_generation_scorer_rejects_malformed_connections_without_crashing():
+    raw = '{"nodes":[{"name":"Start","type":"n8n-nodes-base.manualTrigger"}],'
+    raw += '"connections":{"Start":{"main":["not-a-link"]}}}'
+    score, note = model_bench.score_generation(raw, "")
+    assert score < 60
+    assert "malformée" in note
