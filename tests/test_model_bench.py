@@ -33,3 +33,12 @@ def test_model_bench_checkpoint_is_atomic_and_creates_parent(tmp_path):
     model_bench._write_results(str(out), [{"model": "flash", "avg": 100}])
     assert out.read_text() == '[\n {\n  "model": "flash",\n  "avg": 100\n }\n]'
     assert not out.with_suffix(".json.tmp").exists()
+
+
+def test_efficiency_profile_uses_paid_recent_candidates_with_price_fallbacks():
+    generation = model_bench.EFFICIENCY_CANDIDATES["generation"]
+    assert "qwen/qwen3.5-flash-02-23" in generation
+    assert "openai/gpt-oss-120b" in generation
+    assert all(":free" not in model for model in generation)
+    assert all(model in model_bench.PRICES for role in model_bench.EFFICIENCY_CANDIDATES.values()
+               for model in role)

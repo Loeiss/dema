@@ -57,6 +57,19 @@ PRICES = {
     "mistralai/devstral-2512": (0.40, 2.00),
     "z-ai/glm-5.2": (0.6692, 2.1032),
     "qwen/qwen3.7-max": (1.475, 4.425),
+    "qwen/qwen3.5-flash-02-23": (0.065, 0.26),
+    "qwen/qwen3.5-9b": (0.10, 0.15),
+    "qwen/qwen3-coder-30b-a3b-instruct": (0.07, 0.27),
+    "z-ai/glm-4.7-flash": (0.06, 0.40),
+    "openai/gpt-oss-120b": (0.037, 0.17),
+    "xiaomi/mimo-v2.5": (0.14, 0.28),
+    "bytedance-seed/seed-1.6-flash": (0.075, 0.30),
+    "nvidia/nemotron-3-super-120b-a12b": (0.085, 0.40),
+    "nvidia/nemotron-3-nano-30b-a3b": (0.05, 0.20),
+    "poolside/laguna-s-2.1": (0.10, 0.20),
+    "poolside/laguna-xs-2.1": (0.06, 0.12),
+    "google/gemini-2.5-flash-lite": (0.10, 0.40),
+    "openai/gpt-5-nano": (0.05, 0.40),
 }
 
 
@@ -108,6 +121,48 @@ CANDIDATES = {
               "moonshotai/kimi-k3"],
     "questions": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5"],
 }
+
+# Candidats payants très efficaces repérés dans le catalogue OpenRouter du
+# 26/07/2026.  Ils ne remplacent PAS la production : ce profil sert à trouver
+# une frontière coût/qualité dans notre propre banc avant toute promotion.
+# Les variantes ``:free`` sont volontairement exclues : elles sont utiles pour
+# prototyper, mais ne donnent ni disponibilité ni reproductibilité à un client.
+EFFICIENCY_CANDIDATES = {
+    "generation": [
+        "qwen/qwen3.5-flash-02-23",
+        "openai/gpt-oss-120b",
+        "xiaomi/mimo-v2.5",
+        "bytedance-seed/seed-1.6-flash",
+        "z-ai/glm-4.7-flash",
+        "minimax/minimax-m3",
+    ],
+    "code": [
+        "poolside/laguna-xs-2.1",
+        "poolside/laguna-s-2.1",
+        "qwen/qwen3-coder-30b-a3b-instruct",
+        "openai/gpt-oss-120b",
+        "minimax/minimax-m3",
+    ],
+    "plan": [
+        "qwen/qwen3.5-9b",
+        "openai/gpt-oss-120b",
+        "nvidia/nemotron-3-nano-30b-a3b",
+        "minimax/minimax-m3",
+    ],
+    "judge": [
+        "qwen/qwen3.5-9b",
+        "openai/gpt-5-nano",
+        "google/gemini-2.5-flash-lite",
+        "deepseek/deepseek-v4-flash",
+    ],
+    "questions": [
+        "qwen/qwen3.5-flash-02-23",
+        "openai/gpt-5-nano",
+        "google/gemini-2.5-flash-lite",
+    ],
+}
+
+MODEL_PROFILES = {"current": CANDIDATES, "efficiency": EFFICIENCY_CANDIDATES}
 
 _GEN_SYS = (
     "Tu écris un workflow n8n COMPLET en JSON (nodes + connections), importable tel "
@@ -296,11 +351,13 @@ def score_questions(raw: str) -> tuple[int, str]:
 
 def run(roles: list, out_path: str, models: set[str] | None = None,
         tasks_per_role: int = 0, live_prices: bool = True,
-        timeout_s: int = 90, max_tokens: int = 12000) -> None:
+        timeout_s: int = 90, max_tokens: int = 12000,
+        profile: str = "current") -> None:
     prices, price_source = load_live_prices() if live_prices else (dict(PRICES), "snapshot-2026-07-26")
+    candidate_map = MODEL_PROFILES[profile]
     results = []
     for role in roles:
-        candidates = CANDIDATES.get(role, [])
+        candidates = candidate_map.get(role, [])
         if models is not None:
             candidates = [model for model in candidates if model in models]
         for model in candidates:
@@ -352,7 +409,7 @@ def run(roles: list, out_path: str, models: set[str] | None = None,
             pin, pout = prices.get(model, (1, 4))
             usd = (usage["pt"] * pin + usage["ct"] * pout) / 1e6
             avg = round(sum(c["score"] for c in cells) / max(1, len(cells)))
-            row = {"role": role, "model": model, "avg": avg,
+            row = {"role": role, "model": model, "profile": profile, "avg": avg,
                    "usd": round(usd, 6), "price_source": price_source,
                    "secs": round(sum(c["secs"] for c in cells), 1), "cells": cells}
             results.append(row)
@@ -372,6 +429,8 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=str(HERE / "model_bench_results.json"))
     ap.add_argument("--models", default="",
                     help="liste limitée de modèles séparés par des virgules")
+    ap.add_argument("--profile", choices=sorted(MODEL_PROFILES), default="current",
+                    help="current=candidats historiques, efficiency=nouveaux modèles low-cost")
     ap.add_argument("--tasks-per-role", type=int, default=0,
                     help="0=toutes les épreuves, sinon plafond par rôle")
     ap.add_argument("--offline-prices", action="store_true",
@@ -385,4 +444,4 @@ if __name__ == "__main__":
     run([r.strip() for r in a.roles.split(",") if r.strip()], a.out,
         models=selected, tasks_per_role=max(0, a.tasks_per_role),
         live_prices=not a.offline_prices, timeout_s=max(1, a.timeout),
-        max_tokens=max(1, a.max_tokens))
+        max_tokens=max(1, a.max_tokens), profile=a.profile)
