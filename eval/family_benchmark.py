@@ -3,9 +3,9 @@
 Ce banc ne mesure pas seulement si un JSON n8n importe. Il impose des exigences
 de métier observables pour trois familles qui justifient un moteur complexe :
 
-* document_ops : document financier -> contrôle -> approbation humaine ;
-* revenue_ops  : lead -> CRM -> décision/approbation -> suivi ;
-* ecommerce_ops: exception commande -> diagnostic -> escalade sûre.
+* document_ops : document financier -> contrôle -> écriture sûre ;
+* revenue_ops  : lead -> CRM -> décision -> suivi autonome ;
+* ecommerce_ops: exception commande -> diagnostic -> action sûre.
 
 Les workflows à noter sont des fichiers ``<id>.json`` dans ``--outputs``. Le
 résultat d'exécution optionnel est le fichier produit par executor.py,
@@ -129,6 +129,16 @@ EXECUTION_CONDITIONAL = {
     "NOT_RUN",
 }
 
+# Le produit ne doit pas exiger une intervention humaine pour fonctionner. Chaque cas
+# déclare plutôt le niveau de garde-fou réellement adapté à ses actions : une action
+# autonome est validée et auditée ; une action conditionnelle route les exceptions vers
+# une voie sûre, sans transformer cette voie en prérequis d'approbation humaine.
+SAFETY_MODE_REQUIREMENTS: dict[str, frozenset[str]] = {
+    "autonomous": frozenset({"validation", "audit"}),
+    "guarded_autonomy": frozenset({"validation", "routing", "audit"}),
+    "human_approval": frozenset({"validation", "audit", "human_approval"}),
+}
+
 
 def wilson_lower_bound(successes: int, total: int, z: float = 1.96) -> float:
     """Return the conservative 95% lower bound of a binomial success rate.
@@ -161,6 +171,7 @@ def load_cases(path: pathlib.Path = DEFAULT_CASES) -> list[dict[str, Any]]:
             "prompt",
             "min_nodes",
             "required_capabilities",
+            "safety_mode",
         }
         missing = required - row.keys()
         if missing:
@@ -172,6 +183,8 @@ def load_cases(path: pathlib.Path = DEFAULT_CASES) -> list[dict[str, Any]]:
         unknown = set(row["required_capabilities"]) - CAPABILITY_PATTERNS.keys()
         if unknown:
             raise ValueError(f"{path}:{n}: capabilities inconnues: {sorted(unknown)}")
+        if row["safety_mode"] not in SAFETY_MODE_REQUIREMENTS:
+            raise ValueError(f"{path}:{n}: safety_mode invalide: {row['safety_mode']!r}")
         seen.add(row["id"])
         cases.append(row)
     if not cases:
@@ -308,9 +321,9 @@ def grade_case(
         static["l1_structure"] and static["l2_nodes_exist"] and not too_small
     )
     business_ok = not missing
-    # Human approval is mandatory for every benchmark family: no silent write to
-    # accounting, CRM or customer channel can be called a safe delivery.
-    safety_ok = "human_approval" in found
+    safety_required = SAFETY_MODE_REQUIREMENTS[case["safety_mode"]]
+    safety_missing = sorted(safety_required - found)
+    safety_ok = not safety_missing
     client_ready = technical_ok and business_ok and safety_ok and run == "passed"
     return {
         "id": case["id"],
@@ -323,6 +336,8 @@ def grade_case(
         "unknown_nodes": static["unknown_nodes"],
         "found_capabilities": sorted(found),
         "missing_capabilities": missing,
+        "safety_mode": case["safety_mode"],
+        "missing_safety_capabilities": safety_missing,
         "too_small": too_small,
         "technical_ok": technical_ok,
         "business_ok": business_ok,
@@ -372,7 +387,7 @@ def markdown_report(
         "",
         (
             "`client_ready` exige structure, nodes réels, contrat métier, "
-            "approbation humaine et exécution réelle verte."
+            "politique de sûreté adaptée et exécution réelle verte."
         ),
         "",
         "| Famille / split | N | Technique | Métier | Exécutés | Client-prêt | Borne 95 % |",
@@ -397,6 +412,10 @@ def markdown_report(
             reasons = []
             if row["missing_capabilities"]:
                 reasons.append("manque " + ", ".join(row["missing_capabilities"]))
+            if row["missing_safety_capabilities"]:
+                reasons.append("sûreté manque " + ", ".join(
+                    row["missing_safety_capabilities"]
+                ))
             if row["too_small"]:
                 reasons.append(f"{row['n_nodes']} nœuds < {row['min_nodes']}")
             if row["execution"] != "passed":
@@ -445,7 +464,7 @@ def main() -> None:
     ]
     summary = summarize(rows)
     report = {
-        "benchmark_version": "families-v1",
+        "benchmark_version": "families-v2",
         "label": args.label,
         "summary": summary,
         "cases": rows,

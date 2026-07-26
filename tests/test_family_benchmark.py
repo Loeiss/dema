@@ -16,7 +16,7 @@ def _node(name, typ, **parameters):
     return {"name": name, "type": typ, "parameters": parameters}
 
 
-def _document_workflow(with_approval=True):
+def _document_workflow(with_approval=False):
     nodes = [
         _node("Facture Gmail", "n8n-nodes-base.gmailTrigger"),
         _node("Extraire facture IA", "@n8n/n8n-nodes-langchain.openAi"),
@@ -56,6 +56,10 @@ def test_family_corpus_is_balanced_and_frozen():
         assert (
             sum(c["family"] == family and c["split"] == "holdout" for c in cases) == 2
         )
+    assert {c["safety_mode"] for c in cases} == {
+        "autonomous",
+        "guarded_autonomy",
+    }
 
 
 def test_wilson_bound_blocks_small_sample_marketing_claims():
@@ -94,7 +98,7 @@ def test_campaign_default_answers_have_no_hidden_intake_call(monkeypatch):
     monkeypatch.setattr(campaign, "post", unexpected_post)
     answer = campaign._answers_for("Automatise mes factures")
     assert "ressources de test" in answer
-    assert "approbation humaine" in answer
+    assert "routée vers une exception sûre" in answer
 
 
 def test_client_validator_reports_all_llm_usage(monkeypatch):
@@ -235,6 +239,7 @@ def test_campaign_family_contract_overrides_generic_false_positive():
         "family": "document_ops",
         "split": "dev",
         "min_nodes": 3,
+        "safety_mode": "human_approval",
         "required_capabilities": ["document_input", "human_approval"],
     }
     wf = {"nodes": [
@@ -273,12 +278,12 @@ def test_campaign_family_execution_rejects_empty_and_uncovered_branches():
         "family": "document_ops",
         "split": "dev",
         "min_nodes": 5,
+        "safety_mode": "autonomous",
         "required_capabilities": [
             "document_input",
             "ai_extraction",
             "validation",
             "reconciliation",
-            "human_approval",
             "audit",
         ],
     }
@@ -334,16 +339,16 @@ def test_document_case_requires_business_roles_and_execution():
         "family": "document_ops",
         "split": "dev",
         "min_nodes": 5,
+        "safety_mode": "autonomous",
         "required_capabilities": [
             "document_input",
             "ai_extraction",
             "validation",
             "reconciliation",
-            "human_approval",
             "audit",
         ],
     }
-    wf = _document_workflow()
+    wf = _document_workflow(with_approval=False)
     catalog = {n["type"] for n in wf["nodes"]}
     no_run = fb.grade_case(case, wf, catalog)
     assert no_run["technical_ok"] is True
@@ -355,18 +360,18 @@ def test_document_case_requires_business_roles_and_execution():
     assert done["client_ready"] is True
 
 
-def test_missing_approval_never_becomes_client_ready():
+def test_autonomous_case_does_not_require_human_approval():
     case = {
         "id": "x",
         "family": "document_ops",
         "split": "dev",
         "min_nodes": 5,
+        "safety_mode": "autonomous",
         "required_capabilities": [
             "document_input",
             "ai_extraction",
             "validation",
             "reconciliation",
-            "human_approval",
             "audit",
         ],
     }
@@ -374,8 +379,33 @@ def test_missing_approval_never_becomes_client_ready():
     result = fb.grade_case(
         case, wf, {n["type"] for n in wf["nodes"]}, {"verdict": "RUNS-CLEAN"}
     )
-    assert "human_approval" in result["missing_capabilities"]
+    assert "human_approval" not in result["missing_capabilities"]
+    assert result["missing_safety_capabilities"] == []
+    assert result["safety_ok"] is True
+    assert result["client_ready"] is True
+
+
+def test_guarded_autonomy_requires_a_safe_exception_route():
+    case = {
+        "id": "x",
+        "family": "document_ops",
+        "split": "dev",
+        "min_nodes": 5,
+        "safety_mode": "guarded_autonomy",
+        "required_capabilities": [
+            "document_input",
+            "ai_extraction",
+            "validation",
+            "reconciliation",
+            "audit",
+        ],
+    }
+    wf = _document_workflow(with_approval=False)
+    result = fb.grade_case(
+        case, wf, {n["type"] for n in wf["nodes"]}, {"verdict": "RUNS-CLEAN"}
+    )
     assert result["safety_ok"] is False
+    assert result["missing_safety_capabilities"] == ["routing"]
     assert result["client_ready"] is False
 
 

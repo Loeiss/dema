@@ -42,7 +42,8 @@ Un cas est `client_ready` seulement s'il a :
 2. le nombre minimal de nœuds requis ;
 3. chaque rôle métier défini par le cas (dédoublonnage, rapprochement,
    escalade, audit, etc.) ;
-4. une approbation humaine avant l'action sensible ;
+4. une politique de sûreté adaptée au cas : validation, audit et, lorsque
+   l'action dépend de données incertaines, routage vers une exception sûre ;
 5. un verdict d'exécution réelle `RUNS-CLEAN`.
 
 L'absence de résultat d'exécution est `not_run`, jamais un succès implicite.
