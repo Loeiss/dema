@@ -128,6 +128,38 @@ def test_client_validator_reports_all_llm_usage(monkeypatch):
     assert len(usage) == 2
 
 
+def test_client_validator_rejects_named_service_replaced_by_generic_storage(
+    monkeypatch,
+):
+    """Regression rev_dev_02: a sheet called CRM is not Salesforce."""
+    monkeypatch.setattr(
+        validator_client,
+        "derive_checklist",
+        lambda *_args, **_kwargs: {
+            "canaux_sortie": [], "declencheur": "non_dit", "forme": [],
+            "services_nommes": ["Salesforce", "Calendly"],
+        },
+    )
+    generic = {"nodes": [
+        _node("Créer Google Sheet CRM", "n8n-nodes-base.googleSheets"),
+        _node("Webhook entrant lead", "n8n-nodes-base.webhook"),
+    ]}
+    rejected = validator_client.validate("", generic, [])
+    assert rejected["verdict"] == "echec"
+    assert any(
+        row["exigence"] == "service Salesforce" and row["verdict"] == "echec"
+        for row in rejected["exigences"]
+    )
+
+    exact = {"nodes": [
+        _node("Réservation Calendly", "n8n-nodes-base.calendlyTrigger"),
+        _node("Créer contact Salesforce", "n8n-nodes-base.salesforce"),
+    ]}
+    accepted = validator_client.validate("", exact, [])
+    assert accepted["verdict"] == "conditionnel"
+    assert all(row["verdict"] != "echec" for row in accepted["exigences"])
+
+
 def test_campaign_cancels_at_observed_budget_and_stops_next_case(
     tmp_path, monkeypatch
 ):

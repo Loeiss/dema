@@ -1933,6 +1933,8 @@ _OUT_CHANNEL_PATTERNS = (
     ("email", _OUT_VERBS + _GAP + r"par\s+(?:e-?)?mail\b"
               r"|" + _OUT_VERBS + _GAP + r"par\s+courriel"
               r"|" + _OUT_VERBS + _GAP + r"\bun\s+(?:e-?)?mail\b"
+              r"|" + _OUT_VERBS + _GAP
+              + r"\b(?:rappel|message|notification)\s+(?:e-?)?mail\b"
               r"|envoie-(?:moi|nous)" + _GAP + r"\b(?:e-?)?mail\b"),
     ("telegram", _OUT_VERBS + _GAP + r"(?:sur|vers|par|via)\s+telegram"),
     ("slack", _OUT_VERBS + _GAP + r"(?:sur|dans|vers|par|via)\s+(?:le\s+canal\s+)?slack"),

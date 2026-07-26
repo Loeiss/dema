@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from harness import extract_json, gen_openrouter  # noqa: E402
 
-VALIDATOR_VERSION = "v1"
+VALIDATOR_VERSION = "v2"
 _FLASH = "deepseek/deepseek-v4-flash"
 
 # canaux de sortie vérifiables sur le réel (fetchers output_judge / chat doré)
@@ -72,6 +73,46 @@ _CANAL_NODES = {
     "telegram": (".telegram",), "drive": (".googledrive",),
     "calendar": (".googlecalendar",), "notion": (".notion",),
 }
+
+# Un service explicitement cité est une exigence de fond, pas une décoration du
+# prompt. Sans cette porte, un build peut livrer un tableur nommé « CRM » à la
+# place de Salesforce et paraître vert (échec rev_dev_02).
+_SERVICE_ALIASES = {
+    "salesforce": ("salesforce",), "hubspot": ("hubspot",),
+    "pipedrive": ("pipedrive",), "quickbooks": ("quickbooks",),
+    "xero": ("xero",), "calendly": ("calendly",),
+    "shopify": ("shopify",), "woocommerce": ("woocommerce",),
+    "zendesk": ("zendesk",), "airtable": ("airtable",),
+    "google drive": ("googledrive",), "google sheets": ("googlesheets",),
+}
+
+
+def _normalise_service(value: str) -> str:
+    """Return a comparison key without spaces or punctuation."""
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _service_ok(service: str, wf: dict, exec_report: list) -> tuple[str, str]:
+    """Check that an explicitly named integration is represented and viable."""
+    key = _normalise_service(service)
+    aliases = _SERVICE_ALIASES.get(service.lower(), (key,))
+    nodes = [
+        node for node in wf.get("nodes") or []
+        if any(alias in _normalise_service(
+            f"{node.get('name') or ''} {node.get('type') or ''}"
+        ) for alias in aliases)
+    ]
+    if not nodes:
+        return "echec", f"service demandé {service} absent du workflow livré"
+    names = {node.get("name") for node in nodes}
+    statuses = {entry.get("status") for entry in exec_report if entry.get("node") in names}
+    if "error" in statuses or "crash" in statuses:
+        return "echec", f"service demandé {service} en erreur à l'exécution réelle"
+    if "needs_account" in statuses:
+        return "conditionnel", f"service demandé {service} présent, compte à connecter"
+    if "ok" in statuses:
+        return "client_pret", f"service demandé {service} exécuté vert au banc"
+    return "conditionnel", f"service demandé {service} présent, exécution non observée"
 
 
 def _canal_ok(canal: str, wf: dict, exec_report: list) -> tuple[str, str]:
@@ -140,7 +181,7 @@ def _forme_ok(ask: str, exigence: str, output_reel: str,
 
 def validate(ask: str, wf: dict, exec_report: list,
              output_reel: str = "", on_usage=None) -> dict:
-    """Verdict client v1. exec_report = nodes du live_verify ; output_reel =
+    """Verdict client v2. exec_report = nodes du live_verify ; output_reel =
     concaténation des outputs réels collectés (email/sheet/slack/telegram)."""
     ck = derive_checklist(ask, on_usage=on_usage)
     exigences: list[dict] = []
@@ -150,6 +191,10 @@ def validate(ask: str, wf: dict, exec_report: list,
     v, p = _declencheur_ok(ck["declencheur"], wf)
     exigences.append({"exigence": f"déclencheur {ck['declencheur']}", "verdict": v,
                       "preuve": p})
+    for service in ck["services_nommes"]:
+        v, p = _service_ok(service, wf, exec_report)
+        exigences.append({"exigence": f"service {service}", "verdict": v,
+                          "preuve": p})
     for f in ck["forme"]:
         v, p = _forme_ok(ask, f, output_reel, on_usage=on_usage)
         exigences.append({"exigence": f, "verdict": v, "preuve": p})

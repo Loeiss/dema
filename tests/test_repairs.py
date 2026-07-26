@@ -902,6 +902,15 @@ def test_missing_output_channel():
                for l in wf["connections"]["Résumer"]["main"][0])
     assert idem_fix.fix_missing_output(wf, ask, "loeis@test.fr") == 0   # idempotent
 
+    # rev_dev_02 : « envoyer automatiquement un rappel email » est une sortie
+    # client, même sans la formulation plus artificielle « par email ».
+    wf_reminder = base()
+    assert idem_fix.fix_missing_output(
+        wf_reminder,
+        "Envoyer automatiquement un rappel email adapté après une réservation",
+        "test@example.com",
+    ) == 1
+
     # telegram exigé + chat ID connu (format front) -> telegram ajouté avec chatId
     wf2 = base()
     assert idem_fix.fix_missing_output(
