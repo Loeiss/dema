@@ -217,6 +217,13 @@ def lint(wf: dict) -> list[dict]:
                             "msg": "identifiant de dossier Drive utilisé comme URL HTTP "
                                    "pour lister des PDF : utiliser googleDrive/search, "
                                    "sinon n8n échoue avant l'extraction"})
+            if ("api.hubapi.com/crm/v3/objects/" in url.lower()
+                    and "/search" in url.lower()
+                    and str(p.get("method") or "GET").upper() != "POST"):
+                out.append({"sev": "haut", "cls": "config", "node": name,
+                            "msg": "recherche HubSpot CRM v3 configurée hors POST : "
+                                   "l'endpoint /search renvoie 405 et bloque le "
+                                   "rapprochement"})
         # SHEET NOURRI DE MÉTADONNÉES (fichier Léo 19/07) : un append autoMap dont
         # l'amont direct ne produit QUE des clés techniques (spreadsheetId, id, url...)
         # écrit un tableau creux — les données réelles (liste produite ailleurs) ne

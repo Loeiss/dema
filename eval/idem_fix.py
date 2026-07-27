@@ -1738,6 +1738,28 @@ def fix_drive_folder_pdf_listing(wf: dict) -> int:
     return nfix
 
 
+def fix_hubspot_search_method(wf: dict) -> int:
+    """HubSpot CRM v3 search endpoints only accept POST, never GET.
+
+    The generated document reconciliation sent a JSON search body to
+    /crm/v3/objects/deals/search with GET, producing a live 405 before the
+    comparison node. This is an API invariant, so rewriting the method is safe,
+    general, and idempotent.
+    """
+    nfix = 0
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".httprequest"):
+            continue
+        p = node.get("parameters") or {}
+        url = str(p.get("url") or "").lower()
+        if ("api.hubapi.com/crm/v3/objects/" in url
+                and "/search" in url
+                and str(p.get("method") or "GET").upper() != "POST"):
+            p["method"] = "POST"
+            nfix += 1
+    return nfix
+
+
 def fix_schedule_interval(wf: dict) -> int:
     """scheduleTrigger avec combinaison illégale -> « Invalid interval », le workflow ne
     démarre jamais (vu 2x au banc) : field='hours' + hoursInterval multiple de 24, ou

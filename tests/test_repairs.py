@@ -947,6 +947,23 @@ def test_drive_folder_pdf_listing_is_linted_then_repaired():
     assert idem_fix.fix_drive_folder_pdf_listing(wf) == 0
 
 
+def test_hubspot_search_method_is_linted_then_repaired():
+    """HubSpot CRM v3 search calls must use POST even with a JSON body."""
+    from prod_lint import lint
+
+    wf = {"nodes": [_n("Chercher bon de commande", "n8n-nodes-base.httpRequest", {
+        "method": "GET",
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/search",
+        "sendBody": True,
+        "jsonBody": "={{ JSON.stringify({filterGroups: []}) }}",
+    })], "connections": {}}
+    assert any(d["cls"] == "config" for d in lint(wf))
+    assert idem_fix.fix_hubspot_search_method(wf) == 1
+    assert wf["nodes"][0]["parameters"]["method"] == "POST"
+    assert not any(d["cls"] == "config" for d in lint(wf))
+    assert idem_fix.fix_hubspot_search_method(wf) == 0
+
+
 def test_gemini_markdown_answer_parser_is_linted_then_repaired():
     """A labelled Gemini answer must not leak undefined into customer messages."""
     from prod_lint import lint
