@@ -895,6 +895,44 @@ def test_sheet_create_missing_resource_is_linted_then_repaired():
     assert idem_fix.fix_model_agnostic_structure(wf) == 0
 
 
+def test_idempotent_sheet_merge_chooses_created_spreadsheet_id():
+    """First-run Sheet creation must not leave downstream .first() on an empty id."""
+    wf = {"nodes": [
+        _n("Id feuille 1", "n8n-nodes-base.code", {"jsCode": "return [{json:{spreadsheetId:''}}];"}),
+        _n("Feuille (id) 1", "n8n-nodes-base.merge", {"mode": "append"}),
+    ], "connections": {}}
+    assert idem_fix.fix_idempotent_sheet_merge(wf) == 1
+    raw = next(n for n in wf["nodes"] if n["name"] == "Feuille brutes (id) 1")
+    node = next(n for n in wf["nodes"] if n["name"] == "Feuille (id) 1")
+    assert raw["type"] == "n8n-nodes-base.merge"
+    assert node["type"] == "n8n-nodes-base.code"
+    code = node["parameters"]["jsCode"]
+    assert "selected.spreadsheetId || selected.id" in code
+    assert "$('Id feuille 1')" in code
+    assert idem_fix.fix_idempotent_sheet_merge(wf) == 0
+
+
+def test_reheal_converts_sheet_merge_added_in_same_cycle():
+    """The server order must normalize the merge created by idempotence immediately."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("test_server", HERE / "site" / "server.py")
+    server = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(server)
+    wf = {"nodes": [
+        _n("Chaque matin", "n8n-nodes-base.scheduleTrigger", {}),
+        _n("Créer suivi", "n8n-nodes-base.googleSheets", {
+            "resource": "spreadsheet", "operation": "create", "title": "Suivi test",
+        }),
+    ], "connections": {
+        "Chaque matin": {"main": [[{"node": "Créer suivi", "type": "main", "index": 0}]]},
+    }}
+    assert server._deterministic_reheal(wf) >= 2
+    canonical = next(n for n in wf["nodes"] if n["name"] == "Feuille (id) 1")
+    assert canonical["type"] == "n8n-nodes-base.code"
+
+
 def test_sheet_read_on_document_resource_is_linted_then_repaired():
     """Google Sheets read is a sheet operation, not a document operation."""
     from prod_lint import lint

@@ -4687,6 +4687,7 @@ def _fix_dg(name):
 
 
 _fix_drive_queryless_search = _fix_dg("fix_drive_queryless_search")
+_fix_idempotent_sheet_merge = _fix_dg("fix_idempotent_sheet_merge")
 _fix_hubspot_v3_props = _fix_dg("fix_hubspot_v3_props")
 _fix_sheet_named_tab = _fix_dg("fix_sheet_named_tab")
 _fix_slack_empty_target = _fix_dg("fix_slack_empty_target")
@@ -4889,6 +4890,7 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_malformed_idem_search, _fix_idem_batch_carry,
                _fix_read_masquerade, _fix_broken_aggregator,
                _fix_input_item_mode, _fix_return_shape, _fix_idempotent_storage,
+               _fix_idempotent_sheet_merge,
                _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
                _fix_expression_prefix):
         try:

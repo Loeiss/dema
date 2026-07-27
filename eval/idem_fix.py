@@ -209,6 +209,64 @@ def fix_idempotent_storage(wf: dict) -> int:
     return nfix
 
 
+def fix_idempotent_sheet_merge(wf: dict) -> int:
+    """Make the generated Sheet find-or-create output deterministic.
+
+    The historical Merge append emits both the empty search-path item and the
+    newly-created spreadsheet item. Downstream .first().spreadsheetId can
+    therefore resolve to empty and fail only on the first run. The two IF branches
+    are mutually exclusive, so a Code resolver can safely select the non-empty id
+    and retain the original business payload from the matching Id feuille N.
+    """
+    nfix = 0
+    for node in wf.get("nodes") or []:
+        name = str(node.get("name") or "")
+        match = re.fullmatch(r"Feuille \(id\) (\d+)", name)
+        if not (match and (node.get("type") or "").lower().endswith(".merge")):
+            continue
+        index = match.group(1)
+        resolver = f"Id feuille {index}"
+        if not any(n.get("name") == resolver for n in wf.get("nodes") or []):
+            continue
+        # Keep the Merge: it is the synchronisation point for the two mutually
+        # exclusive branches. Insert the resolver AFTER it; replacing it with Code
+        # would execute on the first incoming branch before creation has completed.
+        raw_name = f"Feuille brutes (id) {index}"
+        if any(n.get("name") == raw_name for n in wf.get("nodes") or []):
+            continue
+        old_out = (wf.get("connections") or {}).pop(name, {"main": [[]]})
+        for source, outputs in (wf.get("connections") or {}).items():
+            for branch in outputs.get("main") or []:
+                for link in branch or []:
+                    if link and link.get("node") == name:
+                        link["node"] = raw_name
+        node["name"] = raw_name
+        resolver_node = {
+            "id": f"idem-sheet-canonical-{index}",
+            "name": name,
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [((node.get("position") or [0, 0])[0] + 140),
+                         (node.get("position") or [0, 0])[1]],
+            "parameters": {"jsCode": (
+            f"const src = $('{resolver}').first().json || {{}};\n"
+            "const items = $input.all().map(i => i.json || {});\n"
+            "const selected = items.find(j => j.spreadsheetId || j.id) || {};\n"
+            "const spreadsheetId = selected.spreadsheetId || selected.id || src.spreadsheetId || '';\n"
+            "return [{json: {...src, ...selected, spreadsheetId,\n"
+            "  spreadsheetUrl: selected.spreadsheetUrl || src.spreadsheetUrl ||\n"
+            "    (spreadsheetId ? ('https://docs.google.com/spreadsheets/d/' + spreadsheetId) : '')}}];"
+            )},
+        }
+        wf.setdefault("connections", {})[raw_name] = {
+            "main": [[{"node": name, "type": "main", "index": 0}]]
+        }
+        wf["connections"][name] = old_out
+        wf["nodes"].append(resolver_node)
+        nfix += 1
+    return nfix
+
+
 def fix_malformed_idem_search(wf: dict) -> int:
     """Motif 'trouver-ou-créer' PRÉSENT (ids idem-*) mais dont le nœud de RECHERCHE est en
     réalité une CRÉATION de dossier Drive (resource:folder) au lieu d'une recherche de
