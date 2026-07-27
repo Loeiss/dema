@@ -70,6 +70,8 @@ PRICES = {
     "poolside/laguna-xs-2.1": (0.06, 0.12),
     "google/gemini-2.5-flash-lite": (0.10, 0.40),
     "openai/gpt-5-nano": (0.05, 0.40),
+    "poolside/laguna-s-2.1": (0.10, 0.20),
+    "kwaipilot/kat-coder-air-v2.5": (0.15, 0.60),
 }
 
 
@@ -135,6 +137,8 @@ EFFICIENCY_CANDIDATES = {
         "bytedance-seed/seed-1.6-flash",
         "z-ai/glm-4.7-flash",
         "minimax/minimax-m3",
+        "poolside/laguna-s-2.1",
+        "kwaipilot/kat-coder-air-v2.5",
     ],
     "code": [
         "poolside/laguna-xs-2.1",

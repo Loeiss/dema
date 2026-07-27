@@ -505,6 +505,7 @@ KIMI_K3 = "moonshotai/kimi-k3"
 OPUS = "anthropic/claude-opus-4.8"
 GPT_OSS_120B = "openai/gpt-oss-120b"
 MINIMAX_M3 = "minimax/minimax-m3"
+LAGUNA_S = "poolside/laguna-s-2.1"
 # Cascade de fiabilité : Flash par défaut (la boucle rattrape ses erreurs de format pour
 # 0 token). On n'escalade vers un modèle FORT que si la boucle n'atteint pas le vert, car
 # le seul gain que la boucle ne rattrape pas est la justesse SÉMANTIQUE (bon nœud, bon
@@ -531,10 +532,20 @@ def _build_ladder(big: bool, campaign: bool, policy: str = "current") -> list[st
         # K3 reste un dernier recours fiable pour les gros processus.
         return ([GPT_OSS_120B, GPT_OSS_120B, KIMI_K3]
                 if big else [GPT_OSS_120B, GPT_OSS_120B, SONNET, OPUS])
+    if policy == "efficient_v3":
+        # Laguna a passé le banc de gros graphes à coût très inférieur à GLM. Il est
+        # strictement plafonné et conserve GLM/Sonnet/K3 comme voie de récupération.
+        return ([LAGUNA_S, GLM, SONNET, KIMI_K3]
+                if big else [LAGUNA_S, FLASH, SONNET, OPUS])
     raise ValueError(f"politique modèle inconnue : {policy}")
 
 
-_OR_MAX_OUT = {FLASH: 16000, SONNET: 32000, OPUS: 32000}   # plafond de sortie par modèle
+_OR_MAX_OUT = {
+    FLASH: 16000,
+    LAGUNA_S: 8000,  # un workflow de 28 nœuds validé tient en ~3 600 tokens
+    SONNET: 32000,
+    OPUS: 32000,
+}   # plafond de sortie par modèle
 
 
 def _openrouter_failure_hint(exc: Exception) -> str:
@@ -5713,7 +5724,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         feedback = ""
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
                   K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", GLM: "renforcé (GLM-5.2)", KIMI_K3: "maximal (Kimi K3)",
-                  GPT_OSS_120B: "efficace (GPT-OSS 120B)", MINIMAX_M3: "renforcé (MiniMax M3)"}
+                  GPT_OSS_120B: "efficace (GPT-OSS 120B)", MINIMAX_M3: "renforcé (MiniMax M3)",
+                  LAGUNA_S: "efficace (Laguna S 2.1)"}
         if big:
             log("Process d'ampleur détecté : moteur renforcé ("
                 + _MNAME.get(ladder[0], ladder[0]) + ") d'emblée.")

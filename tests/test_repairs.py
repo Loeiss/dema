@@ -369,6 +369,10 @@ def test_efficiency_policy_is_explicit_and_leaves_current_unchanged():
     assert srv._build_ladder(True, True, "efficient_v2") == [
         srv.GPT_OSS_120B, srv.GPT_OSS_120B, srv.KIMI_K3,
     ]
+    assert srv._build_ladder(True, False, "efficient_v3") == [
+        srv.LAGUNA_S, srv.GLM, srv.SONNET, srv.KIMI_K3,
+    ]
+    assert srv._OR_MAX_OUT[srv.LAGUNA_S] == 8000
     with pytest.raises(ValueError, match="politique modèle inconnue"):
         srv._build_ladder(False, False, "unknown")
 
