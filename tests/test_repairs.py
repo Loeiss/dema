@@ -673,6 +673,29 @@ def test_notion_golden_fill():
     assert "databaseId" not in wf["nodes"][2]["parameters"]          # pas inventé
 
 
+def test_live_verify_reconciles_generic_hubspot_auth(monkeypatch):
+    """A real HubSpot App Token must cover generic HubSpot HTTP nodes in the live gate."""
+    import live_verify as lv
+
+    monkeypatch.setattr(lv, "_api", lambda *_a, **_kw: ({
+        "data": [{"id": "hs-test", "name": "HubSpot test", "type": "hubspotAppToken"}],
+    }, 200))
+    wf = {"nodes": [_n("Chercher deal", "n8n-nodes-base.httpRequest", {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": True,
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+    })], "connections": {}}
+    assert lv._attach_golden(wf, set()) == 1
+    node = wf["nodes"][0]
+    assert node["credentials"] == {
+        "hubspotAppToken": {"id": "hs-test", "name": "HubSpot test"},
+    }
+    assert node["parameters"]["authentication"] == "predefinedCredentialType"
+    assert node["parameters"]["nodeCredentialType"] == "hubspotAppToken"
+    assert "genericAuthType" not in node["parameters"]
+
+
 def test_modify_delta_rules():
     """Règle du delta (Léo 22/07) : une modif ne re-questionne ni ne perd les valeurs
     non concernées. Cas canon : « ajoute une copie sur un Google Doc » sur un workflow

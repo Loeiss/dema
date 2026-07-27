@@ -129,12 +129,18 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
     # listing => pas de purge (comportement d'avant, jamais pire).
     _ok = {(k, str((v or {}).get("id"))): True for k, v in creds.items()}
     _live_types: dict | None = {}
+    _live_by_type: dict[str, dict] = {}
     try:
         _d, _st = _api("GET", "/credentials")
         _items = _d.get("data") if isinstance(_d, dict) else _d
         for c in (_items or []):
             if isinstance(c, dict):
                 _live_types[str(c.get("id"))] = str(c.get("type") or "")
+                ctype = str(c.get("type") or "")
+                if ctype and ctype not in _live_by_type:
+                    _live_by_type[ctype] = {
+                        "id": str(c.get("id") or ""), "name": str(c.get("name") or ""),
+                    }
         if not _live_types:
             _live_types = None
     except Exception:  # noqa: BLE001
@@ -153,17 +159,34 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                 n.pop("credentials", None)
         n["parameters"] = _swap_invalid(n.get("parameters") or {})
         p = n["parameters"]
+        # Même réconciliation que le déploiement produit : un httpRequest HubSpot
+        # généré en auth générique doit exploiter le hubspotAppToken réel du banc.
+        # Sans cette conversion, le test juge « compte absent » alors qu'il est déjà
+        # connecté dans n8n — et ne couvre jamais le rapprochement CRM.
+        if (t.endswith(".httprequest")
+                and str(p.get("authentication")) == "genericCredentialType"
+                and "api.hubapi.com" in str(p.get("url") or "").lower()
+                and _live_by_type.get("hubspotAppToken")):
+            cred = _live_by_type["hubspotAppToken"]
+            p["authentication"] = "predefinedCredentialType"
+            p["nodeCredentialType"] = "hubspotAppToken"
+            p.pop("genericAuthType", None)
+            p.pop("sendHeaders", None)
+            p.pop("headerParameters", None)
+            n["credentials"] = {"hubspotAppToken": cred}
+            n_att += 1
         sc = SCHEMAS.get(n.get("type", "")) or {}
         ctypes = sc.get("credentials") or []
-        attached = False
-        for ctype in ctypes:
-            if ctype in creds:
-                n["credentials"] = {ctype: dict(creds[ctype])}
-                if ctype == "slackApi":
-                    p["authentication"] = "accessToken"
-                n_att += 1
-                attached = True
-                break
+        attached = bool(n.get("credentials"))
+        if not attached:
+            for ctype in ctypes:
+                if ctype in creds:
+                    n["credentials"] = {ctype: dict(creds[ctype])}
+                    if ctype == "slackApi":
+                        p["authentication"] = "accessToken"
+                    n_att += 1
+                    attached = True
+                    break
         # nœud à compte SANS credential doré (OpenAI demandé par le client, Teams...) :
         # on le DÉSACTIVE pour le test (n8n saute les nœuds désactivés et fait suivre
         # les données) au lieu de laisser l'activation refuser TOUT le workflow. En
