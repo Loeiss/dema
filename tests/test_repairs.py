@@ -373,6 +373,7 @@ def test_efficiency_policy_is_explicit_and_leaves_current_unchanged():
         srv.LAGUNA_S, srv.GLM, srv.SONNET, srv.KIMI_K3,
     ]
     assert srv._OR_MAX_OUT[srv.LAGUNA_S] == 8000
+    assert srv.NEMOTRON_NANO == "nvidia/nemotron-3-nano-30b-a3b"
     with pytest.raises(ValueError, match="politique modèle inconnue"):
         srv._build_ladder(False, False, "unknown")
 

@@ -506,6 +506,7 @@ OPUS = "anthropic/claude-opus-4.8"
 GPT_OSS_120B = "openai/gpt-oss-120b"
 MINIMAX_M3 = "minimax/minimax-m3"
 LAGUNA_S = "poolside/laguna-s-2.1"
+NEMOTRON_NANO = "nvidia/nemotron-3-nano-30b-a3b"
 # Cascade de fiabilité : Flash par défaut (la boucle rattrape ses erreurs de format pour
 # 0 token). On n'escalade vers un modèle FORT que si la boucle n'atteint pas le vert, car
 # le seul gain que la boucle ne rattrape pas est la justesse SÉMANTIQUE (bon nœud, bon
@@ -4364,13 +4365,13 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                   f"{json.dumps(node.get('parameters') or {}, ensure_ascii=False)[:1200]}"
                   f"{_node_schema_hint(node.get('type') or '')}\n\n"
                   f"=== MANQUE PRÉCIS ===\n{g['msg']}\n\n=== PARAMETERS CORRIGÉS (JSON) ===")
-        # GPT-OSS est utilisé seulement pour ce patch borné (un node, un JSON), jamais
-        # pour réécrire tout le graphe. Une sortie vide/invalide repasse aussitôt à Flash.
-        raw = _gen_capped(prompt, GPT_OSS_120B, on_usage=on_usage, cap=45,
+        # Banc rôles 27/07 : Flash égale GPT-OSS sur le code/JSON, mais répond ~4x plus
+        # vite. GPT-OSS reste seulement un repli si le JSON Flash est inexploitable.
+        raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=45,
                           should_cancel=cancelled)
         obj = extract_json(raw) if raw else None
         if not isinstance(obj, dict) or not obj:
-            raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60,
+            raw = _gen_capped(prompt, GPT_OSS_120B, on_usage=on_usage, cap=45,
                               should_cancel=cancelled)
             obj = extract_json(raw) if raw else None
         if not obj:
@@ -5725,7 +5726,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
                   K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", GLM: "renforcé (GLM-5.2)", KIMI_K3: "maximal (Kimi K3)",
                   GPT_OSS_120B: "efficace (GPT-OSS 120B)", MINIMAX_M3: "renforcé (MiniMax M3)",
-                  LAGUNA_S: "efficace (Laguna S 2.1)"}
+                  LAGUNA_S: "efficace (Laguna S 2.1)", NEMOTRON_NANO: "rapide (Nemotron Nano)"}
         if big:
             log("Process d'ampleur détecté : moteur renforcé ("
                 + _MNAME.get(ladder[0], ladder[0]) + ") d'emblée.")
@@ -5744,7 +5745,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     "rejet, données manquantes). AUCUN code, AUCUN JSON de "
                     "workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
                     + f"{ask}\n{answers}"[:1500],
-                    GPT_OSS_120B, on_usage=meter.usage("gen"), cap=60)
+                    FLASH, on_usage=meter.usage("gen"), cap=45)
                 if not _arch or len(_arch) <= 200:
                     _arch = _gen_capped(
                         "Architecte n8n. Écris le CONTRAT D'ARCHITECTURE du workflow "
@@ -5753,7 +5754,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         "champs », plus les 3 cas limites à gérer. AUCUN code, AUCUN "
                         "JSON de workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
                         + f"{ask}\n{answers}"[:1500],
-                        SONNET, on_usage=meter.usage("gen"), cap=90)
+                        NEMOTRON_NANO, on_usage=meter.usage("gen"), cap=45)
                 if _arch and len(_arch) > 200:
                     feedback += ("\n\n=== CONTRAT D'ARCHITECTURE (respecte-le "
                                  "NŒUD PAR NŒUD, champs compris) ===\n" + _arch[:2400])
