@@ -374,6 +374,8 @@ def test_efficiency_policy_is_explicit_and_leaves_current_unchanged():
     ]
     assert srv._OR_MAX_OUT[srv.LAGUNA_S] == 8000
     assert srv.NEMOTRON_NANO == "nvidia/nemotron-3-nano-30b-a3b"
+    assert srv._cheap_first_allowed({"services_nommes": []})
+    assert not srv._cheap_first_allowed({"services_nommes": ["Shopify", "Zendesk"]})
     with pytest.raises(ValueError, match="politique modèle inconnue"):
         srv._build_ladder(False, False, "unknown")
 

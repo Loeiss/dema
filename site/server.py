@@ -541,6 +541,16 @@ def _build_ladder(big: bool, campaign: bool, policy: str = "current") -> list[st
     raise ValueError(f"politique modèle inconnue : {policy}")
 
 
+def _cheap_first_allowed(checklist: dict) -> bool:
+    """Only use a cheap full-graph generator when no named integration is contractual.
+
+    Laguna passed the structural/live screen but omitted Shopify, Zendesk and Slack
+    from a named-integration ecommerce request.  Falling back after that omission
+    spends both calls, so the low-cost path is gated until it proves this class.
+    """
+    return not any(str(service).strip() for service in checklist.get("services_nommes") or [])
+
+
 _OR_MAX_OUT = {
     FLASH: 16000,
     LAGUNA_S: 8000,  # un workflow de 28 nœuds validé tient en ~3 600 tokens
@@ -5670,6 +5680,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # au générateur AVANT plutôt que de recaler APRÈS — classes « en français »,
         # « article complet », « champs mappés » vues aux mesures).
         exigences = ""
+        _ck: dict = {}
         try:
             import sys as _s
             _s.path.insert(0, str(EVAL))
@@ -5712,8 +5723,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # -> réservé au MODE CAMPAGNE (patient) ; l'INTERACTIF repasse sur Sonnet
         # (rapide) en attendant les chiffres MiniMax.
         _patient = os.environ.get("FLUXO_CAMPAIGN") == "1"
-        ladder = _build_ladder(big, _patient, policy)
-        j["policy"] = policy
+        effective_policy = policy
+        if policy == "efficient_v3" and big and not _cheap_first_allowed(_ck):
+            effective_policy = "current"
+            log("Politique coût : intégrations explicitement demandées — Laguna est "
+                "écarté jusqu'à preuve de couverture, cascade robuste utilisée.")
+        ladder = _build_ladder(big, _patient, effective_policy)
+        j["policy"] = effective_policy
         MAX_LOOPS = len(ladder)
         best = None       # (wf, report, fixes, n_bad, (services_absents, n_bad))
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build

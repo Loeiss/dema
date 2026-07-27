@@ -6,7 +6,7 @@ jeu holdout exécuté dans n8n peut promouvoir une politique en production.
 
 | Rôle | Premier choix | Repli | Motif mesuré |
 |---|---|---|---|
-| Gros workflow | Laguna S 2.1 (expérimental) | GLM → Sonnet → K3 | 85/100 sur l'épreuve gros workflow, $0,0022 sur le screen complet ; sortie limitée à 8k tokens. |
+| Gros workflow sans intégration nommée | Laguna S 2.1 (expérimental) | GLM → Sonnet → K3 | 85/100 sur l'épreuve gros workflow, $0,0022 sur le screen complet ; sortie limitée à 8k tokens. Une demande Shopify/Zendesk/Slack repasse directement sur la cascade robuste : Laguna a omis ces services lors du test live. |
 | Architecture | DeepSeek Flash | Nemotron Nano | Flash 100/100 en 13,4s ; Nemotron 98/100 en 19,2s. |
 | Patch JSON | DeepSeek Flash | GPT-OSS 120B | Même score code (73/100) que GPT-OSS, avec une latence plus faible. |
 | Réparation Code | DeepSeek Pro | Flash / réparation déterministe | Pro est déjà le meilleur sur le banc historique ; pas de promotion sans test n8n. |

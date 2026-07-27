@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import ssl
@@ -26,6 +27,23 @@ import urllib.request
 import uuid
 
 HERE = pathlib.Path(__file__).parent
+
+
+def _load_dotenv(path: pathlib.Path) -> None:
+    """Load the ignored local n8n key when the judge runs outside the web server."""
+    if not path.exists():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key:
+            os.environ.setdefault(key, value.strip().strip("'\""))
+
+
+_load_dotenv(HERE.parent / ".env")
 GOLDEN = json.load(open(HERE / "golden_creds.json"))
 CTX = ssl._create_unverified_context()
 B = GOLDEN["n8n_url"].rstrip("/") + "/api/v1"
@@ -42,7 +60,6 @@ HOLLOW_PATTERNS = [
 
 
 def _api(method: str, path: str, obj: dict | None = None):
-    import os
     k = os.environ.get("N8N_API_KEY", "")
     req = urllib.request.Request(B + path, method=method,
         data=(json.dumps(obj).encode() if obj is not None else None),
