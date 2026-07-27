@@ -628,23 +628,23 @@ function augmentAccountQuestions(defs){
   return defs;
 }
 // ── QUESTIONS OUVERTES : une option « bouche-trou » n'apporte AUCUNE information (« Je
-// vais indiquer le premier lien », « je préciserai »...) — l'utilisateur devra de toute
-// façon taper la valeur. Quand TOUTES les options d'une question sont des bouche-trous,
-// on la rend OUVERTE : il répond librement en une phrase. Les vrais choix (heures,
-// canaux...) et le compte enregistré pré-coché restent des options. (retour Léo 24/07)
+// vais indiquer le premier lien », « Je préciserai plus tard »...) — et RIEN ne redemande
+// la valeur ensuite : c'est une impasse. On retire TOUJOURS ces échappatoires ; restent les
+// vrais choix + « Autre » ; s'il ne reste rien, la question devient OUVERTE (texte libre).
+// (retours Léo 24-25/07)
 function _placeholderOpt(o){
-  const s=String(o||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
-  return /je (vais |le |la |les |l')*(indiqu|precis|donn|fourni|communiqu|list|met)|j'?indiquerai|preciserai|donnerai|fournirai|listerai|plus tard|a definir|a preciser|je ne sais pas|vous (le |la )?direz|premier lien|deuxieme lien|troisieme lien|^autre$/.test(s);
+  const s=String(o||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').trim();
+  // « ^plus tard$ » / « je ... plus tard » = échappatoire ; « Plus tard dans la journée »
+  // (vraie option d'horaire) ne matche pas
+  return /je (vais |le |la |les |l')*(indiqu|precis|donn|fourni|communiqu|list|met)|j'?indiquerai|preciserai|donnerai|fournirai|listerai|^plus tard$|^je\b.*plus tard$|a definir|a preciser|je ne sais pas|vous (le |la )?direz|premier lien|deuxieme lien|troisieme lien|^autre$/.test(s);
 }
 function openUpQuestions(defs){
   (defs||[]).forEach(q=>{
     const opts=Array.isArray(q.opts)?q.opts:[];
-    if(q._preselect){                                 // compte enregistré : « valeur enregistrée + Autre »,
-      q.opts=opts.filter(o=>o===q._preselect || !_placeholderOpt(o));   // sans les bouche-trous redondants
-      return;
-    }
     if(!opts.length) return;                          // déjà ouverte
-    if(opts.every(o=>_placeholderOpt(o))) q.opts=[];  // que des bouche-trous -> question ouverte
+    // les échappatoires disparaissent TOUJOURS (impasse) ; le compte enregistré reste
+    q.opts=opts.filter(o=>o===q._preselect || !_placeholderOpt(o));
+    if(!q.opts.length) delete q._preselect;           // plus aucune vraie option -> question ouverte
   });
   return defs;
 }
