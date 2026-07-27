@@ -4698,6 +4698,7 @@ _fix_append_data = _fix_dg("fix_append_data_source")
 _fix_gemini_pdf_binary_input = _fix_dg("fix_gemini_pdf_binary_input")
 _fix_unprotected_code_reference = _fix_dg("fix_unprotected_code_reference")
 _fix_drive_download_binary_text = _fix_dg("fix_drive_download_binary_text")
+_fix_gemini_markdown_response_parser = _fix_dg("fix_gemini_markdown_response_parser")
 
 
 def _fix_trigger_intent(wf: dict, ask: str) -> int:
@@ -4876,6 +4877,7 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
                _fix_gemini_model_id, _fix_gemini_pdf_binary_input,
                _fix_drive_download_binary_text,
+               _fix_gemini_markdown_response_parser,
                _fix_unprotected_code_reference,
                _fix_search_always_output,
                _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,

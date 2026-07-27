@@ -1358,11 +1358,12 @@ def _tv_max(s: str) -> float | None:
 
 
 def fix_model_agnostic_structure(wf: dict) -> int:
-    """Quatre tueurs indépendants du modèle générateur (vu build GLM) :
+    """Cinq tueurs indépendants du modèle générateur (vus au banc réel) :
     1. typeVersion au-delà du réel -> bridée à la version prouvée ;
     2. liens sur une 2e sortie d'un déclencheur mono-sortie -> rabattus en sortie 0 ;
     3. racine orpheline (aucune entrée, pas un déclencheur) -> raccordée au trigger ;
-    4. Google Sheets ``operation:create`` sans ressource -> spreadsheet.
+    4. Google Sheets ``operation:create`` sans ressource -> spreadsheet ;
+    5. Google Sheets ``operation:read`` sur la ressource document -> sheet.
 
     Le dernier point a été observé sur le retour WooCommerce : n8n refuse
     l'activation avant même l'exécution quand ce champ requis est omis. Il est
@@ -1387,6 +1388,12 @@ def fix_model_agnostic_structure(wf: dict) -> int:
         if (s == "googlesheets" and str(p.get("operation")).lower() == "create"
                 and p.get("resource") is None):
             p["resource"] = "spreadsheet"
+            nfix += 1
+        # ``read`` est une opération de « Sheet Within Document », jamais de
+        # « Document » : cette combinaison échoue en n8n 2.x par undefined.execute.
+        if (s == "googlesheets" and str(p.get("operation")).lower() == "read"
+                and str(p.get("resource")).lower() == "spreadsheet"):
+            p["resource"] = "sheet"
             nfix += 1
         if "trigger" in t or s == "webhook":
             trig = trig or n.get("name")
@@ -1462,6 +1469,54 @@ def fix_drive_download_binary_text(wf: dict) -> int:
         fixed, count = pattern.subn(replacement, code, count=1)
         if count:
             params["jsCode"] = fixed
+            nfix += 1
+    return nfix
+
+
+_GEMINI_MARKDOWN_PARSER = """/* fluxo:markdown-ai-parser */
+const responses = $input.all();
+const out = [];
+const first = (text, patterns, fallback = '') => {
+  for (const pattern of patterns) {
+    const match = String(text).match(pattern);
+    if (match?.[1]) return String(match[1]).trim().replace(/[*`]/g, '');
+  }
+  return fallback;
+};
+for (const response of responses) {
+  const json = response?.json ?? {};
+  const raw = json?.content?.parts?.[0]?.text ?? json?.message?.content ?? json?.text ?? '';
+  let parsed = {};
+  try {
+    const match = String(raw).match(/\\{[\\s\\S]*\\}/);
+    parsed = match ? JSON.parse(match[0]) : {};
+  } catch (_) { parsed = {}; }
+  const decision = parsed.decision ?? first(raw, [/decision\\*{0,2}\\s*:\\s*\\*{0,2}\\s*(approved|refused)/i]);
+  const reasonSummary = parsed.reasonSummary ?? first(raw, [/reason(?:\\s+summary)?\\*{0,2}\\s*:\\s*\\*{0,2}([^\\n]+)/i]);
+  const exceptionFlag = parsed.exceptionFlag ?? first(raw, [/exception(?:\\s+flag)?\\*{0,2}\\s*:\\s*\\*{0,2}\\s*(true|false)/i]);
+  out.push({ json: { ...json, ...parsed, decision, reasonSummary, exceptionFlag } });
+}
+return out;"""
+
+
+def fix_gemini_markdown_response_parser(wf: dict) -> int:
+    """Parse a Gemini answer even when it is Markdown rather than strict JSON.
+
+    Live validation showed Gemini returning labelled Markdown (``Decision: Refused``)
+    despite the prompt requesting JSON.  A JSON-only Code node then propagated
+    ``undefined`` into email and Slack.  This narrow repair recognises the generated
+    Gemini response parser and replaces it with a JSON-first parser that also extracts
+    the three contractual labels.  It never guesses absent values.
+    """
+    nfix = 0
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".code"):
+            continue
+        params = node.get("parameters") or {}
+        code = str(params.get("jsCode") or "")
+        is_gemini_parser = "content?.parts" in code and "JSON.parse" in code
+        if is_gemini_parser and "fluxo:markdown-ai-parser" not in code:
+            params["jsCode"] = _GEMINI_MARKDOWN_PARSER
             nfix += 1
     return nfix
 

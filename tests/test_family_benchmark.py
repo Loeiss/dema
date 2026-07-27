@@ -98,6 +98,16 @@ def test_campaign_default_answers_have_no_hidden_intake_call(monkeypatch):
     monkeypatch.setattr(campaign, "post", unexpected_post)
     answer = campaign._answers_for("Automatise mes factures")
     assert "ressources de test" in answer
+
+
+def test_campaign_answers_use_provisioned_slack_channel(monkeypatch):
+    """The synthetic client must not claim a channel absent from the test tenant."""
+    monkeypatch.setattr(campaign, "_test_resources", lambda: {
+        "slackChannelName": "nouveau-canal", "testEmail": "test@example.com",
+    })
+    answer = campaign._answers_for("Alerte Slack")
+    assert "canal Slack nouveau-canal" in answer
+    assert "#general" not in answer
     assert "routée vers une exception sûre" in answer
 
 

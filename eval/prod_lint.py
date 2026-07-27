@@ -157,12 +157,27 @@ def lint(wf: dict) -> list[dict]:
             out.append({"sev": "haut", "cls": "config", "node": name,
                         "msg": "création Google Sheets sans resource='spreadsheet' -> "
                                "n8n refuse l'activation (paramètre requis manquant)"})
+        if (t.endswith(".googlesheets") and str(p.get("operation")).lower() == "read"
+                and str(p.get("resource")).lower() == "spreadsheet"):
+            out.append({"sev": "haut", "cls": "config", "node": name,
+                        "msg": "lecture Google Sheets sur resource='spreadsheet' -> "
+                               "utiliser resource='sheet', sinon n8n échoue avec "
+                               "undefined.execute"})
 
         # Google Drive download met le contenu dans un stockage binaire qui peut être
         # externe. Seul getBinaryDataBuffer le lit de manière portable ; Buffer.from
         # sur item.data/binary peut donner une politique vide sans erreur runtime.
         if t.endswith(".code"):
             code = str(p.get("jsCode") or "")
+            # Gemini can honour the semantic schema but format the answer as labelled
+            # Markdown rather than a JSON object. A JSON-only parser silently turns
+            # those fields into undefined and contaminates client-facing messages.
+            if ("content?.parts" in code and "JSON.parse" in code
+                    and "fluxo:markdown-ai-parser" not in code):
+                out.append({"sev": "haut", "cls": "substance", "node": name,
+                            "msg": "parseur Gemini limité au JSON strict : une réponse "
+                                   "Markdown transmettrait decision/reason/exceptionFlag "
+                                   "à undefined dans les messages client"})
             for predecessor in _preds_of(wf, name):
                 prev = next((x for x in nodes if x.get("name") == predecessor), {})
                 pp = prev.get("parameters") or {}

@@ -42,6 +42,23 @@ def post(path: str, obj: dict, timeout: int = 60) -> dict:
                                headers={"Content-Type": "application/json"})
     return json.loads(urllib.request.urlopen(r, timeout=timeout).read())
 
+
+def _test_resources() -> dict:
+    """Return the non-secret resources provisioned for the live test tenant.
+
+    The campaign is a synthetic client.  It must describe the actual Slack
+    channel available in that tenant, otherwise a successful workflow is
+    incorrectly graded as an account failure.  Credentials remain unused here:
+    only the public ``resources`` section is read, with safe defaults for
+    offline unit tests.
+    """
+    try:
+        payload = json.loads((HERE / "golden_creds.json").read_text())
+        return payload.get("resources") or {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
 def _answers_for(ask: str, use_model: bool = False) -> str:
     """CLIENT FICTIF : répond aux questions du build avec les ressources de TEST.
     Sans ça, toute demande exigeant une donnée client (URL du site, compte...) est
@@ -50,11 +67,13 @@ def _answers_for(ask: str, use_model: bool = False) -> str:
     # Le chemin déterministe ne doit pas appeler /api/questions : cet endpoint utilise
     # lui-même un LLM et son coût n'appartient pas au compteur du job de construction.
     # Une fiche de ressources complète joue le client fictif sans dépense cachée.
+    res = _test_resources()
+    slack_channel = res.get("slackChannelName") or "#general"
     if not use_model:
         return (
-            "Utiliser les ressources de test : canal Slack #general ; classeur "
+            f"Utiliser les ressources de test : canal Slack {slack_channel} ; classeur "
             "Google Sheets « Fluxo Test » ; dossier Drive « Fluxo Test » ; email "
-            "test@example.com ; toute action externe irréversible doit être contrôlée, "
+            f"{res.get('testEmail', 'test@example.com')} ; toute action externe irréversible doit être contrôlée, "
             "journalisée et routée vers une exception sûre si les données sont "
             "insuffisantes. Si une ressource manque, créer un brouillon ou une alerte "
             "explicite plutôt que d'inventer un identifiant."
@@ -67,7 +86,6 @@ def _answers_for(ask: str, use_model: bool = False) -> str:
         return ""
     try:
         import json as _j
-        res = _j.load(open(HERE / "golden_creds.json")).get("resources") or {}
         import sys
         sys.path.insert(0, str(HERE))
         from harness import gen_openrouter
@@ -76,7 +94,7 @@ def _answers_for(ask: str, use_model: bool = False) -> str:
             "concrète, avec ces ressources réelles de test quand c'est pertinent :\n"
             f"- URL de mon site / page tarifs : https://72-60-88-134.sslip.io/credits.html\n"
             f"- mon email : {res.get('testEmail', 'test@example.com')}\n"
-            "- canal Slack : #general ; classeur Google Sheets : « Fluxo Test » ; "
+            f"- canal Slack : {slack_channel} ; classeur Google Sheets : « Fluxo Test » ; "
             "dossier Drive : « Fluxo Test »\n"
             "- si on te demande un compte/outil que tu n'as pas : réponds « pas encore, "
             "propose une alternative simple ».\n\nQUESTIONS :\n"

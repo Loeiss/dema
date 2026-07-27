@@ -857,6 +857,23 @@ def test_sheet_create_missing_resource_is_linted_then_repaired():
     assert idem_fix.fix_model_agnostic_structure(wf) == 0
 
 
+def test_sheet_read_on_document_resource_is_linted_then_repaired():
+    """Google Sheets read is a sheet operation, not a document operation."""
+    from prod_lint import lint
+
+    wf = {"nodes": [
+        _n("Relire journal", "n8n-nodes-base.googleSheets", {
+            "resource": "spreadsheet", "operation": "read",
+            "documentId": {"__rl": True, "mode": "list", "value": "={{ $json.id }}"},
+            "sheetName": {"__rl": True, "mode": "id", "value": "gid=0"},
+        }),
+    ], "connections": {}}
+    assert any(d["cls"] == "config" for d in lint(wf))
+    assert idem_fix.fix_model_agnostic_structure(wf) == 1
+    assert wf["nodes"][0]["parameters"]["resource"] == "sheet"
+    assert not any(d["cls"] == "config" for d in lint(wf))
+
+
 def test_drive_download_binary_policy_is_linted_then_repaired():
     """A downloaded policy must reach the agent as binary content, never empty JSON."""
     from prod_lint import lint
@@ -882,6 +899,31 @@ def test_drive_download_binary_policy_is_linted_then_repaired():
     assert "await this.helpers.getBinaryDataBuffer(i," in code
     assert not any(d["cls"] == "substance" for d in lint(wf))
     assert idem_fix.fix_drive_download_binary_text(wf) == 0
+
+
+def test_gemini_markdown_answer_parser_is_linted_then_repaired():
+    """A labelled Gemini answer must not leak undefined into customer messages."""
+    from prod_lint import lint
+
+    wf = {"nodes": [
+        _n("Parser Gemini", "n8n-nodes-base.code", {"jsCode": (
+            "const j = $input.first()?.json ?? {};\n"
+            "const raw = j?.content?.parts?.[0]?.text ?? '';\n"
+            "let data = {}; try { const m = String(raw).match(/\\{[\\s\\S]*\\}/); "
+            "data = m ? JSON.parse(m[0]) : {}; } catch (_) {}\n"
+            "return [{json:{...j, ...data, decision:data.decision, "
+            "reasonSummary:data.reasonSummary, exceptionFlag:data.exceptionFlag}}];"
+        )}),
+    ], "connections": {}}
+    assert any(d["cls"] == "substance" for d in lint(wf))
+    assert idem_fix.fix_gemini_markdown_response_parser(wf) == 1
+    code = wf["nodes"][0]["parameters"]["jsCode"]
+    assert "fluxo:markdown-ai-parser" in code
+    assert "decision" in code and "reasonSummary" in code and "exceptionFlag" in code
+    assert r"\s*(approved|refused)" in code
+    assert r"\s*(true|false)" in code
+    assert not any(d["cls"] == "substance" for d in lint(wf))
+    assert idem_fix.fix_gemini_markdown_response_parser(wf) == 0
 
 
 def test_business_if_before_sheet_create_is_not_an_idempotence_guard():
