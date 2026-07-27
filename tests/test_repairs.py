@@ -842,6 +842,21 @@ def test_sheet_create_is_repaired_despite_unrelated_drive_search():
     assert idem_fix.fix_idempotent_storage(wf) == 0
 
 
+def test_sheet_create_missing_resource_is_linted_then_repaired():
+    """n8n rejects a Sheets create without its mandatory ``spreadsheet`` resource."""
+    from prod_lint import lint
+
+    wf = {"nodes": [
+        _n("Créer journal", "n8n-nodes-base.googleSheets",
+           {"operation": "create", "title": "Journal retours"}),
+    ], "connections": {}}
+    assert any(d["cls"] == "config" for d in lint(wf))
+    assert idem_fix.fix_model_agnostic_structure(wf) == 1
+    assert wf["nodes"][0]["parameters"]["resource"] == "spreadsheet"
+    assert not any(d["cls"] == "config" for d in lint(wf))
+    assert idem_fix.fix_model_agnostic_structure(wf) == 0
+
+
 def test_business_if_before_sheet_create_is_not_an_idempotence_guard():
     """Un IF métier quelconque ne prouve pas qu'un Sheet existant a été recherché."""
     wf = {"nodes": [

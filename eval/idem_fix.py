@@ -1358,10 +1358,17 @@ def _tv_max(s: str) -> float | None:
 
 
 def fix_model_agnostic_structure(wf: dict) -> int:
-    """Trois tueurs indépendants du modèle générateur (vu build GLM) :
+    """Quatre tueurs indépendants du modèle générateur (vu build GLM) :
     1. typeVersion au-delà du réel -> bridée à la version prouvée ;
     2. liens sur une 2e sortie d'un déclencheur mono-sortie -> rabattus en sortie 0 ;
-    3. racine orpheline (aucune entrée, pas un déclencheur) -> raccordée au trigger."""
+    3. racine orpheline (aucune entrée, pas un déclencheur) -> raccordée au trigger ;
+    4. Google Sheets ``operation:create`` sans ressource -> spreadsheet.
+
+    Le dernier point a été observé sur le retour WooCommerce : n8n refuse
+    l'activation avant même l'exécution quand ce champ requis est omis. Il est
+    sûr uniquement lorsque ``resource`` est ABSENT, sans écraser une ressource
+    explicitement choisie par le workflow.
+    """
     nfix = 0
     conns = wf.setdefault("connections", {})
     trig = None
@@ -1372,6 +1379,14 @@ def fix_model_agnostic_structure(wf: dict) -> int:
         if mx and isinstance(n.get("typeVersion"), (int, float)) \
                 and n["typeVersion"] > mx:
             n["typeVersion"] = mx
+            nfix += 1
+        # Le schéma n8n 4.7 requiert resource=spreadsheet pour créer un classeur.
+        # Sans cette clé le node semble complet au lint de surface mais n8n le refuse
+        # à l'activation (« Missing or invalid required parameters »).
+        p = n.setdefault("parameters", {})
+        if (s == "googlesheets" and str(p.get("operation")).lower() == "create"
+                and p.get("resource") is None):
+            p["resource"] = "spreadsheet"
             nfix += 1
         if "trigger" in t or s == "webhook":
             trig = trig or n.get("name")

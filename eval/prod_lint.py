@@ -149,6 +149,14 @@ def lint(wf: dict) -> list[dict]:
                 out.append({"sev": "haut", "cls": "config", "node": name,
                             "msg": "URL du nœud HTTP vide, sans domaine ou invalide -> "
                                    "« Invalid URL » garanti à l'exécution"})
+        # Google Sheets ``create`` sans ``resource: spreadsheet`` est refusé par n8n
+        # dès l'activation (retour WooCommerce, 27/07). On ne normalise que la clé
+        # absente : ``resource: sheet`` reste un choix explicite à ne pas écraser.
+        if (t.endswith(".googlesheets") and str(p.get("operation")).lower() == "create"
+                and p.get("resource") is None):
+            out.append({"sev": "haut", "cls": "config", "node": name,
+                        "msg": "création Google Sheets sans resource='spreadsheet' -> "
+                               "n8n refuse l'activation (paramètre requis manquant)"})
         # SHEET NOURRI DE MÉTADONNÉES (fichier Léo 19/07) : un append autoMap dont
         # l'amont direct ne produit QUE des clés techniques (spreadsheetId, id, url...)
         # écrit un tableau creux — les données réelles (liste produite ailleurs) ne
