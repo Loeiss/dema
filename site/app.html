@@ -424,10 +424,11 @@ async function api(path, body){
 // options cliquables (profil + questions)
 function optionBlock(q, i, withOther){
   const hasOpts = q.opts && q.opts.length;
-  // question ouverte (pas de choix) -> simple champ texte, pas de "Autre"
+  // question ouverte (pas de choix) -> zone de texte libre (plusieurs valeurs possibles :
+  // liens, mots-clés, adresses... l'utilisateur répond en une phrase, sans être bridé)
   if(!hasOpts){
     return `<div class="qblock" style="margin-bottom:18px"><b style="font-size:15px">${q.q}</b>
-      <input type="text" class="otherField" data-i="${i}" placeholder="Votre réponse..." style="margin-top:8px;display:block"></div>`;
+      <textarea class="otherField" data-i="${i}" rows="2" placeholder="Écrivez votre réponse librement..." oninput="autoGrow(this)" style="margin-top:8px;display:block"></textarea></div>`;
   }
   // toujours des cases décochables : un clic sélectionne, un second désélectionne
   // (choix unique = on décoche simplement les autres réponses de la question)
@@ -626,6 +627,27 @@ function augmentAccountQuestions(defs){
   });
   return defs;
 }
+// ── QUESTIONS OUVERTES : une option « bouche-trou » n'apporte AUCUNE information (« Je
+// vais indiquer le premier lien », « je préciserai »...) — l'utilisateur devra de toute
+// façon taper la valeur. Quand TOUTES les options d'une question sont des bouche-trous,
+// on la rend OUVERTE : il répond librement en une phrase. Les vrais choix (heures,
+// canaux...) et le compte enregistré pré-coché restent des options. (retour Léo 24/07)
+function _placeholderOpt(o){
+  const s=String(o||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
+  return /je (vais |le |la |les |l')*(indiqu|precis|donn|fourni|communiqu|list|met)|j'?indiquerai|preciserai|donnerai|fournirai|listerai|plus tard|a definir|a preciser|je ne sais pas|vous (le |la )?direz|premier lien|deuxieme lien|troisieme lien|^autre$/.test(s);
+}
+function openUpQuestions(defs){
+  (defs||[]).forEach(q=>{
+    const opts=Array.isArray(q.opts)?q.opts:[];
+    if(q._preselect){                                 // compte enregistré : « valeur enregistrée + Autre »,
+      q.opts=opts.filter(o=>o===q._preselect || !_placeholderOpt(o));   // sans les bouche-trous redondants
+      return;
+    }
+    if(!opts.length) return;                          // déjà ouverte
+    if(opts.every(o=>_placeholderOpt(o))) q.opts=[];  // que des bouche-trous -> question ouverte
+  });
+  return defs;
+}
 // ── AJUSTEMENTS : ne pas reposer une question sur une valeur DÉJÀ décidée que le
 // changement ne concerne pas. Ex. « ajoute une copie sur un Google Doc » ne doit PAS
 // redemander l'adresse email (déjà connue + non mentionnée). (retour de Léo 22/07)
@@ -668,6 +690,7 @@ function _knownContext(){
 function renderQuestions(savedAnswers){
   qDefs=dedupeAccountQuestions(qDefs);   // retire les questions de compte en double
   augmentAccountQuestions(qDefs);
+  openUpQuestions(qDefs);                // options bouche-trou -> réponse libre en une phrase
   $('questions').innerHTML=qDefs.map((q,i)=>optionBlock(q,i,true)).join('');
   if(savedAnswers){ fillProfile('#questions', qDefs, savedAnswers); }
   else {
@@ -1090,7 +1113,7 @@ function chatModify(instr){
   window._chatModifyInstr=instr;
   addBubble('ai','Je regarde ce que ça touche...');
   api('modify-questions',{workflow:base, instruction:instr, known:_knownContext()}).then(q=>{
-    const qs=filterModifyQuestions((q&&q.questions)||[], instr, base);   // enlève les questions déjà répondues / hors sujet
+    const qs=openUpQuestions(filterModifyQuestions((q&&q.questions)||[], instr, base));   // enlève les questions déjà répondues / hors sujet + options bouche-trou -> réponse libre
     if(qs.length){
       modQDefs=qs;
       const qid='chatQ'+(++_chatQSeq);
