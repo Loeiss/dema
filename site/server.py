@@ -4691,6 +4691,7 @@ _fix_hubspot_v3_props = _fix_dg("fix_hubspot_v3_props")
 _fix_sheet_named_tab = _fix_dg("fix_sheet_named_tab")
 _fix_slack_empty_target = _fix_dg("fix_slack_empty_target")
 _fix_drive_search_method = _fix_dg("fix_drive_search_method")
+_fix_drive_folder_pdf_listing = _fix_dg("fix_drive_folder_pdf_listing")
 _fix_schedule_interval = _fix_dg("fix_schedule_interval")
 _fix_splitout_source = _fix_dg("fix_splitout_source")
 _fix_folder_foc = _fix_dg("fix_folder_find_or_create")
@@ -4870,7 +4871,7 @@ def _deterministic_reheal(wf: dict) -> int:
     for fx in (_fix_model_agnostic_structure,
                _fix_drive_queryless_search, _fix_hubspot_v3_props,
                _fix_sheet_named_tab, _fix_slack_empty_target,
-               _fix_drive_search_method, _fix_schedule_interval,
+               _fix_drive_search_method, _fix_drive_folder_pdf_listing, _fix_schedule_interval,
                _fix_splitout_source, _fix_folder_foc, _fix_append_data,
                _fix_structural_dedup, _fix_service_substitution,
                _fix_cred_variant, _fix_default_timezone,

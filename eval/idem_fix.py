@@ -1509,7 +1509,21 @@ def fix_gemini_markdown_response_parser(wf: dict) -> int:
     the three contractual labels.  It never guesses absent values.
     """
     nfix = 0
-    for node in wf.get("nodes") or []:
+    nodes = wf.get("nodes") or []
+
+    def _downstream_requires_contract(name: str) -> bool:
+        """True only when another node consumes this parser's standard fields."""
+        needle = "$('" + name + "')"
+        for other in nodes:
+            blob = json.dumps(other.get("parameters") or {}, ensure_ascii=False)
+            if needle in blob and any(
+                f".json.{field}" in blob
+                for field in ("decision", "reasonSummary", "exceptionFlag")
+            ):
+                return True
+        return False
+
+    for node in nodes:
         if not (node.get("type") or "").lower().endswith(".code"):
             continue
         params = node.get("parameters") or {}
@@ -1521,6 +1535,7 @@ def fix_gemini_markdown_response_parser(wf: dict) -> int:
         is_gemini_parser = (
             "content?.parts" in code and "JSON.parse" in code
             and ".output" not in code
+            and _downstream_requires_contract(str(node.get("name") or ""))
         )
         if is_gemini_parser and "fluxo:markdown-ai-parser" not in code:
             params["jsCode"] = _GEMINI_MARKDOWN_PARSER
@@ -1668,6 +1683,58 @@ def fix_drive_search_method(wf: dict) -> int:
             continue
         p["searchMethod"] = "query"
         nfix += 1
+    return nfix
+
+
+def fix_drive_folder_pdf_listing(wf: dict) -> int:
+    """Replace a broken HTTP Drive listing with its native n8n equivalent.
+
+    A generated document workflow used a folder id (={{ $json.id }}) as the
+    HTTP URL, while its query clearly asked for PDF children of that folder. n8n
+    therefore fails before extraction with "URL parameter must be a string".
+    Google Drive's native search returns one file per item, so a following
+    Split Out(files) becomes a pass-through Code node. The signature is
+    deliberately narrow and the transform is idempotent.
+    """
+    nodes = wf.get("nodes") or []
+    by_name = {node.get("name"): node for node in nodes}
+    conns = wf.get("connections") or {}
+    nfix = 0
+    for node in nodes:
+        if not (node.get("type") or "").lower().endswith(".httprequest"):
+            continue
+        p = node.get("parameters") or {}
+        url = str(p.get("url") or "").replace(" ", "")
+        blob = json.dumps(p.get("options") or {}, ensure_ascii=False).lower().replace(" ", "")
+        is_folder_id_as_url = "$json.id" in url and not re.search(r"https?://", url)
+        lists_pdf_children = "inparents" in blob and "application/pdf" in blob
+        if not (is_folder_id_as_url and lists_pdf_children):
+            continue
+        node["type"] = "n8n-nodes-base.googleDrive"
+        node["typeVersion"] = 3
+        node["parameters"] = {
+            "resource": "fileFolder", "operation": "search",
+            "searchMethod": "query",
+            "queryString": (
+                '={{ "\'" + $json.id + "\' in parents and mimeType = '
+                '\'application/pdf\' and trashed = false" }}'
+            ),
+            "returnAll": True, "filter": {}, "options": {},
+        }
+        nfix += 1
+        # Native Drive search emits each PDF directly. Preserve the graph shape while
+        # changing the old API response splitter into an explicit pass-through.
+        for branch in conns.get(node.get("name"), {}).get("main") or []:
+            for link in branch or []:
+                child = by_name.get(link.get("node")) or {}
+                cp = child.get("parameters") or {}
+                if ((child.get("type") or "").lower().endswith(".splitout")
+                        and str(cp.get("fieldToSplitOut")) == "files"):
+                    child["type"] = "n8n-nodes-base.code"
+                    child["typeVersion"] = 2
+                    child["parameters"] = {"jsCode": "return $input.all();"}
+                    child.pop("credentials", None)
+                    nfix += 1
     return nfix
 
 

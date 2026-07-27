@@ -916,6 +916,37 @@ def test_drive_download_binary_policy_is_linted_then_repaired():
     assert idem_fix.fix_drive_download_binary_text(wf) == 0
 
 
+def test_drive_folder_pdf_listing_is_linted_then_repaired():
+    """A folder identifier cannot be used as the URL for a Drive PDF listing."""
+    from prod_lint import lint
+
+    wf = {"nodes": [
+        _n("Lister PDF", "n8n-nodes-base.httpRequest", {
+            "method": "GET", "url": "={{ $json.id }}",
+            "options": {"queryParameters": [{
+                "name": "q",
+                "value": "='{{ $json.id }}' in parents and mimeType='application/pdf'",
+            }]},
+        }),
+        _n("Éclater PDF", "n8n-nodes-base.splitOut",
+           {"fieldToSplitOut": "files", "options": {}}),
+    ], "connections": {
+        "Lister PDF": {"main": [[
+            {"node": "Éclater PDF", "type": "main", "index": 0},
+        ]]},
+    }}
+    assert any(d["cls"] == "config" for d in lint(wf))
+    assert idem_fix.fix_drive_folder_pdf_listing(wf) == 2
+    lister, split = wf["nodes"]
+    assert lister["type"] == "n8n-nodes-base.googleDrive"
+    assert lister["parameters"]["operation"] == "search"
+    assert "in parents" in lister["parameters"]["queryString"]
+    assert split["type"] == "n8n-nodes-base.code"
+    assert split["parameters"]["jsCode"] == "return $input.all();"
+    assert not any(d["cls"] == "config" for d in lint(wf))
+    assert idem_fix.fix_drive_folder_pdf_listing(wf) == 0
+
+
 def test_gemini_markdown_answer_parser_is_linted_then_repaired():
     """A labelled Gemini answer must not leak undefined into customer messages."""
     from prod_lint import lint
@@ -929,6 +960,9 @@ def test_gemini_markdown_answer_parser_is_linted_then_repaired():
             "return [{json:{...j, ...data, decision:data.decision, "
             "reasonSummary:data.reasonSummary, exceptionFlag:data.exceptionFlag}}];"
         )}),
+        _n("Alerter", "n8n-nodes-base.slack", {
+            "text": "={{ $('Parser Gemini').item.json.decision + $('Parser Gemini').item.json.reasonSummary + $('Parser Gemini').item.json.exceptionFlag }}",
+        }),
     ], "connections": {}}
     assert any(d["cls"] == "substance" for d in lint(wf))
     assert idem_fix.fix_gemini_markdown_response_parser(wf) == 1
@@ -953,6 +987,29 @@ def test_gemini_markdown_repair_preserves_agent_output_parser():
     )
     wf = {"nodes": [_n("Parser lead", "n8n-nodes-base.code", {"jsCode": code})],
           "connections": {}}
+    assert not any(d["cls"] == "substance" for d in lint(wf))
+    assert idem_fix.fix_gemini_markdown_response_parser(wf) == 0
+    assert wf["nodes"][0]["parameters"]["jsCode"] == code
+
+
+def test_gemini_markdown_repair_preserves_domain_specific_gemini_parser():
+    """A parser whose downstream needs invoice fields must retain its own schema."""
+    from prod_lint import lint
+
+    code = (
+        "const raw = $input.first().json?.content?.parts?.[0]?.text ?? '';\\n"
+        "const data = JSON.parse(raw);\\n"
+        "return [{json:{fournisseur:data.fournisseur, lignes:data.lignes}}];"
+    )
+    wf = {"nodes": [
+        _n("Parser devis", "n8n-nodes-base.code", {"jsCode": code}),
+        _n("Créer dépense", "n8n-nodes-base.set", {
+            "assignments": {"assignments": [{
+                "name": "fournisseur",
+                "value": "={{ $('Parser devis').item.json.fournisseur }}",
+            }]},
+        }),
+    ], "connections": {}}
     assert not any(d["cls"] == "substance" for d in lint(wf))
     assert idem_fix.fix_gemini_markdown_response_parser(wf) == 0
     assert wf["nodes"][0]["parameters"]["jsCode"] == code

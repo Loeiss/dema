@@ -87,6 +87,18 @@ def lint(wf: dict) -> list[dict]:
                 or str(p.get("resource")).lower() == "filefolder"
                 or "queryString" in p or "searchMethod" in p)
 
+    def _downstream_requires_contract(name):
+        """A generic Gemini parser is only unsafe if its three fields are consumed."""
+        needle = "$('" + str(name) + "')"
+        for other in nodes:
+            blob = json.dumps(other.get("parameters") or {}, ensure_ascii=False)
+            if needle in blob and any(
+                f".json.{field}" in blob
+                for field in ("decision", "reasonSummary", "exceptionFlag")
+            ):
+                return True
+        return False
+
     _has_find = any(_is_drive_search(n) for n in nodes)
     scheduled = _is_recurring(types)
 
@@ -174,6 +186,7 @@ def lint(wf: dict) -> list[dict]:
             # those fields into undefined and contaminates client-facing messages.
             if ("content?.parts" in code and "JSON.parse" in code
                     and ".output" not in code
+                    and _downstream_requires_contract(name)
                     and "fluxo:markdown-ai-parser" not in code):
                 out.append({"sev": "haut", "cls": "substance", "node": name,
                             "msg": "parseur Gemini limité au JSON strict : une réponse "
@@ -195,6 +208,15 @@ def lint(wf: dict) -> list[dict]:
                                        "JSON/binary inline, la politique transmise à l'IA "
                                        "serait vide"})
                     break
+        if t.endswith(".httprequest"):
+            url = str(p.get("url") or "").replace(" ", "")
+            blob = json.dumps(p.get("options") or {}, ensure_ascii=False).lower().replace(" ", "")
+            if ("$json.id" in url and not re.search(r"https?://", url)
+                    and "inparents" in blob and "application/pdf" in blob):
+                out.append({"sev": "haut", "cls": "config", "node": name,
+                            "msg": "identifiant de dossier Drive utilisé comme URL HTTP "
+                                   "pour lister des PDF : utiliser googleDrive/search, "
+                                   "sinon n8n échoue avant l'extraction"})
         # SHEET NOURRI DE MÉTADONNÉES (fichier Léo 19/07) : un append autoMap dont
         # l'amont direct ne produit QUE des clés techniques (spreadsheetId, id, url...)
         # écrit un tableau creux — les données réelles (liste produite ailleurs) ne
