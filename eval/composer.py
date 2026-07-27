@@ -248,6 +248,18 @@ def catalogue() -> dict:
     except Exception:  # noqa: BLE001
         pass
     out.update(FRAGMENTS)
+    # Les fragments curés historiques précèdent le champ ``services``. Indexe-les
+    # aussi à partir de leur clé/description/noms : sinon le fragment Slack certifié
+    # serait paradoxalement moins visible qu'un fragment auto récent.
+    try:
+        from fragment_miner import service_tags
+        for key, fragment in out.items():
+            if "services" not in fragment:
+                evidence = " ".join((key, fragment.get("desc", ""),
+                                     " ".join(fragment.get("nodes") or [])))
+                fragment["services"] = service_tags(evidence)
+    except Exception:  # noqa: BLE001
+        pass
     _CAT_CACHE = (mt, out)
     return out
 
@@ -262,18 +274,31 @@ def catalogue_pertinent(ask: str, k: int = 60) -> dict:
         return cat_
     try:
         from skeleton_lib import _tokens
+        from fragment_miner import service_tags
     except Exception:  # noqa: BLE001
         return dict(list(cat_.items())[:k])
     q = _tokens(ask)
+    required_services = set(service_tags(ask))
     scored = []
     for key, f in cat_.items():
         blob = (key + " " + f.get("desc", "") + " " + " ".join(f.get("nodes") or []))
         s = len(q & _tokens(blob))
+        # Garantit qu'un Shopify derrière HTTP Request n'est pas évincé du menu par
+        # un fragment CRM dont le texte a davantage de mots ordinaires en commun.
+        s += 12 * len(required_services & set(f.get("services") or ()))
         if f["categorie"] == "DECLENCHEUR" or key in FRAGMENTS:
             s += 2      # déclencheurs + fragments curés : toujours candidats
         scored.append((s, key))
     scored.sort(reverse=True)
     keep = {key for _, key in scored[:k]}
+    # Une couverture contractuelle ne doit jamais disparaître simplement parce que
+    # le catalogue dépasse la fenêtre de prompt. On conserve le meilleur fragment
+    # certifié pour chaque service explicitement demandé (au plus un par service).
+    for service in required_services:
+        for _, key in scored:
+            if service in set(cat_[key].get("services") or ()):
+                keep.add(key)
+                break
     return {key: f for key, f in cat_.items() if key in keep}
 
 

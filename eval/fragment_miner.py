@@ -30,6 +30,37 @@ _MOTIF_NAME = re.compile(
     r"Write to Log Sheet)", re.I)
 _GLUE = {"AIGUILLAGE", "FUSION", "BOUCLE", "PLOMBERIE"}
 
+# Une partie du catalogue n8n utilise HTTP Request avec un credential préconfiguré
+# plutôt qu'un type de nœud ``shopify`` ou ``zendesk``. Le type seul ne suffit donc
+# pas à indexer la capacité métier d'un fragment : le domaine, le credential et les
+# paramètres font aussi partie de la preuve.
+_SERVICE_MARKERS: dict[str, tuple[str, ...]] = {
+    "shopify": ("shopify", "myshopify.com"),
+    "woocommerce": ("woocommerce", "wc-api", "wc/v3"),
+    "zendesk": ("zendesk", "zendesk.com/api"),
+    "slack": ("slack", "slack.com/api"),
+    "hubspot": ("hubspot", "hubapi.com"),
+    "salesforce": ("salesforce", "salesforce.com"),
+    "pipedrive": ("pipedrive", "api.pipedrive.com"),
+    "airtable": ("airtable", "api.airtable.com"),
+}
+
+
+def service_tags(value: object) -> tuple[str, ...]:
+    """Return explicit service tags evidenced by a workflow fragment.
+
+    ``value`` may be raw user text or a list of n8n nodes.  Matching the full
+    serialised node catches a Shopify HTTP Request authenticated with
+    ``shopifyApi`` as well as native app nodes.  Tags are deliberately conservative:
+    an unknown generic URL receives no integration label.
+    """
+    if isinstance(value, str):
+        blob = value.lower()
+    else:
+        blob = json.dumps(value, ensure_ascii=False).lower()
+    return tuple(name for name, markers in _SERVICE_MARKERS.items()
+                 if any(marker in blob for marker in markers))
+
 
 def _macro(n: dict, first_work: bool) -> str:
     """Catégorie macro d'un nœud pour la découpe."""
@@ -158,6 +189,7 @@ def mine_fragments(entries: list) -> dict:
                 "exit": seg_nodes[-1], "categorie": c, "auto": True,
                 "has_respond": has_respond,
                 "extra_from_trigger": extra_from_trigger or None,
+                "services": service_tags([byname[x] for x in all_nodes]),
                 "desc": c.lower() + " : " + ", ".join(seg_nodes[:3])
                         + ("..." if len(seg_nodes) > 3 else ""),
             }
