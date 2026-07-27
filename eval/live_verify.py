@@ -319,7 +319,11 @@ def _seed_payload(wf: dict) -> dict:
         elif any(k in fl for k in ("url", "lien", "link")):
             seed[f] = "https://exemple-client.fr/produit"
         else:
-            seed[f] = "Valeur exemple"
+            # Le harnais peut voir des champs produits en aval (ex. ``intention``)
+            # comme s'ils venaient du webhook. Ils ne doivent pas injecter le même
+            # marqueur que le détecteur de placeholders client, sinon un workflow
+            # fonctionnel est évalué rouge uniquement à cause de sa donnée de test.
+            seed[f] = "Donnée de test"
     return seed
 
 

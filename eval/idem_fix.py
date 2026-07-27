@@ -1514,7 +1514,14 @@ def fix_gemini_markdown_response_parser(wf: dict) -> int:
             continue
         params = node.get("parameters") or {}
         code = str(params.get("jsCode") or "")
-        is_gemini_parser = "content?.parts" in code and "JSON.parse" in code
+        # A LangChain Agent conventionally returns its answer in ``.output``.  Its
+        # parser can also offer ``content.parts`` as a fallback, but it is already
+        # semantically tailored (lead scoring, routing, etc.) and must never be
+        # replaced by this three-field Gemini repair.
+        is_gemini_parser = (
+            "content?.parts" in code and "JSON.parse" in code
+            and ".output" not in code
+        )
         if is_gemini_parser and "fluxo:markdown-ai-parser" not in code:
             params["jsCode"] = _GEMINI_MARKDOWN_PARSER
             nfix += 1

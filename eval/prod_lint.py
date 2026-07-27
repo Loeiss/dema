@@ -173,6 +173,7 @@ def lint(wf: dict) -> list[dict]:
             # Markdown rather than a JSON object. A JSON-only parser silently turns
             # those fields into undefined and contaminates client-facing messages.
             if ("content?.parts" in code and "JSON.parse" in code
+                    and ".output" not in code
                     and "fluxo:markdown-ai-parser" not in code):
                 out.append({"sev": "haut", "cls": "substance", "node": name,
                             "msg": "parseur Gemini limité au JSON strict : une réponse "

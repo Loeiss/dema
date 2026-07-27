@@ -244,6 +244,21 @@ def test_apify_call_declassified():
         na.add(apy["name"])
     assert apy["disabled"] is True and "Récupérer Avis Google Maps" in na
 
+
+def test_live_seed_never_injects_the_runtime_placeholder_marker():
+    """Harness-only fields must not manufacture a false client-facing defect."""
+    import live_verify as lv
+
+    wf = {"nodes": [_n("Transformer", "n8n-nodes-base.set", {
+        "assignments": {"assignments": [{
+            "name": "={{ $json.intention }}", "value": "={{ $json.inconnu }}",
+        }]},
+    })]}
+    seed = lv._seed_payload(wf)
+    assert seed["intention"] == "Donnée de test"
+    assert seed["inconnu"] == "Donnée de test"
+    assert "Valeur exemple" not in seed.values()
+
     # 0-FP sur corpus : détecté SSI httpRequest ET params mentionnant apify.com
     import glob
     flagged = mism = 0
@@ -924,6 +939,23 @@ def test_gemini_markdown_answer_parser_is_linted_then_repaired():
     assert r"\s*(true|false)" in code
     assert not any(d["cls"] == "substance" for d in lint(wf))
     assert idem_fix.fix_gemini_markdown_response_parser(wf) == 0
+
+
+def test_gemini_markdown_repair_preserves_agent_output_parser():
+    """An agent's domain-specific ``output`` parser is not a generic Gemini parser."""
+    from prod_lint import lint
+
+    code = (
+        "const agentResponse = $input.first().json;\n"
+        "const raw = agentResponse?.output || agentResponse?.content?.parts?.[0]?.text || '';\n"
+        "const data = JSON.parse(raw);\n"
+        "return [{json:{priorite:data.priorite}}];"
+    )
+    wf = {"nodes": [_n("Parser lead", "n8n-nodes-base.code", {"jsCode": code})],
+          "connections": {}}
+    assert not any(d["cls"] == "substance" for d in lint(wf))
+    assert idem_fix.fix_gemini_markdown_response_parser(wf) == 0
+    assert wf["nodes"][0]["parameters"]["jsCode"] == code
 
 
 def test_business_if_before_sheet_create_is_not_an_idempotence_guard():
