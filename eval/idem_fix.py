@@ -1411,6 +1411,61 @@ def fix_model_agnostic_structure(wf: dict) -> int:
     return nfix
 
 
+def fix_drive_download_binary_text(wf: dict) -> int:
+    """Read a downloaded Drive file through n8n's binary-data helper.
+
+    ``googleDrive:file/download`` keeps the file body in ``item.binary``. A generated
+    downstream Code node that decodes ``item.data`` therefore silently supplies an
+    empty policy to the agent while still returning a green execution. Even the
+    binary metadata can omit the base64 payload when n8n uses filesystem storage,
+    so ``this.helpers.getBinaryDataBuffer`` is the only portable reader. Restrict
+    the repair to direct download -> Code edges and a policy-text decode expression.
+    """
+    nodes = wf.get("nodes") or []
+    by_name = {node.get("name"): node for node in nodes}
+    download_names = {
+        node.get("name")
+        for node in nodes
+        if (node.get("type") or "").lower().endswith(".googledrive")
+        and str((node.get("parameters") or {}).get("resource")) == "file"
+        and str((node.get("parameters") or {}).get("operation")) == "download"
+    }
+    if not download_names:
+        return 0
+    direct_targets = set()
+    for source, outputs in (wf.get("connections") or {}).items():
+        if source not in download_names:
+            continue
+        for branch in (outputs.get("main") or []):
+            for link in branch or []:
+                if link and link.get("node"):
+                    direct_targets.add(link["node"])
+    nfix = 0
+    pattern = re.compile(
+        r"Buffer\.from\([^\n;]+\)\.toString\(\s*(['\"])utf-?8\1\s*\)"
+    )
+    for name in direct_targets:
+        node = by_name.get(name) or {}
+        if not (node.get("type") or "").lower().endswith(".code"):
+            continue
+        params = node.get("parameters") or {}
+        code = str(params.get("jsCode") or "")
+        if "getBinaryDataBuffer" in code:
+            continue
+        # A Code node that loops over items must read the corresponding binary item;
+        # a one-item node uses index 0. Both forms are valid n8n Code-node APIs.
+        index = "i" if re.search(r"for\s*\(\s*let\s+i\s*=", code) else "0"
+        replacement = (
+            f"(await this.helpers.getBinaryDataBuffer({index}, "
+            "Object.keys(item.binary || {})[0] || 'data')).toString('utf8')"
+        )
+        fixed, count = pattern.subn(replacement, code, count=1)
+        if count:
+            params["jsCode"] = fixed
+            nfix += 1
+    return nfix
+
+
 def _sheet_title_in_graph(wf: dict) -> str:
     """Titre du Sheet cible du graphe (nœud create spreadsheet), '' si dynamique/absent."""
     for n in wf.get("nodes") or []:

@@ -157,6 +157,28 @@ def lint(wf: dict) -> list[dict]:
             out.append({"sev": "haut", "cls": "config", "node": name,
                         "msg": "création Google Sheets sans resource='spreadsheet' -> "
                                "n8n refuse l'activation (paramètre requis manquant)"})
+
+        # Google Drive download met le contenu dans un stockage binaire qui peut être
+        # externe. Seul getBinaryDataBuffer le lit de manière portable ; Buffer.from
+        # sur item.data/binary peut donner une politique vide sans erreur runtime.
+        if t.endswith(".code"):
+            code = str(p.get("jsCode") or "")
+            for predecessor in _preds_of(wf, name):
+                prev = next((x for x in nodes if x.get("name") == predecessor), {})
+                pp = prev.get("parameters") or {}
+                is_download = (
+                    (prev.get("type") or "").lower().endswith(".googledrive")
+                    and str(pp.get("resource")) == "file"
+                    and str(pp.get("operation")) == "download"
+                )
+                if (is_download and "Buffer.from(" in code
+                        and "getBinaryDataBuffer" not in code):
+                    out.append({"sev": "haut", "cls": "substance", "node": name,
+                                "msg": "décode un téléchargement Drive sans "
+                                       "getBinaryDataBuffer : le fichier peut être hors "
+                                       "JSON/binary inline, la politique transmise à l'IA "
+                                       "serait vide"})
+                    break
         # SHEET NOURRI DE MÉTADONNÉES (fichier Léo 19/07) : un append autoMap dont
         # l'amont direct ne produit QUE des clés techniques (spreadsheetId, id, url...)
         # écrit un tableau creux — les données réelles (liste produite ailleurs) ne

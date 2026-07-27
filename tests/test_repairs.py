@@ -857,6 +857,33 @@ def test_sheet_create_missing_resource_is_linted_then_repaired():
     assert idem_fix.fix_model_agnostic_structure(wf) == 0
 
 
+def test_drive_download_binary_policy_is_linted_then_repaired():
+    """A downloaded policy must reach the agent as binary content, never empty JSON."""
+    from prod_lint import lint
+
+    wf = {"nodes": [
+        _n("Télécharger politique", "n8n-nodes-base.googleDrive",
+           {"resource": "file", "operation": "download"}),
+        _n("Lire politique", "n8n-nodes-base.code", {"jsCode": (
+            "const items = $input.all();\nconst out = [];\n"
+            "for (let i = 0; i < items.length; i++) {\n"
+            "  const item = items[i];\n"
+            "  const policy = Buffer.from(item?.data || '', 'base64').toString('utf-8');\n"
+            "  out.push({json:{policy}});\n}\nreturn out;"
+        )}),
+    ], "connections": {
+        "Télécharger politique": {"main": [[
+            {"node": "Lire politique", "type": "main", "index": 0}
+        ]]},
+    }}
+    assert any(d["cls"] == "substance" for d in lint(wf))
+    assert idem_fix.fix_drive_download_binary_text(wf) == 1
+    code = wf["nodes"][1]["parameters"]["jsCode"]
+    assert "await this.helpers.getBinaryDataBuffer(i," in code
+    assert not any(d["cls"] == "substance" for d in lint(wf))
+    assert idem_fix.fix_drive_download_binary_text(wf) == 0
+
+
 def test_business_if_before_sheet_create_is_not_an_idempotence_guard():
     """Un IF métier quelconque ne prouve pas qu'un Sheet existant a été recherché."""
     wf = {"nodes": [
