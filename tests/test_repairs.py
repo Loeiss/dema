@@ -411,6 +411,32 @@ def test_named_integrations_are_required_before_first_generation():
     ]
 
 
+def test_incomplete_fragment_assembly_is_rejected_before_live_gate():
+    """A certified generic chain must not hide a named-integration omission."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("srv_assembly_contract", HERE / "site" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    logs: list[str] = []
+    incomplete = {"nodes": [
+        {"name": "Notification", "type": "n8n-nodes-base.slack"},
+    ], "connections": {}}
+    ask = "À chaque commande Shopify, crée un ticket Zendesk et préviens Slack"
+
+    assert srv._accept_preassembled_coverage(ask, incomplete, logs.append) is None
+    assert "shopify" in logs[0]
+    assert "zendesk" in logs[0]
+
+    covered = {"nodes": [
+        {"name": "Commande", "type": "n8n-nodes-base.shopify"},
+        {"name": "Ticket", "type": "n8n-nodes-base.zendesk"},
+        {"name": "Notification", "type": "n8n-nodes-base.slack"},
+    ], "connections": {}}
+    assert srv._accept_preassembled_coverage(ask, covered, logs.append) is covered
+
+
 def test_run_bounded_node_timeout():
     """Garde-fou par nœud (bug modify figé 22/07 sur un flux lent) : _run_bounded abandonne
     une fonction qui pend, sans bloquer le job, propage résultats et exceptions ; le statut

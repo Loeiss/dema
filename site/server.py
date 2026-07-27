@@ -4945,6 +4945,24 @@ def _uncovered_services(ask_text: str, wf: dict) -> list:
     return missing
 
 
+def _accept_preassembled_coverage(ask_text: str, wf: dict | None, log) -> dict | None:
+    """Keep a deterministic assembly only when it covers every named service.
+
+    A proven fragment chain is valuable only if it fulfils the client's complete
+    contract.  Rejecting an incomplete assembly here prevents a costly n8n live
+    run followed by a second full generation.  The normal generator then receives
+    the explicit integration requirements already present in its prompt.
+    """
+    if not wf:
+        return None
+    missing = _uncovered_services(ask_text, wf)
+    if not missing:
+        return wf
+    log("Assemblage écarté avant test n8n : intégration(s) contractuelle(s) absente(s) "
+        + ", ".join(missing) + ". Génération complète sous contrat.")
+    return None
+
+
 def _generation_requirement_lines(checklist: dict) -> list[str]:
     """Convert the client contract into generation constraints.
 
@@ -5171,6 +5189,12 @@ def _compose_from_chain(ask: str, answers: str, log, meter,
     try:
         wf = compose(chaine, cat_)
     except Exception:  # noqa: BLE001
+        return None
+    # Le catalogue ne contient pas encore un fragment certifié pour chaque produit.
+    # Une chaîne qui remplace Shopify/Zendesk par son chemin CRM générique n'est pas
+    # une approximation acceptable : on la refuse AVANT le remplissage et AVANT le
+    # déploiement n8n, puis le générateur reçoit le contrat d'intégrations explicite.
+    if _accept_preassembled_coverage(f"{ask} {answers}", wf, log) is None:
         return None
     return _fill_slots(wf, ask, answers, log, meter, model) or wf
 
@@ -5845,6 +5869,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     _pre = _compose_from_chain(ask, answers, log, meter, model)
                 except Exception:  # noqa: BLE001
                     _pre = None
+            _pre = _accept_preassembled_coverage(f"{ask} {answers}", _pre, log)
             wf, report, fixes = _build_once(ask, answers, plan, recipes, shape,
                                             sources or [], feedback, log, model, _publish,
                                             meter=meter, deadline=deadline, avail=avail,
