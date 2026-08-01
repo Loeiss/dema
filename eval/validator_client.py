@@ -21,7 +21,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from harness import extract_json, gen_openrouter  # noqa: E402
 
 VALIDATOR_VERSION = "v2"
-_FLASH = "deepseek/deepseek-v4-flash"
+# Juge versionné : conserver une révision explicite évite qu'un alias fournisseur
+# modifie silencieusement le thermomètre entre deux campagnes comparées.
+_FLASH = "deepseek/deepseek-v4-flash-0731"
 
 # canaux de sortie vérifiables sur le réel (fetchers output_judge / chat doré)
 _CANAUX = ("email", "sheets", "slack", "telegram", "drive", "calendar", "notion")

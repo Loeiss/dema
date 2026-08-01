@@ -491,7 +491,11 @@ _MAKE_BUILD_SYS = (
     "\nRéponds UNIQUEMENT avec le JSON du blueprint, rien d'autre.")
 
 JOBS: dict[str, dict] = {}
-FLASH = "deepseek/deepseek-v4-flash"
+# Version figée et reproductible : V4 Flash 0731 a passé notre banc interne
+# (code/plan/juge/questions 100/100 ; gros workflow JSON propre). Elle est 36 %
+# moins chère que la référence V4 Flash précédente, sans changer la cascade de
+# secours Sonnet/Opus.
+FLASH = "deepseek/deepseek-v4-flash-0731"
 SONNET = "anthropic/claude-sonnet-5"
 # Kimi (Moonshot, 16/07/2026) : K2.7-Code = classe Sonnet en codage (~80 % SWE)
 # a 1/4 du prix ; K3 = quasi-Fable au prix de Sonnet, raisonnement natif.
