@@ -21,7 +21,9 @@ HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
 from harness import gen_openrouter  # noqa: E402
 
-MODEL = "deepseek/deepseek-v4-flash"
+# Même version figée que la cascade de construction : questions/plan ont passé
+# le banc interne 0731 à score maximal, avec un coût d'entrée/sortie inférieur.
+MODEL = "deepseek/deepseek-v4-flash-0731"
 
 Q_PROMPT = """Tu es l'accueil d'un service qui construit des automatisations pour des gens
 NON techniques. Un client vient d'écrire sa demande. Elle est incomplète/floue.
