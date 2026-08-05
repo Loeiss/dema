@@ -79,6 +79,10 @@ Dernière mise à jour : 2026-07-22.
 - **Empêcher les faux comptes / multi-comptes** : aujourd'hui rien n'empêche de recréer
   des comptes pour re-toucher les crédits offerts. À gérer (vérif email, limites par
   compte réel) — sinon on se fait « liquider » vite (mot de Léo).
+- **`N8N_API_KEY` obligatoire dans l'env de prod** : sans elle, le moteur livre
+  silencieusement « sur vérification build seule » (aucune exécution réelle) — vu en réel
+  le 28/07 : un workflow livré avec une erreur détectable. Brief envoyé à Loeis : banc
+  indisponible = incident bruyant (refus de démarrer ou alerte), jamais silencieux.
 - Détails serveur : `.env` obligatoire au boot (crash sinon) ; TLS non vérifié
   (`ssl._create_unverified_context`) sur les appels sortants → activer la vérif en prod.
 
