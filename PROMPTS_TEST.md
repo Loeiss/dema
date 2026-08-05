@@ -114,3 +114,16 @@ détails manquants. C'est le vrai test : le questionnaire doit combler les trous
 8. 18h : open data Vélib Paris, stations < 3 vélos dans le 11e, Telegram si > 10 stations (agrégation + seuil)
 9. 8h : Sheet « Anniversaires clients » → email de vœux personnalisé aux anniversaires du jour (boucle + filtre date)
 10. Vendredi 17h : rapport hebdo (actus IA Google News + variation BTC 7j + météo week-end Paris) → email mis en forme par IA + copie Google Doc (3 sources + double sortie)
+
+## Prompts SANS DONNÉES (sources publiques, zéro branchement, zéro document) — 28/07
+Lançables tels quels : sortie Telegram/email (valeurs mémorisées), aucune connexion requise.
+1. Météo Lyon 7h30 Telegram + conseil vestimentaire → cas de base, tout vert attendu
+2. Alerte Telegram si BTC ou ETH varie de ±5 % en 24h → API publique + seuil
+3. Taux EUR/USD chaque matin en semaine par mail + monté/baissé vs veille → mémoire d'état
+4. Veille IA 18h : résumé 5 points sur Telegram → multi-RSS + résumé IA
+5. Vélib 11e à 18h : stations <3 vélos, liste Telegram si >10 stations → open data + agrégation + condition
+6. Alerte Telegram séisme magnitude ≥5 dans le monde → API USGS + filtre + polling
+7. Mail du dimanche : lever/coucher du soleil de la semaine à Paris → petite API + boucle 7 jours
+8. Lundi matin : jours restants avant le prochain férié français → logique de dates
+9. Surveille la page Steam de Silksong, mail si prix change/promo → détection de changement ; si Steam bloque le test -> « à confirmer », JAMAIS un nœud rouge
+10. Vendredi 17h : récap mail (météo week-end Paris + 3 actus tech + BTC 7j) avec titre + emojis → complexe : 6-8 questions attendues, multi-sources
