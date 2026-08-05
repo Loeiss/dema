@@ -1919,21 +1919,27 @@ function saveRun(d, opts){
   const src = window._source || undefined;
   const keepId = (window._result && window._result.id)
               || (src && src.id ? 'src'+src.id : null);
-  // MODIFICATION : on met à jour la MÊME automatisation (pas de doublon)
+  // MODIFICATION : on met à jour la MÊME automatisation (pas de doublon).
+  // FUSION avec l'entrée existante (deployed & co survivent) + PERSISTANCE de exec/gate_off :
+  // rouvrir un run montre son VRAI état — avant, exec n'était pas sauvegardé, donc chaque
+  // retour affichait « Construite, mais pas encore testée » même après un build tout vert.
   if(opts.update && keepId){
-    const run={ id:keepId, name:window._runName||'Automatisation',
-      date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow,
-      modules:d.modules, guide:d.guide, changes:d.changes, source:src, modified:true };
     const i=list.findIndex(r=>r.id===keepId);
+    const prev=(i>=0)?list[i]:{};
+    const run=Object.assign({}, prev, { id:keepId, name:window._runName||'Automatisation',
+      date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow,
+      modules:d.modules, guide:d.guide, changes:d.changes, source:src, modified:true,
+      exec:(d.exec&&d.exec.length)?d.exec:(prev.exec||[]), gate_off:d.gate_off||null });
     if(i>=0) list[i]=run; else list.unshift(run);
     localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
     window._result=Object.assign({}, d, {id:keepId});
     return;
   }
-  // CRÉATION : nouvelle entrée
+  // CRÉATION : nouvelle entrée (exec/gate_off persistés aussi)
   const run={ id:'r'+Date.now(), name:window._runName||'Automatisation',
     date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow,
-    modules:d.modules, guide:d.guide, changes:d.changes, source:src };
+    modules:d.modules, guide:d.guide, changes:d.changes, source:src,
+    exec:d.exec||[], gate_off:d.gate_off||null };
   list.unshift(run); localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
   window._result=Object.assign({}, d, {id:run.id});
 }
@@ -2459,7 +2465,11 @@ async function repairReal(){
   // met à jour le workflow réparé partout (modules, téléchargement, guide)
   if(st.workflow && st.workflow.nodes){
     const keepId=(window._result&&window._result.id);
-    showResult(Object.assign({}, st, keepId?{id:keepId}:{}));
+    const res=Object.assign({}, st, keepId?{id:keepId}:{});
+    showResult(res);
+    // l'état TESTÉ/réparé est enregistré : rouvrir le run ne remontre plus le bandeau
+    // « pas encore testée » (le test comptait pour du beurre avant — retour Léo 28/07)
+    if(window._result && window._result.id) saveRun(res,{update:true});
   }
   // rapport de réparation
   const ex=st.exec||[];
