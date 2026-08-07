@@ -119,6 +119,32 @@ def test_front_uses_progress_watchdog_not_six_minute_total_cutoff():
     assert "cutForNoCredits(d.job)" not in source
 
 
+def test_failed_build_exposes_and_renders_its_downloadable_draft():
+    """A quarantined final candidate must leave construction and be downloadable."""
+    srv = _server()
+    workflow = {"name": "Brouillon", "nodes": [{"name": "Départ"}],
+                "connections": {}}
+
+    payload = srv._job_status_payload({
+        "done": True,
+        "error": "Brouillon disponible : 1 erreur dure reste.",
+        "workflow": workflow,
+        "draft_available": True,
+        "quality_status": "draft",
+        "quarantined": True,
+    })
+
+    assert payload["workflow"] == workflow
+    assert payload["draft_available"] is True
+    assert payload["quality_status"] == "draft"
+    assert payload["quarantined"] is True
+
+    source = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
+    assert "const draftCandidate=" in source
+    assert "showResult(d,{draft:true})" in source
+    assert "Télécharger le brouillon JSON" in source
+
+
 def test_server_refuses_a_revoked_n8n_key_before_serving(monkeypatch):
     srv = _server()
     monkeypatch.setenv("N8N_API_KEY", "revoked-key")

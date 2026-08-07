@@ -1895,7 +1895,10 @@ async function poll(job, seq){
     if(d.error){
       // Un candidat imparfait reste utile : on le montre comme BROUILLON téléchargeable,
       // sans le faire passer pour « prêt » et sans autoriser l'activation automatique.
-      if(d.draft_available && d.workflow && d.workflow.nodes && d.workflow.nodes.length){
+      const draftCandidate=d.workflow && d.workflow.nodes && d.workflow.nodes.length
+        && (d.draft_available || d.quality_status==='draft' || d.quarantined
+            || String(d.error||'').startsWith('Brouillon disponible'));
+      if(draftCandidate){
         window._resumedFromActive=false;
         window._buildResult=d; window._result=d;
         saveRun(d,{draft:true});

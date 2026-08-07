@@ -7301,6 +7301,24 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
     j["done"] = True
 
 
+_JOB_STATUS_FIELDS = (
+    "log", "done", "costs", "workflow", "modules", "guide", "changes",
+    "error", "exec", "live", "escalated", "preview", "verdict_client",
+    "dry_run", "policy", "deliverable", "draft_available", "quality_status",
+    "quarantined", "confirmations", "bench_incident", "needs_input",
+    "delivery_metrics", "gate_off", "node_unavailable",
+)
+
+
+def _job_status_payload(job: dict) -> dict:
+    """Return the public, serializable state consumed by the build screen.
+
+    Draft markers belong to the UI contract: without them a completed quarantined
+    workflow remains stuck on the construction screen even though its JSON exists.
+    """
+    return {key: job.get(key) for key in _JOB_STATUS_FIELDS}
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -7465,13 +7483,7 @@ class H(BaseHTTPRequestHandler):
                                        "vérification : relancez simplement la construction "
                                        "(bouton Envoyer)."})
                 else:
-                    self._send({k: j.get(k) for k in
-                                ("log", "done", "costs", "workflow", "modules",
-                                 "guide", "changes", "error", "exec", "live",
-                                 "escalated", "preview", "verdict_client",
-                                 "dry_run", "policy", "deliverable", "quarantined",
-                                 "confirmations", "bench_incident", "needs_input",
-                                 "delivery_metrics", "gate_off", "node_unavailable")})
+                    self._send(_job_status_payload(j))
             elif p == "/api/dry-run":
                 self._send(_client_dry_run(body.get("workflow") or {},
                                            body.get("n8n_url") or "",
