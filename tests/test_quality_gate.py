@@ -212,7 +212,7 @@ def test_client_dry_run_triggers_https_webhook_with_a_valid_context(monkeypatch)
     import urllib.request
 
     srv = _server()
-    seen = {"contexts": [], "deleted": False}
+    seen = {"contexts": [], "urls": [], "deleted": False}
 
     def api(_url, _key, method, path, payload=None):
         if method == "POST" and path == "/workflows":
@@ -236,6 +236,7 @@ def test_client_dry_run_triggers_https_webhook_with_a_valid_context(monkeypatch)
 
     def urlopen(_request, **kwargs):
         seen["contexts"].append(kwargs.get("context"))
+        seen["urls"].append(str(_request))
         return Response()
 
     monkeypatch.setattr(srv, "n8n_api", api)
@@ -252,11 +253,67 @@ def test_client_dry_run_triggers_https_webhook_with_a_valid_context(monkeypatch)
         {"node": "Lire", "type": "main", "index": 0}
     ]]}}, "settings": {}}
 
-    result = srv._client_dry_run(wf, "https://n8n.test", "key")
+    result = srv._client_dry_run(
+        wf, "https://n8n.test/home/workflows", "key"
+    )
 
     assert result["ok"] is True and result["statut"] == "success"
     assert seen["contexts"] and seen["contexts"][0] is not None
+    assert seen["urls"][0].startswith("https://n8n.test/webhook/fluxo-dry-")
+    assert "/home/workflows/" not in seen["urls"][0]
     assert seen["deleted"] is True
+
+
+def test_native_http_repair_changes_only_the_target_node(monkeypatch):
+    srv = _server()
+    wf = {"nodes": [
+        {"id": "hs", "name": "Contacts", "type": "n8n-nodes-base.httpRequest",
+         "typeVersion": 4.2, "position": [200, 0],
+         "parameters": {"method": "GET",
+                        "url": "https://api.hubapi.com/crm/v3/objects/contacts"},
+         "credentials": {"httpHeaderAuth": {"id": "old", "name": "old"}}},
+        {"id": "keep", "name": "Garder", "type": "n8n-nodes-base.set",
+         "position": [400, 0], "parameters": {"value": 1}},
+    ], "connections": {"Contacts": {"main": [[
+        {"node": "Garder", "type": "main", "index": 0}
+    ]]}}}
+    untouched = dict(wf["nodes"][1])
+    records = []
+    generated = {
+        "type": "n8n-nodes-base.hubspot", "typeVersion": 2.1,
+        "parameters": {"authentication": "appToken", "resource": "contact",
+                       "operation": "getAll", "returnAll": True,
+                       "additionalFields": {}},
+    }
+    monkeypatch.setattr(srv, "_gen_capped",
+                        lambda *_a, **_k: __import__("json").dumps(generated))
+    monkeypatch.setattr(srv, "_node_schema_hint", lambda *_: "schema")
+    monkeypatch.setattr(srv, "_node_bank_block", lambda *_a, **_k: "patron")
+    monkeypatch.setattr(pair_log, "record",
+                        lambda before, after, cls: records.append(cls))
+
+    repaired = srv._repair_native_http_nodes(
+        wf, [{"node": "Contacts", "cls": "native_node",
+              "msg": "appel HTTP brut vers HubSpot"}],
+        "Lire les contacts HubSpot", "", lambda *_: None,
+    )
+
+    assert repaired == ["Contacts"]
+    assert wf["nodes"][0]["type"] == "n8n-nodes-base.hubspot"
+    assert wf["nodes"][0]["id"] == "hs" and wf["nodes"][0]["position"] == [200, 0]
+    assert "credentials" not in wf["nodes"][0]
+    assert wf["nodes"][1] == untouched
+    assert records == ["http_to_native_node"]
+
+
+def test_draft_is_downloadable_but_not_auto_deployable():
+    app = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
+    server = (ROOT / "site" / "server.py").read_text(encoding="utf-8")
+
+    assert "Brouillon généré — non certifié" in app
+    assert "Télécharger le brouillon JSON" in app
+    assert "Certification requise avant activation" in app
+    assert "draft_available" in server and '"quality_status"' in server
 
 
 def test_voice_has_keyless_native_recognition_and_server_fallback():

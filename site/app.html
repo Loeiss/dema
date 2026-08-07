@@ -1737,6 +1737,11 @@ function setDeployTop(deployed){
   }
 }
 async function deploy(){
+  if(window._result && (window._result.draft || window._result.draft_available
+                        || window._result.quality_status==='draft')){
+    toast('Ce brouillon contient encore des erreurs connues. Téléchargez-le ou relancez une réparation avant de l’activer.');
+    return;
+  }
   const url=$('n8nUrl').value.trim(), key=$('n8nKey').value.trim();
   if(!url.startsWith('http')||!key){ toast('Renseignez l\'adresse de votre n8n et votre clé API.'); return; }
   localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
@@ -1888,6 +1893,17 @@ async function poll(job, seq){
     if(isMod){ if(d.error){ showResult(d,{modified:true, failed:true}); } else { saveRun(d,{update:true}); showResult(d,{modified:true}); } window._isModify=false; return; }
     // CONSTRUCTION : on RESTE sur l'écran, l'aperçu se remplit, le déploiement s'ouvre au clic
     if(d.error){
+      // Un candidat imparfait reste utile : on le montre comme BROUILLON téléchargeable,
+      // sans le faire passer pour « prêt » et sans autoriser l'activation automatique.
+      if(d.draft_available && d.workflow && d.workflow.nodes && d.workflow.nodes.length){
+        window._resumedFromActive=false;
+        window._buildResult=d; window._result=d;
+        saveRun(d,{draft:true});
+        saveWizard({done:true});
+        $('buildChat').innerHTML='';
+        showResult(d,{draft:true});
+        return;
+      }
       // reprise d'un suivi périmé (« interrompu ») alors que l'automatisation est DÉJÀ
       // enregistrée -> le build était simplement fini : Conversation, pas un faux échec
       if(window._resumedFromActive){
@@ -1945,6 +1961,7 @@ function saveRun(d, opts){
     const run=Object.assign({}, prev, { id:keepId, name:window._runName||'Automatisation',
       date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow,
       modules:d.modules, guide:d.guide, changes:d.changes, source:src, modified:true,
+      draft:!!d.draft_available, deliverable:d.deliverable===true,
       exec:(d.exec&&d.exec.length)?d.exec:(prev.exec||[]), gate_off:d.gate_off||null });
     if(i>=0) list[i]=run; else list.unshift(run);
     localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
@@ -1955,7 +1972,8 @@ function saveRun(d, opts){
   const run={ id:'r'+Date.now(), name:window._runName||'Automatisation',
     date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow,
     modules:d.modules, guide:d.guide, changes:d.changes, source:src,
-    exec:d.exec||[], gate_off:d.gate_off||null };
+    exec:d.exec||[], gate_off:d.gate_off||null,
+    draft:!!d.draft_available, deliverable:d.deliverable===true };
   list.unshift(run); localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
   window._result=Object.assign({}, d, {id:run.id});
 }
@@ -2213,6 +2231,8 @@ function showResult(d, opts){
   window._runName=cleanName(window._runName||'Automatisation');
   const _cn=document.getElementById('crumbName'); if(_cn) _cn.textContent=window._runName;
   opts = opts || {};
+  const isDraft=!!(opts.draft || (d&&d.draft) || (d&&d.draft_available)
+                   || (d&&d.quality_status==='draft'));
   window._resultRendered=true;   // l'Aperçu (mode studio) peut désormais se réafficher sans re-rendre
   setBuildMode(false);   // Résultat : on rétablit le fil d'étapes et on retire le sous-titre de modif
   show(6);
@@ -2221,7 +2241,17 @@ function showResult(d, opts){
   window._result = Object.assign({}, d, keepId ? {id:keepId} : {});
   if('source' in d) window._source = d.source;          // persiste à travers les modifs
   // titre selon création vs modification
-  if(opts.modified){
+  if(isDraft){
+    const draftBad=(d.exec||[]).filter(e=>['crash','empty','undefined','empty_field','error','config'].includes(e.status));
+    $('resTitle').textContent='⚠ Brouillon généré — non certifié';
+    $('resTitle').className='';
+    $('resDesc').textContent='Le meilleur workflow obtenu est conservé et téléchargeable. Il ne fonctionne pas encore complètement : ne l’activez pas sans corriger ou vérifier les points ci-dessous.';
+    const b=$('modBanner'); b.style.display='flex'; b.style.flexDirection='column'; b.style.alignItems='stretch'; b.style.background='hsl(38 95% 92%)';
+    b.innerHTML='<b style="margin-bottom:6px">Pourquoi ce brouillon n’est pas certifié</b>'
+      +(draftBad.length?'<ul style="margin:0;list-style:none">'+draftBad.slice(0,12).map(e=>
+        '<li style="padding:5px 0">✕ <b>'+esc(e.node||'Workflow')+'</b> — '+esc(e.msg||'erreur non résolue')+'</li>').join('')+'</ul>'
+        :'<span>'+esc(d.error||'La vérification de bout en bout n’a pas abouti.')+'</span>');
+  } else if(opts.modified){
     $('resTitle').textContent = opts.failed ? '⚠ Modification non appliquée' : '✓ Modification appliquée';
     $('resDesc').textContent = opts.failed
       ? (d.error||'Votre automatisation n\'a pas été modifiée.')
@@ -2301,6 +2331,17 @@ function showResult(d, opts){
   } else {
     $('deployTitle').textContent='Déployer dans votre espace n8n';
     $('deployBtn').textContent='Installer et activer';
+  }
+  if(isDraft){
+    $('deployTop').hidden=true;
+    $('deployBtn').disabled=true;
+    $('deployBtn').textContent='Certification requise avant activation';
+    $('deployDesc').innerHTML='Ce brouillon reste téléchargeable en JSON pour inspection ou correction manuelle. Fluxo refuse seulement de l’installer et de l’activer automatiquement tant que les erreurs connues ne sont pas résolues.';
+    $('dl').textContent='Télécharger le brouillon JSON';
+  } else {
+    $('deployTop').hidden=false;
+    $('deployBtn').disabled=false;
+    $('dl').textContent='Télécharger le JSON';
   }
   renderConnectors(d.workflow||{});
   const mods=(d.modules && d.modules.length)?d.modules:describeMods(d.workflow||{});

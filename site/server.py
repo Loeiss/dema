@@ -418,6 +418,17 @@ _BUILD_SYS = (
     "httpRequest vers leur API n'est permis que si le node natif ne propose réellement "
     "pas cette opération ; dans ce cas garde predefinedCredentialType et le credential "
     "du service. Ne contourne JAMAIS un node natif juste pour écrire du JSON.\n"
+    "  PATRONS NATIFS OBLIGATOIRES : HubSpot contacts = type "
+    "n8n-nodes-base.hubspot, typeVersion 2.1, parameters {authentication:'appToken',"
+    "resource:'contact',operation:'getAll' ou 'search',returnAll:true,additionalFields:{}}. "
+    "Notion rechercher une page/base = type n8n-nodes-base.notion, typeVersion 2, "
+    "parameters {resource:'page' ou 'database',operation:'search',text:'<nom>',"
+    "returnAll:false,limit:10}. Notion lire les lignes d'une base = {resource:"
+    "'databasePage',operation:'getAll',databaseId:{__rl:true,mode:'id',value:'={{ ... }}'},"
+    "returnAll:true,filterType:'manual',filters:{conditions:[...]}}. Créer/mettre à jour "
+    "une ligne = resource:'databasePage', operation:'create'/'update', databaseId ou "
+    "pageId en resourceLocator, et propertiesUi.propertyValues avec des clés au format "
+    "'Nom|type'.\n"
     "- SCRAPING PROTÉGÉ (LinkedIn, Instagram, avis Google Maps, sites anti-bot) : ne "
     "scrape JAMAIS directement ces cibles (403 garanti). Utilise un ACTOR APIFY via "
     "httpRequest : POST https://api.apify.com/v2/acts/<actor>/run-sync-get-dataset-items "
@@ -2959,9 +2970,13 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
     import uuid as _u
     _s.path.insert(0, str(EVAL))
     from sandbox import extraire_captures, sandboxifier
-    url = (url or "").rstrip("/")
-    if not (wf.get("nodes") and url and key):
+    raw_url = (url or "").strip()
+    if not (wf.get("nodes") and raw_url and key):
         return {"ok": False, "error": "workflow, n8n_url et api_key requis"}
+    # L'utilisateur colle souvent l'URL visible de l'éditeur
+    # (https://hote/home/workflows). L'API était déjà normalisée par n8n_api, mais le
+    # webhook était appelé sur /home/workflows/webhook/... -> 404 systématique.
+    url = n8n_base(raw_url)
     try:
         _idx = _client_cred_index(url, key)
         _fix_service_substitution(wf, _idx)
@@ -3004,9 +3019,9 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
         import urllib.error as _ue
         import urllib.request as _ur
         _triggered, _trigger_error = False, ""
-        for _attempt in range(3):
+        for _attempt in range(6):
             if _attempt:
-                _t.sleep(1)
+                _t.sleep(min(0.75 * _attempt, 2.5))
             try:
                 with _ur.urlopen(
                     f"{url}/webhook/{_path}", timeout=60,
@@ -4431,10 +4446,13 @@ def _node_bank_block(ask_text: str, k: int = 8) -> str:
     scored = []
     for (t, res, op), (blob, cnt) in bank.items():
         svc = t.split(".")[-1].lower()
-        s = cnt + (10 if _re.search(_re.escape(svc[:6]), a) else 0)
-        scored.append((s, blob))
+        # Pertinence AVANT popularité. L'ancien ``cnt + 10`` laissait un nœud très
+        # fréquent sans rapport évincer l'intégration explicitement demandée ; le
+        # générateur recevait alors les mauvais patrons.
+        mentioned = 1 if _re.search(_re.escape(svc[:6]), a) else 0
+        scored.append((mentioned, cnt, blob))
     scored.sort(reverse=True)
-    top = [b for _, b in scored[:k]]
+    top = [b for _, _, b in scored[:k]]
     if not top:
         return ""
     return ("\n\n=== CONFIGURATIONS DE NŒUDS PROUVÉES (banque certifiée) ===\n"
@@ -4467,6 +4485,99 @@ def _node_schema_hint(ntype: str) -> str:
                 ) if pr.get("showWhen") else ""
         lines.append(f"- {pr.get('name')}: {pr.get('type', '?')}{req}{opt_txt}{cond}")
     return "\n=== SCHÉMA RÉEL DU NODE (champs n8n) ===\n" + "\n".join(lines)
+
+
+def _repair_native_http_nodes(wf: dict, issues: list[dict], ask: str, plan: str,
+                              log, meter=None, deadline: float | None = None,
+                              cancelled=None,
+                              role_policy: str = "current") -> list[str]:
+    """Replace covered HubSpot/Notion HTTP calls node-by-node, never full-graph.
+
+    ``_fill_config_gaps`` deliberately edits parameters only. A ``native_node`` defect
+    requires changing the node type as well, so feeding it to that repairer could never
+    converge and caused an expensive full regeneration. This specialist receives the
+    real n8n schema and certified examples, then replaces only the offending node while
+    preserving its identity, position and graph connections.
+    """
+    import copy as _cp
+
+    byname = {n.get("name"): n for n in wf.get("nodes") or []}
+    native_issues = [g for g in issues
+                     if g.get("cls") == "native_node"
+                     or "appel HTTP brut vers" in str(g.get("msg") or "")]
+    repaired: list[str] = []
+    on_usage = meter.usage("fix") if meter else None
+    # Un petit appel spécialiste coûte très peu face à une nouvelle génération de tout
+    # le graphe. Muse garde ce rôle quand sa politique expérimentale est sélectionnée.
+    repair_model = _role_model(role_policy, "config_repair", DSPRO)
+    for issue in native_issues:
+        if cancelled and cancelled():
+            break
+        if deadline and time.time() > deadline:
+            break
+        name = issue.get("node")
+        node = byname.get(name)
+        if not node or not str(node.get("type") or "").lower().endswith(".httprequest"):
+            continue
+        url_l = str((node.get("parameters") or {}).get("url") or "").lower()
+        if "api.hubapi.com" in url_l:
+            target = "n8n-nodes-base.hubspot"
+        elif "api.notion.com" in url_l:
+            target = "n8n-nodes-base.notion"
+        else:
+            continue
+        target_example = (
+            "HubSpot contact natif : {\"type\":\"n8n-nodes-base.hubspot\","
+            "\"typeVersion\":2.1,\"parameters\":{\"authentication\":\"appToken\","
+            "\"resource\":\"contact\",\"operation\":\"getAll\","
+            "\"returnAll\":true,\"additionalFields\":{}}}"
+            if target.endswith(".hubspot") else
+            "Notion natif : recherche page/base => resource page/database + operation "
+            "search + text ; lignes d'une base => resource databasePage + operation "
+            "getAll + databaseId + filters ; création/mise à jour => resource "
+            "databasePage + operation create/update + databaseId/pageId + "
+            "propertiesUi.propertyValues (clé 'Nom|type')."
+        )
+        prompt = (
+            "Tu remplaces UN appel HTTP par le node NATIF n8n équivalent, sans "
+            "modifier le reste du workflow. Renvoie UNIQUEMENT un objet JSON "
+            "{\"type\":...,\"typeVersion\":...,\"parameters\":...}. Conserve "
+            "exactement le comportement métier, les expressions et le mapping des "
+            "champs. N'utilise JAMAIS httpRequest. N'invente aucun identifiant : "
+            "conserve les expressions dynamiques. Les credentials seront rattachés "
+            "ensuite, ne les renvoie pas.\n\n"
+            f"=== BUT ===\n{ask[:700]}\n{(plan or '')[:350]}\n"
+            f"=== NODE HTTP « {name} » ===\n"
+            f"{json.dumps(node, ensure_ascii=False)[:3500]}\n"
+            f"=== TYPE NATIF OBLIGATOIRE ===\n{target}\n"
+            f"=== PATRON NATIF ===\n{target_example}\n"
+            f"{_node_schema_hint(target)}\n"
+        )
+        raw = _gen_capped(prompt, repair_model, on_usage=on_usage, cap=80,
+                          should_cancel=cancelled)
+        obj = extract_json(raw) if raw else None
+        if isinstance(obj, dict) and isinstance(obj.get("node"), dict):
+            obj = obj["node"]
+        if not isinstance(obj, dict) or obj.get("type") != target \
+                or not isinstance(obj.get("parameters"), dict) \
+                or not obj.get("parameters"):
+            log(f"Étape « {name} » : conversion native non concluante, brouillon "
+                "conservé sans régénérer tout le graphe.")
+            continue
+        before = _cp.deepcopy(wf)
+        node["type"] = target
+        node["typeVersion"] = obj.get("typeVersion") or (2.2 if target.endswith(".notion") else 2.1)
+        node["parameters"] = obj["parameters"]
+        node.pop("credentials", None)
+        repaired.append(str(name))
+        try:
+            from pair_log import record as _rec
+            _rec(before, wf, "http_to_native_node")
+        except Exception:  # noqa: BLE001
+            pass
+        log(f"Étape « {name} » : appel HTTP remplacé par le node natif "
+            f"{target.rsplit('.', 1)[-1]} (réparation ciblée).")
+    return repaired
 
 
 def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
@@ -6341,13 +6452,26 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                  for d in _loc]
                         log(f"Mode patch : réparation ciblée de {len(_gaps)} nœud(s), "
                             "sans régénérer le reste du workflow...")
+                        _native_fixed = _repair_native_http_nodes(
+                            patchwf, _loc, ask, plan, log, meter, deadline,
+                            cancelled=lambda: bool(j.get("cancel")),
+                            role_policy=effective_policy,
+                        )
+                        if _native_fixed:
+                            _fixed_names = set(_native_fixed)
+                            # L'ancien défaut HTTP n'a plus de sens. On ne garde que les
+                            # vrais trous de configuration du nouveau node natif.
+                            _gaps = [g for g in _gaps if g.get("node") not in _fixed_names]
+                            _fresh = _config_gaps(patchwf, f"{ask} {answers}")
+                            _gaps.extend(g for g in _fresh
+                                         if g.get("node") in _fixed_names)
                         _npf, _ = _fill_config_gaps(patchwf, _gaps, ask, plan, log,
                                                     meter, deadline,
                                                     cancelled=lambda: bool(
                                                         j.get("cancel")
                                                     ), role_policy=effective_policy)
                         _deterministic_reheal(patchwf)
-                        if _npf and not _prod_high(patchwf):
+                        if (_npf or _native_fixed) and not _prod_high(patchwf):
                             lvr_p = _live_gate(patchwf, log)
                             _perr = ([e for e in (lvr_p.get("nodes") or [])
                                       if e.get("status") == "error"]
@@ -6720,12 +6844,15 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         keymiss = _decision["confirmations"]
         n_bad = len(bad)
         j["deliverable"] = _decision["deliverable"]
+        j["draft_available"] = bool(not j["deliverable"] and wf.get("nodes"))
+        j["quality_status"] = "ready" if j["deliverable"] else "draft"
         j["confirmations"] = keymiss
         j["bench_incident"] = _decision["bench_incident"] or None
         j["delivery_metrics"] = {
             "red_nodes": n_bad,
             "delivered_with_red": 0,
             "deliverable": bool(j["deliverable"]),
+            "draft_available": bool(j["draft_available"]),
             "bench_incident": bool(_decision["bench_incident"]),
         }
         # Le rapport visible doit refléter les erreurs live/statiques finales, sans
@@ -6766,12 +6893,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             j["guide"] = ""
             j["quarantined"] = True
             if _decision["bench_incident"]:
-                j["error"] = ("Livraison bloquée : le banc n8n est indisponible. "
-                              "Le workflow sera à revérifier quand il reviendra.")
+                j["error"] = ("Brouillon disponible, mais certification impossible : "
+                              "le banc n8n est indisponible. Téléchargez-le si vous le "
+                              "souhaitez ; ne l'activez pas avant une nouvelle vérification.")
             else:
-                j["error"] = (f"Livraison bloquée : {n_bad} erreur(s) dure(s) "
-                              "restent après les réparations. Aucun workflow cassé "
-                              "n'a été livré.")
+                j["error"] = (f"Brouillon disponible : {n_bad} erreur(s) dure(s) "
+                              "restent après les réparations. Le JSON peut être "
+                              "téléchargé, mais il n'est pas certifié ni activable "
+                              "automatiquement par Fluxo.")
             _user_missing = [x for x in bad if _route_build_issue(x) == "user_value"]
             if _user_missing:
                 j["needs_input"] = [{
