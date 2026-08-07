@@ -1,1 +1,4 @@
 {"ts": 1784897067, "services": ["lmChatGoogleGemini"], "statut": "inconnu", "verdict": "echec", "captures": 0}
+{"ts": 1784897515, "services": ["gmail", "gmailTrigger", "googleGemini", "googleSheets", "notion", "slack"], "statut": "inconnu", "verdict": "conditionnel", "captures": 0}
+{"ts": 1784898773, "services": [], "statut": "inconnu", "verdict": "conditionnel", "captures": 0}
+{"ts": 1784899432, "services": [], "statut": "inconnu", "verdict": "conditionnel", "captures": 0}

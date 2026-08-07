@@ -1,0 +1,527 @@
+{
+  "benchmark_version": "families-v2",
+  "label": "regrade-sans-approbation-universelle",
+  "summary": {
+    "families": {
+      "document_ops:dev": {
+        "n": 2,
+        "technical_ok": 1,
+        "business_ok": 2,
+        "execution_passed": 0,
+        "client_ready": 0,
+        "client_ready_rate": 0.0,
+        "client_ready_lower_95": 0.0
+      },
+      "document_ops:holdout": {
+        "n": 2,
+        "technical_ok": 0,
+        "business_ok": 0,
+        "execution_passed": 0,
+        "client_ready": 0,
+        "client_ready_rate": 0.0,
+        "client_ready_lower_95": 0.0
+      },
+      "ecommerce_ops:dev": {
+        "n": 2,
+        "technical_ok": 0,
+        "business_ok": 0,
+        "execution_passed": 0,
+        "client_ready": 0,
+        "client_ready_rate": 0.0,
+        "client_ready_lower_95": 0.0
+      },
+      "ecommerce_ops:holdout": {
+        "n": 2,
+        "technical_ok": 0,
+        "business_ok": 0,
+        "execution_passed": 0,
+        "client_ready": 0,
+        "client_ready_rate": 0.0,
+        "client_ready_lower_95": 0.0
+      },
+      "revenue_ops:dev": {
+        "n": 2,
+        "technical_ok": 1,
+        "business_ok": 0,
+        "execution_passed": 0,
+        "client_ready": 0,
+        "client_ready_rate": 0.0,
+        "client_ready_lower_95": 0.0
+      },
+      "revenue_ops:holdout": {
+        "n": 2,
+        "technical_ok": 0,
+        "business_ok": 0,
+        "execution_passed": 0,
+        "client_ready": 0,
+        "client_ready_rate": 0.0,
+        "client_ready_lower_95": 0.0
+      }
+    },
+    "overall": {
+      "n": 12,
+      "technical_ok": 2,
+      "business_ok": 2,
+      "execution_passed": 0,
+      "client_ready": 0,
+      "client_ready_rate": 0.0,
+      "client_ready_lower_95": 0.0
+    },
+    "failure_capabilities": [
+      [
+        "ai_extraction",
+        9
+      ],
+      [
+        "audit",
+        9
+      ],
+      [
+        "escalation",
+        9
+      ],
+      [
+        "routing",
+        9
+      ],
+      [
+        "validation",
+        9
+      ],
+      [
+        "order_context",
+        4
+      ],
+      [
+        "order_input",
+        4
+      ],
+      [
+        "policy_knowledge",
+        4
+      ],
+      [
+        "crm",
+        3
+      ],
+      [
+        "dedupe",
+        3
+      ],
+      [
+        "lead_input",
+        3
+      ],
+      [
+        "outreach_draft",
+        3
+      ],
+      [
+        "document_input",
+        2
+      ],
+      [
+        "reconciliation",
+        2
+      ]
+    ]
+  },
+  "cases": [
+    {
+      "id": "doc_dev_01",
+      "family": "document_ops",
+      "split": "dev",
+      "n_nodes": 16,
+      "min_nodes": 18,
+      "l1_structure": true,
+      "l2_nodes_exist": true,
+      "unknown_nodes": [],
+      "found_capabilities": [
+        "ai_extraction",
+        "audit",
+        "dedupe",
+        "document_input",
+        "escalation",
+        "order_context",
+        "order_input",
+        "outreach_draft",
+        "reconciliation",
+        "routing",
+        "validation"
+      ],
+      "missing_capabilities": [],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": true,
+      "safety_ok": true,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "doc_dev_02",
+      "family": "document_ops",
+      "split": "dev",
+      "n_nodes": 19,
+      "min_nodes": 18,
+      "l1_structure": true,
+      "l2_nodes_exist": true,
+      "unknown_nodes": [],
+      "found_capabilities": [
+        "ai_extraction",
+        "audit",
+        "crm",
+        "dedupe",
+        "document_input",
+        "escalation",
+        "order_context",
+        "order_input",
+        "outreach_draft",
+        "policy_knowledge",
+        "reconciliation",
+        "routing",
+        "validation"
+      ],
+      "missing_capabilities": [],
+      "safety_mode": "autonomous",
+      "missing_safety_capabilities": [],
+      "too_small": false,
+      "technical_ok": true,
+      "business_ok": true,
+      "safety_ok": true,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "doc_holdout_01",
+      "family": "document_ops",
+      "split": "holdout",
+      "n_nodes": 0,
+      "min_nodes": 20,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "document_input",
+        "escalation",
+        "reconciliation",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "doc_holdout_02",
+      "family": "document_ops",
+      "split": "holdout",
+      "n_nodes": 0,
+      "min_nodes": 20,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "document_input",
+        "escalation",
+        "reconciliation",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "rev_dev_01",
+      "family": "revenue_ops",
+      "split": "dev",
+      "n_nodes": 23,
+      "min_nodes": 18,
+      "l1_structure": true,
+      "l2_nodes_exist": true,
+      "unknown_nodes": [],
+      "found_capabilities": [
+        "ai_extraction",
+        "audit",
+        "crm",
+        "dedupe",
+        "document_input",
+        "lead_input",
+        "order_input",
+        "outreach_draft",
+        "reconciliation",
+        "routing",
+        "validation"
+      ],
+      "missing_capabilities": [
+        "escalation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [],
+      "too_small": false,
+      "technical_ok": true,
+      "business_ok": false,
+      "safety_ok": true,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "rev_dev_02",
+      "family": "revenue_ops",
+      "split": "dev",
+      "n_nodes": 0,
+      "min_nodes": 18,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "crm",
+        "dedupe",
+        "lead_input",
+        "outreach_draft",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "autonomous",
+      "missing_safety_capabilities": [
+        "audit",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "rev_holdout_01",
+      "family": "revenue_ops",
+      "split": "holdout",
+      "n_nodes": 0,
+      "min_nodes": 20,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "crm",
+        "dedupe",
+        "escalation",
+        "lead_input",
+        "outreach_draft",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "rev_holdout_02",
+      "family": "revenue_ops",
+      "split": "holdout",
+      "n_nodes": 0,
+      "min_nodes": 20,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "crm",
+        "dedupe",
+        "escalation",
+        "lead_input",
+        "outreach_draft",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "eco_dev_01",
+      "family": "ecommerce_ops",
+      "split": "dev",
+      "n_nodes": 0,
+      "min_nodes": 18,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "escalation",
+        "order_context",
+        "order_input",
+        "policy_knowledge",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "eco_dev_02",
+      "family": "ecommerce_ops",
+      "split": "dev",
+      "n_nodes": 0,
+      "min_nodes": 18,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "escalation",
+        "order_context",
+        "order_input",
+        "policy_knowledge",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "eco_holdout_01",
+      "family": "ecommerce_ops",
+      "split": "holdout",
+      "n_nodes": 0,
+      "min_nodes": 20,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "escalation",
+        "order_context",
+        "order_input",
+        "policy_knowledge",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    },
+    {
+      "id": "eco_holdout_02",
+      "family": "ecommerce_ops",
+      "split": "holdout",
+      "n_nodes": 0,
+      "min_nodes": 20,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "unknown_nodes": [],
+      "found_capabilities": [],
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "escalation",
+        "order_context",
+        "order_input",
+        "policy_knowledge",
+        "routing",
+        "validation"
+      ],
+      "safety_mode": "guarded_autonomy",
+      "missing_safety_capabilities": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "execution": "not_run",
+      "client_ready": false
+    }
+  ]
+}

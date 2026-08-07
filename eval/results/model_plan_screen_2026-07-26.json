@@ -1,0 +1,34 @@
+[
+ {
+  "role": "plan",
+  "model": "deepseek/deepseek-v4-flash",
+  "avg": 100,
+  "usd": 0.000379,
+  "price_source": "snapshot-2026-07-26",
+  "secs": 12.7,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 100,
+    "note": "13 lignes de contrat",
+    "secs": 12.7
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "anthropic/claude-sonnet-5",
+  "avg": 0,
+  "usd": 0.0,
+  "price_source": "snapshot-2026-07-26",
+  "secs": 28.0,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "0 lignes de contrat",
+    "secs": 28.0
+   }
+  ]
+ }
+]

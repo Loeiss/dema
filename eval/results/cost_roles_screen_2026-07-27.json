@@ -1,0 +1,364 @@
+[
+ {
+  "role": "code",
+  "model": "poolside/laguna-xs-2.1",
+  "profile": "efficiency",
+  "avg": 42,
+  "usd": 0.000609,
+  "price_source": "openrouter-live",
+  "secs": 28.2,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 5,
+    "note": "syntaxe: ligne 3 : SyntaxError: missing ) after a",
+    "secs": 14.4
+   },
+   {
+    "task": "agregateur",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 7.4
+   },
+   {
+    "task": "dedup",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 6.4
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "poolside/laguna-s-2.1",
+  "profile": "efficiency",
+  "avg": 33,
+  "usd": 5.1e-05,
+  "price_source": "openrouter-live",
+  "secs": 3.1,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 0.3,
+    "unavailable": true
+   },
+   {
+    "task": "agregateur",
+    "score": 100,
+    "note": "exécute et produit 1 item(s)",
+    "secs": 1.9
+   },
+   {
+    "task": "dedup",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 0.9,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "qwen/qwen3-coder-30b-a3b-instruct",
+  "profile": "efficiency",
+  "avg": 20,
+  "usd": 0.000147,
+  "price_source": "openrouter-live",
+  "secs": 20.5,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 9.2
+   },
+   {
+    "task": "agregateur",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 3.2
+   },
+   {
+    "task": "dedup",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 8.1
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-oss-120b",
+  "profile": "efficiency",
+  "avg": 73,
+  "usd": 0.000268,
+  "price_source": "openrouter-live",
+  "secs": 70.3,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 37.0
+   },
+   {
+    "task": "agregateur",
+    "score": 100,
+    "note": "exécute et produit 1 item(s)",
+    "secs": 26.5
+   },
+   {
+    "task": "dedup",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 6.8
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "minimax/minimax-m3",
+  "profile": "efficiency",
+  "avg": 73,
+  "usd": 0.001763,
+  "price_source": "openrouter-live",
+  "secs": 64.9,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 36.3
+   },
+   {
+    "task": "agregateur",
+    "score": 100,
+    "note": "exécute et produit 1 item(s)",
+    "secs": 5.6
+   },
+   {
+    "task": "dedup",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 23.0
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "qwen/qwen3.5-9b",
+  "profile": "efficiency",
+  "avg": 0,
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "secs": 14.3,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 14.3,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-oss-120b",
+  "profile": "efficiency",
+  "avg": 0,
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "secs": 93.5,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 93.5,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "nvidia/nemotron-3-nano-30b-a3b",
+  "profile": "efficiency",
+  "avg": 98,
+  "usd": 0.000416,
+  "price_source": "openrouter-live",
+  "secs": 19.2,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 98,
+    "note": "11 lignes de contrat",
+    "secs": 19.2
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "minimax/minimax-m3",
+  "profile": "efficiency",
+  "avg": 0,
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "secs": 86.1,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 86.1,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "qwen/qwen3.5-9b",
+  "profile": "efficiency",
+  "avg": 50,
+  "usd": 0.000159,
+  "price_source": "openrouter-live",
+  "secs": 116.3,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: <MANQUE>",
+    "secs": 21.6
+   },
+   {
+    "task": "complet",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 94.7,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5-nano",
+  "profile": "efficiency",
+  "avg": 100,
+  "usd": 0.000606,
+  "price_source": "openrouter-live",
+  "secs": 20.2,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: COMMANDE # VIDE, TRANSPORTEUR VID",
+    "secs": 8.8
+   },
+   {
+    "task": "complet",
+    "score": 100,
+    "note": "COMPLET",
+    "secs": 11.4
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "google/gemini-2.5-flash-lite",
+  "profile": "efficiency",
+  "avg": 100,
+  "usd": 2.7e-05,
+  "price_source": "openrouter-live",
+  "secs": 2.2,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: L'ÉTAT DE LA COMMANDE N'EST PAS D",
+    "secs": 1.2
+   },
+   {
+    "task": "complet",
+    "score": 100,
+    "note": "COMPLET",
+    "secs": 1.0
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "deepseek/deepseek-v4-flash",
+  "profile": "efficiency",
+  "avg": 50,
+  "usd": 3.2e-05,
+  "price_source": "openrouter-live",
+  "secs": 2.8,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX",
+    "secs": 1.4
+   },
+   {
+    "task": "complet",
+    "score": 0,
+    "note": "CREUX",
+    "secs": 1.4
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "qwen/qwen3.5-flash-02-23",
+  "profile": "efficiency",
+  "avg": 100,
+  "usd": 0.000514,
+  "price_source": "openrouter-live",
+  "secs": 10.6,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "5 questions propres",
+    "secs": 10.6
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "openai/gpt-5-nano",
+  "profile": "efficiency",
+  "avg": 0,
+  "usd": 0.001004,
+  "price_source": "openrouter-live",
+  "secs": 21.2,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 0,
+    "note": "pas un tableau JSON",
+    "secs": 21.2
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "google/gemini-2.5-flash-lite",
+  "profile": "efficiency",
+  "avg": 100,
+  "usd": 0.000154,
+  "price_source": "openrouter-live",
+  "secs": 3.2,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "5 questions propres",
+    "secs": 3.2
+   }
+  ]
+ }
+]

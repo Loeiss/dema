@@ -11,6 +11,9 @@ __pycache__/
 sandbox_server/.cache/
 data/docs/
 eval/outputs/
+# sorties de processus locales (les JSON/JSONL de benchmark restent versionnables)
+eval/results/*.log
+eval/results/*.pid
 # caches et miroirs publics re-téléchargeables (pas des sources du projet)
 sandbox_server/.cache/
 data/docs/

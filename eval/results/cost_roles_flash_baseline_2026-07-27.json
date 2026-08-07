@@ -1,0 +1,88 @@
+[
+ {
+  "role": "code",
+  "model": "deepseek/deepseek-v4-flash",
+  "profile": "current",
+  "avg": 73,
+  "usd": 0.000185,
+  "price_source": "openrouter-live",
+  "secs": 15.9,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 5.1
+   },
+   {
+    "task": "agregateur",
+    "score": 100,
+    "note": "exécute et produit 1 item(s)",
+    "secs": 6.0
+   },
+   {
+    "task": "dedup",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 4.8
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "deepseek/deepseek-v4-flash",
+  "profile": "current",
+  "avg": 100,
+  "usd": 0.000328,
+  "price_source": "openrouter-live",
+  "secs": 13.4,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 100,
+    "note": "14 lignes de contrat",
+    "secs": 13.4
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "deepseek/deepseek-v4-flash",
+  "profile": "current",
+  "avg": 100,
+  "usd": 3.2e-05,
+  "price_source": "openrouter-live",
+  "secs": 4.9,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX",
+    "secs": 2.2
+   },
+   {
+    "task": "complet",
+    "score": 100,
+    "note": "COMPLET",
+    "secs": 2.7
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "deepseek/deepseek-v4-flash",
+  "profile": "current",
+  "avg": 100,
+  "usd": 9.9e-05,
+  "price_source": "openrouter-live",
+  "secs": 4.8,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "6 questions propres",
+    "secs": 4.8
+   }
+  ]
+ }
+]

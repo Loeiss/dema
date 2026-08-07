@@ -1,0 +1,118 @@
+[
+ {
+  "role": "generation",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "current",
+  "avg": 57,
+  "usd": 0.000804,
+  "price_source": "openrouter-live",
+  "secs": 129.2,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 12.7
+   },
+   {
+    "task": "moyen",
+    "score": 85,
+    "note": "propre",
+    "secs": 14.7
+   },
+   {
+    "task": "gros",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 101.8,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "current",
+  "avg": 100,
+  "usd": 0.000116,
+  "price_source": "openrouter-live",
+  "secs": 9.0,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 3.8
+   },
+   {
+    "task": "agregateur",
+    "score": 100,
+    "note": "exécute et produit 1 item(s)",
+    "secs": 3.0
+   },
+   {
+    "task": "dedup",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 2.2
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "current",
+  "avg": 100,
+  "usd": 0.00038,
+  "price_source": "openrouter-live",
+  "secs": 30.1,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 100,
+    "note": "16 lignes de contrat",
+    "secs": 30.1
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "current",
+  "avg": 100,
+  "usd": 2e-05,
+  "price_source": "openrouter-live",
+  "secs": 2.6,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX",
+    "secs": 2.0
+   },
+   {
+    "task": "complet",
+    "score": 100,
+    "note": "COMPLET",
+    "secs": 0.6
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "current",
+  "avg": 100,
+  "usd": 9e-05,
+  "price_source": "openrouter-live",
+  "secs": 4.7,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "6 questions propres",
+    "secs": 4.7
+   }
+  ]
+ }
+]

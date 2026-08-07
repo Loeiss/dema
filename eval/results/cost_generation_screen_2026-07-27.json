@@ -1,0 +1,60 @@
+[
+ {
+  "role": "generation",
+  "model": "poolside/laguna-s-2.1",
+  "profile": "efficiency",
+  "avg": 75,
+  "usd": 0.002237,
+  "price_source": "openrouter-live",
+  "secs": 75.8,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 5.8
+   },
+   {
+    "task": "moyen",
+    "score": 54,
+    "note": "1 défaut(s) prod haut",
+    "secs": 36.1
+   },
+   {
+    "task": "gros",
+    "score": 85,
+    "note": "propre",
+    "secs": 33.9
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "kwaipilot/kat-coder-air-v2.5",
+  "profile": "efficiency",
+  "avg": 75,
+  "usd": 0.006189,
+  "price_source": "openrouter-live",
+  "secs": 51.0,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 6.5
+   },
+   {
+    "task": "moyen",
+    "score": 70,
+    "note": "3 connexion(s) pendante(s)",
+    "secs": 16.9
+   },
+   {
+    "task": "gros",
+    "score": 70,
+    "note": "5 connexion(s) pendante(s)",
+    "secs": 27.6
+   }
+  ]
+ }
+]
