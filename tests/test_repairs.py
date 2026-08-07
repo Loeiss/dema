@@ -696,6 +696,41 @@ def test_live_verify_reconciles_generic_hubspot_auth(monkeypatch):
     assert "genericAuthType" not in node["parameters"]
 
 
+def test_live_verify_reconciles_predefined_service_http_auth(monkeypatch):
+    """A predefined HTTP credential selector must receive the live service account."""
+    import live_verify as lv
+
+    monkeypatch.setattr(lv, "_api", lambda *_a, **_kw: ({"data": [
+        {"id": "hs-test", "name": "HubSpot test", "type": "hubspotAppToken"},
+        {"id": "notion-test", "name": "Notion test", "type": "notionApi"},
+    ]}, 200))
+    wf = {"nodes": [
+        _n("Contacts", "n8n-nodes-base.httpRequest", {
+            "authentication": "genericCredentialType",
+            "genericAuthType": "httpHeaderAuth",
+            "nodeCredentialType": "hubspotOAuth2Api",
+            "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+            "headerParameters": {"parameters": [
+                {"name": "Authorization", "value": "Bearer stale"},
+                {"name": "Content-Type", "value": "application/json"}]},
+        }),
+        _n("Créer base", "n8n-nodes-base.httpRequest", {
+            "method": "POST", "authentication": "predefinedCredentialType",
+            "nodeCredentialType": "notionApi",
+            "url": "https://api.notion.com/v1/databases",
+            "headerParameters": {"parameters": [
+                {"name": "Notion-Version", "value": "2022-06-28"}]},
+        }),
+    ], "connections": {}}
+
+    assert lv._attach_golden(wf, set()) == 2
+    assert wf["nodes"][0]["credentials"]["hubspotAppToken"]["id"] == "hs-test"
+    assert wf["nodes"][0]["parameters"]["headerParameters"]["parameters"] == [
+        {"name": "Content-Type", "value": "application/json"}]
+    assert wf["nodes"][1]["credentials"]["notionApi"]["id"] == "notion-test"
+    assert wf["nodes"][1]["parameters"]["headerParameters"]["parameters"]
+
+
 def test_modify_delta_rules():
     """Règle du delta (Léo 22/07) : une modif ne re-questionne ni ne perd les valeurs
     non concernées. Cas canon : « ajoute une copie sur un Google Doc » sur un workflow

@@ -107,6 +107,12 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
         return v in (None, "")
 
     _test_email = res.get("testEmail", "")
+    _http_services = {
+        "api.hubapi.com": ("hubspotAppToken", "hubspotApi", "hubspotOAuth2Api"),
+        "api.notion.com": ("notionApi", "notionOAuth2Api"),
+        "api.airtable.com": ("airtableTokenApi", "airtableApi", "airtableOAuth2Api"),
+        "slack.com": ("slackApi", "slackOAuth2Api"),
+    }
 
     def _swap_invalid(o):
         if isinstance(o, str):
@@ -159,22 +165,29 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                 n.pop("credentials", None)
         n["parameters"] = _swap_invalid(n.get("parameters") or {})
         p = n["parameters"]
-        # Même réconciliation que le déploiement produit : un httpRequest HubSpot
-        # généré en auth générique doit exploiter le hubspotAppToken réel du banc.
-        # Sans cette conversion, le test juge « compte absent » alors qu'il est déjà
-        # connecté dans n8n — et ne couvre jamais le rapprochement CRM.
-        if (t.endswith(".httprequest")
-                and str(p.get("authentication")) == "genericCredentialType"
-                and "api.hubapi.com" in str(p.get("url") or "").lower()
-                and _live_by_type.get("hubspotAppToken")):
-            cred = _live_by_type["hubspotAppToken"]
-            p["authentication"] = "predefinedCredentialType"
-            p["nodeCredentialType"] = "hubspotAppToken"
-            p.pop("genericAuthType", None)
-            p.pop("sendHeaders", None)
-            p.pop("headerParameters", None)
-            n["credentials"] = {"hubspotAppToken": cred}
-            n_att += 1
+        # Même réconciliation que le déploiement produit pour les rares appels HTTP
+        # non couverts par un node natif. Couvre auth générique ET prédéfinie, tout en
+        # conservant les en-têtes métier comme Notion-Version.
+        if (t.endswith(".httprequest") and not n.get("credentials")
+                and str(p.get("authentication")) in
+                    ("genericCredentialType", "predefinedCredentialType")):
+            url_l = str(p.get("url") or "").lower()
+            candidates = next((cts for host, cts in _http_services.items()
+                               if host in url_l), ())
+            chosen = next((ct for ct in candidates if _live_by_type.get(ct)), None)
+            if chosen:
+                was_generic = p.get("authentication") == "genericCredentialType"
+                p["authentication"] = "predefinedCredentialType"
+                p["nodeCredentialType"] = chosen
+                p.pop("genericAuthType", None)
+                if was_generic:
+                    hp = p.get("headerParameters")
+                    if isinstance(hp, dict) and isinstance(hp.get("parameters"), list):
+                        hp["parameters"] = [h for h in hp["parameters"]
+                            if str((h or {}).get("name") or "").lower() not in
+                            ("authorization", "x-api-key", "apikey", "api-key")]
+                n["credentials"] = {chosen: _live_by_type[chosen]}
+                n_att += 1
         sc = SCHEMAS.get(n.get("type", "")) or {}
         ctypes = sc.get("credentials") or []
         attached = bool(n.get("credentials"))
@@ -184,6 +197,15 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                     n["credentials"] = {ctype: dict(creds[ctype])}
                     if ctype == "slackApi":
                         p["authentication"] = "accessToken"
+                    if t.endswith(".hubspot"):
+                        p["authentication"] = {
+                            "hubspotApi": "apiKey", "hubspotAppToken": "appToken",
+                            "hubspotOAuth2Api": "oAuth2",
+                        }.get(ctype, p.get("authentication"))
+                    if t.endswith(".notion"):
+                        p["authentication"] = {
+                            "notionApi": "apiKey", "notionOAuth2Api": "oAuth2",
+                        }.get(ctype, p.get("authentication"))
                     n_att += 1
                     attached = True
                     break

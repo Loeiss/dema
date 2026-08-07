@@ -63,6 +63,27 @@ def _malformed_http_origin(url: object) -> bool:
     return bool(re.match(r"^https?://(?:/|$)", value, re.I))
 
 
+def _native_service_replacement(n: dict) -> str | None:
+    """Name the native node required for a covered first-party API operation."""
+    if not (n.get("type") or "").lower().endswith(".httprequest"):
+        return None
+    p = n.get("parameters") or {}
+    url = str(p.get("url") or "").lower().lstrip("=")
+    method = str(p.get("method") or "GET").upper()
+    if "api.hubapi.com/crm/v3/objects/contacts" in url:
+        return "HubSpot"
+    if "api.notion.com/v1/" not in url:
+        return None
+    path = url.split("api.notion.com", 1)[-1].split("?", 1)[0]
+    # Le node Notion courant ne sait pas créer la base elle-même : HTTP légitime.
+    if method == "POST" and path.rstrip("/") == "/v1/databases":
+        return None
+    if (path == "/v1/search" or re.search(r"/v1/databases/.+/query$", path)
+            or path.startswith("/v1/pages") or path.startswith("/v1/blocks")):
+        return "Notion"
+    return None
+
+
 def lint(wf: dict) -> list[dict]:
     """Renvoie la liste des défauts prêt-pour-prod d'un workflow n8n."""
     out: list[dict] = []
@@ -119,6 +140,13 @@ def lint(wf: dict) -> list[dict]:
         t = (n.get("type") or "").lower()
         p = n.get("parameters") or {}
         name = n.get("name", "?")
+
+        native = _native_service_replacement(n)
+        if native:
+            out.append({"sev": "haut", "cls": "native_node", "node": name,
+                        "msg": f"appel HTTP brut vers {native} alors que le node "
+                               "natif n8n couvre cette opération : utiliser le node "
+                               "natif avec son credential"})
 
         # 1) IDEMPOTENCE : créer une ressource de STOCKAGE dans un workflow récurrent
         # -> recréée vide chaque run, la dédup / mémoire d'état est cassée.

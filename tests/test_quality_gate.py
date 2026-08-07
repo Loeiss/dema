@@ -13,6 +13,8 @@ ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "eval"))
 
 import intake  # noqa: E402
+import pair_log  # noqa: E402
+import prod_lint  # noqa: E402
 
 
 def _server():
@@ -134,3 +136,167 @@ def test_server_accepts_a_working_n8n_key(monkeypatch):
     monkeypatch.setattr(srv, "n8n_api", lambda *args, **kwargs: (200, {"data": []}))
 
     assert srv._require_live_n8n_key() is None
+
+
+def test_native_nodes_are_required_when_they_cover_the_api_operation():
+    def http(name, method, url):
+        return {"name": name, "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"method": method, "url": url}}
+
+    wf = {"nodes": [
+        http("Contacts", "GET", "https://api.hubapi.com/crm/v3/objects/contacts"),
+        http("Recherche Notion", "POST", "https://api.notion.com/v1/search"),
+        http("Créer base", "POST", "https://api.notion.com/v1/databases"),
+        {"name": "HubSpot natif", "type": "n8n-nodes-base.hubspot",
+         "parameters": {"resource": "contact", "operation": "getAll"}},
+    ], "connections": {}}
+
+    issues = prod_lint.lint(wf)
+    native = {x["node"] for x in issues if x.get("cls") == "native_node"}
+
+    assert native == {"Contacts", "Recherche Notion"}
+    assert "Créer base" not in native  # opération absente du node Notion natif
+
+
+def test_reconciliation_covers_predefined_http_and_aligns_native_auth(monkeypatch):
+    srv = _server()
+    monkeypatch.setattr(srv, "_client_cred_index", lambda *_: {
+        "hubspotAppToken": [{"id": "hs1", "name": "HubSpot"}],
+        "notionApi": [{"id": "no1", "name": "Notion"}],
+    })
+    wf = {"nodes": [
+        {"name": "HTTP HubSpot", "type": "n8n-nodes-base.httpRequest",
+         "parameters": {"url": "https://api.hubapi.com/crm/v3/objects/contacts",
+                        "authentication": "predefinedCredentialType",
+                        "nodeCredentialType": "hubspotOAuth2Api"}},
+        {"name": "HTTP Notion exceptionnel", "type": "n8n-nodes-base.httpRequest",
+         "parameters": {"method": "POST", "url": "https://api.notion.com/v1/databases",
+                        "authentication": "predefinedCredentialType",
+                        "nodeCredentialType": "notionApi", "sendHeaders": True,
+                        "headerParameters": {"parameters": [
+                            {"name": "Notion-Version", "value": "2022-06-28"}]}}},
+        {"name": "HubSpot natif", "type": "n8n-nodes-base.hubspot",
+         "parameters": {"authentication": "oAuth2", "resource": "contact"}},
+        {"name": "Notion natif", "type": "n8n-nodes-base.notion",
+         "parameters": {"authentication": "oAuth2", "resource": "page"}},
+    ], "connections": {}}
+
+    actions = srv.reconcile_credentials("https://n8n.test", "key", wf)
+
+    assert len(actions) == 4
+    assert wf["nodes"][0]["credentials"]["hubspotAppToken"]["id"] == "hs1"
+    assert wf["nodes"][0]["parameters"]["nodeCredentialType"] == "hubspotAppToken"
+    assert wf["nodes"][1]["credentials"]["notionApi"]["id"] == "no1"
+    assert wf["nodes"][1]["parameters"]["headerParameters"]["parameters"]
+    assert wf["nodes"][2]["parameters"]["authentication"] == "appToken"
+    assert wf["nodes"][3]["parameters"]["authentication"] == "apiKey"
+
+
+def test_failed_client_dry_run_blocks_an_otherwise_green_delivery():
+    srv = _server()
+    local = [{"node": "Code", "status": "ok", "msg": "1 item"}]
+    live = {"ran": True, "nodes": [{"node": "Code", "status": "ok"}]}
+
+    decision = srv._assess_delivery(
+        local, live,
+        client_dry_run={"ok": False, "statut": "inconnu", "error": "aucune exécution"},
+    )
+
+    assert decision["deliverable"] is False
+    assert decision["hard_errors"][0]["node"] == "test à blanc client"
+
+
+def test_client_dry_run_triggers_https_webhook_with_a_valid_context(monkeypatch):
+    """The self-hosted n8n certificate must not prevent the proof execution."""
+    import time
+    import urllib.request
+
+    srv = _server()
+    seen = {"contexts": [], "deleted": False}
+
+    def api(_url, _key, method, path, payload=None):
+        if method == "POST" and path == "/workflows":
+            return 200, {"id": "wf-dry"}
+        if method == "POST" and path.endswith("/activate"):
+            return 200, {"active": True}
+        if method == "GET" and path.startswith("/executions?"):
+            return 200, {"data": [{"id": "exec-1", "status": "success"}]}
+        if method == "GET" and path.startswith("/executions/exec-1"):
+            return 200, {"status": "success", "data": {"resultData": {"runData": {}}}}
+        if method == "DELETE":
+            seen["deleted"] = True
+        return 200, {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def urlopen(_request, **kwargs):
+        seen["contexts"].append(kwargs.get("context"))
+        return Response()
+
+    monkeypatch.setattr(srv, "n8n_api", api)
+    monkeypatch.setattr(srv, "_client_cred_index", lambda *_: {})
+    monkeypatch.setattr(srv, "reconcile_credentials", lambda *_: [])
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(time, "sleep", lambda *_: None)
+    wf = {"nodes": [
+        {"id": "t", "name": "Départ", "type": "n8n-nodes-base.manualTrigger",
+         "parameters": {}, "position": [0, 0]},
+        {"id": "s", "name": "Lire", "type": "n8n-nodes-base.set",
+         "parameters": {}, "position": [200, 0]},
+    ], "connections": {"Départ": {"main": [[
+        {"node": "Lire", "type": "main", "index": 0}
+    ]]}}, "settings": {}}
+
+    result = srv._client_dry_run(wf, "https://n8n.test", "key")
+
+    assert result["ok"] is True and result["statut"] == "success"
+    assert seen["contexts"] and seen["contexts"][0] is not None
+    assert seen["deleted"] is True
+
+
+def test_voice_has_keyless_native_recognition_and_server_fallback():
+    source = (ROOT / "site" / "layout.js").read_text(encoding="utf-8")
+    app = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
+
+    assert "window.SpeechRecognition || window.webkitSpeechRecognition" in source
+    assert "if(NativeRecognition) startNative(); else startRec();" in source
+    assert "fetch('/api/transcribe?lang=fr'" in source
+    assert 'data-voice="ask"' in app and 'data-voice="buildMsg"' in app
+
+
+def test_successful_runtime_code_repair_is_recorded(monkeypatch):
+    srv = _server()
+    wf = {"nodes": [{"name": "Transformer", "type": "n8n-nodes-base.code",
+                     "parameters": {"jsCode": "return broken;"}}],
+          "connections": {}}
+    calls = {"execute": 0}
+    records = []
+
+    def execute(*_args, **_kwargs):
+        calls["execute"] += 1
+        if calls["execute"] == 1:
+            return ([{"node": "Transformer", "status": "crash", "msg": "broken"}],
+                    {"Transformer": [{"json": {"value": 1}}]}, {})
+        return ([{"node": "Transformer", "status": "ok", "msg": "1 item"}],
+                {"Transformer": [{"json": {"value": 1}}]},
+                {"Transformer": [{"json": {"value": 1}}]})
+
+    monkeypatch.setattr(srv, "_ce_execute", execute)
+    monkeypatch.setattr(srv, "_ce_llm_fix", lambda *_a, **_k: "return items;")
+    monkeypatch.setattr(srv, "_ce_run_js",
+                        lambda *_a, **_k: '{"ok":true,"count":1,"undef":false}')
+    monkeypatch.setattr(pair_log, "record",
+                        lambda before, after, cls: records.append((before, after, cls)))
+
+    report = srv._chain_verify_repair(wf)
+
+    assert report[0]["status"] == "ok"
+    assert wf["nodes"][0]["parameters"]["jsCode"] == "return items;"
+    assert len(records) == 1
+    assert records[0][2] == "runtime_code_repair"
+    assert records[0][0] != records[0][1]

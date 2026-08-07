@@ -184,24 +184,56 @@ window.fluxoConfirm = function(message, opts){ return window.fluxoModal(Object.a
 window.fluxoAlert   = function(message, opts){ return window.fluxoModal(Object.assign({kind:'alert',   message:message}, opts||{})); };
 window.fluxoPrompt  = function(message, opts){ return window.fluxoModal(Object.assign({kind:'prompt',  message:message}, opts||{})); };
 
-/* Commande vocale : dictée par TRANSCRIPTION IA (Whisper) côté serveur — fiable sur TOUS
-   les navigateurs, contrairement à la reconnaissance native (fragile, dépendante de Google).
-   On enregistre l'audio dans le navigateur (MediaRecorder), on l'envoie au moteur
-   (POST /api/transcribe, corps = audio brut), et on insère le texte renvoyé dans le champ.
-   Clic = démarrer / re-clic = transcrire. Attache un bouton micro à un champ texte. */
+/* Commande vocale : reconnaissance native quand le navigateur la fournit (aucune clé
+   serveur requise), sinon transcription Whisper via MediaRecorder + /api/transcribe.
+   Clic = démarrer / re-clic = terminer. Attache un bouton micro à un champ texte. */
 window.fluxoAttachVoice = function(btn, target){
   if(!btn || !target || btn._voiceWired) return;
   const md = navigator.mediaDevices;
+  const NativeRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const canRecord = !!(md && md.getUserMedia && window.MediaRecorder);
-  if(!canRecord){ btn.style.display = 'none'; return; }   // navigateur trop ancien
+  if(!NativeRecognition && !canRecord){ btn.style.display = 'none'; return; }
   btn._voiceWired = true;
   btn.setAttribute('title', 'Dicter à la voix (cliquez pour parler, re-cliquez pour transcrire)');
   const MAX_MS = 60000, MAX_BYTES = 190000;   // ~1 min ; le moteur limite le corps à 200 Ko
-  let rec = null, stream = null, chunks = [], state = 'idle', cutoff = null;   // idle | recording | working
+  let rec = null, nativeRec = null, stream = null, chunks = [], state = 'idle', cutoff = null;
   function setState(s){ state = s;
     btn.classList.toggle('listening', s === 'recording');
     btn.classList.toggle('working',  s === 'working'); }
   function stopStream(){ if(stream){ stream.getTracks().forEach(t=>t.stop()); stream = null; } }
+  function insertText(text){
+    text = String(text||'').trim(); if(!text) return false;
+    const base = target.value ? target.value.replace(/\s+$/,'') + ' ' : '';
+    target.value = base + text;
+    target.dispatchEvent(new Event('input', { bubbles:true }));
+    target.focus(); return true;
+  }
+  function startNative(){
+    let heard = false;
+    try{ nativeRec = new NativeRecognition(); }
+    catch(_){ if(canRecord) startRec(); return; }
+    nativeRec.lang = 'fr-FR'; nativeRec.continuous = false; nativeRec.interimResults = false;
+    nativeRec.onresult = e=>{
+      let text='';
+      for(let i=e.resultIndex||0;i<e.results.length;i++) text += (e.results[i][0]&&e.results[i][0].transcript)||'';
+      heard = insertText(text) || heard;
+    };
+    nativeRec.onerror = e=>{
+      if(e && (e.error==='not-allowed'||e.error==='service-not-allowed'))
+        window.toast && window.toast('Autorisez le micro dans le navigateur pour dicter.');
+      else if(e && e.error!=='aborted' && e.error!=='no-speech')
+        window.toast && window.toast('La dictée vocale a échoué — réessayez.');
+    };
+    nativeRec.onend = ()=>{
+      if(cutoff){ clearTimeout(cutoff); cutoff=null; }
+      nativeRec=null; setState('idle');
+      if(!heard) window.toast && window.toast('Je n’ai rien entendu — réessayez en parlant plus près du micro.');
+    };
+    try{ nativeRec.start(); setState('recording');
+      window.toast && window.toast('Parlez, puis re-cliquez le micro pour terminer.');
+      cutoff=setTimeout(()=>{ if(nativeRec) try{ nativeRec.stop(); }catch(_){} },MAX_MS);
+    }catch(_){ nativeRec=null; setState('idle'); if(canRecord) startRec(); }
+  }
   async function startRec(){
     try{ stream = await md.getUserMedia({ audio: true }); }
     catch(err){ try{ console.warn('[Fluxo dictée] micro refusé :', err && err.name); }catch(_){}
@@ -236,10 +268,7 @@ window.fluxoAttachVoice = function(btn, target){
         window.toast && window.toast('La dictée par IA arrive très bientôt (mise en place côté serveur).'); setState('idle'); return; }
       const d = await r.json().catch(()=>({}));
       if(r.ok && d && d.ok && d.text && d.text.trim()){
-        const base = target.value ? target.value.replace(/\s+$/,'') + ' ' : '';
-        target.value = base + d.text.trim();
-        target.dispatchEvent(new Event('input', { bubbles:true }));   // déclenche autoGrow / oninput
-        target.focus();
+        insertText(d.text);
       } else if(r.ok && d && d.ok){
         window.toast && window.toast('Je n\'ai rien entendu — réessayez en parlant plus près du micro.');
       } else {
@@ -253,9 +282,13 @@ window.fluxoAttachVoice = function(btn, target){
   }
   btn.addEventListener('click', function(e){
     e.preventDefault();
-    if(state === 'recording'){ stopRec(); return; }
+    if(state === 'recording'){
+      if(nativeRec){ setState('working'); try{ nativeRec.stop(); }catch(_){} }
+      else stopRec();
+      return;
+    }
     if(state === 'working'){ return; }   // transcription en cours -> on ignore les clics
-    startRec();
+    if(NativeRecognition) startNative(); else startRec();
   });
 };
 

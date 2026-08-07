@@ -14,10 +14,21 @@ import json
 
 # (service, opérations à capturer) : tout ce qui ÉCRIT ou ENVOIE. Une opération de
 # lecture (getAll, search, read) reste RÉELLE — c'est la donnée du client.
-_SEND_ALL = (".gmail", ".slack", ".telegram", ".discord", ".emailsend",
+_SEND_ALL = (".slack", ".telegram", ".discord", ".emailsend",
              ".respondtowebhook")
 _WRITE_OPS = ("append", "appendorupdate", "update", "create", "upsert", "send",
               "post", "upload", "move", "delete", "share", "createfromtext")
+_READ_OPS = ("get", "getall", "search", "read", "lookup", "download")
+
+
+def _http_post_is_read(url: str) -> bool:
+    """Known APIs that express a read/search with POST rather than GET."""
+    u = (url or "").lower()
+    return (
+        "api.notion.com/v1/search" in u
+        or ("api.notion.com/v1/databases/" in u and "/query" in u)
+        or ("api.hubapi.com/crm/v3/objects/" in u and u.split("?", 1)[0].endswith("/search"))
+    )
 
 
 def _est_envoi(n: dict) -> bool:
@@ -26,11 +37,18 @@ def _est_envoi(n: dict) -> bool:
     if t.endswith(_SEND_ALL):
         return True
     op = str(p.get("operation") or "").lower()
+    if t.endswith(".gmail"):
+        # Gmail sait aussi LIRE. Sans operation, le resource message a pour défaut
+        # « send » dans n8n ; les opérations explicitement lisibles restent réelles.
+        return op not in _READ_OPS
     if op in _WRITE_OPS:
         return True
-    if t.endswith(".httprequest") and str(p.get("method") or "GET").upper() in \
-            ("POST", "PUT", "PATCH", "DELETE"):
-        return True
+    if t.endswith(".httprequest"):
+        method = str(p.get("method") or "GET").upper()
+        if method == "POST" and _http_post_is_read(str(p.get("url") or "")):
+            return False
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            return True
     return False
 
 

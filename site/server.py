@@ -413,6 +413,11 @@ _BUILD_SYS = (
     "(drive/sheets/calendar/gmail) — utilise TOUJOURS les nodes natifs (googleDrive, "
     "googleSheets, googleCalendar, gmail) : les credentials s'y attachent, l'appel "
     "brut échoue systématiquement au déploiement.\n"
+    "- HUBSPOT / NOTION / AIRTABLE / SLACK : même règle. Utilise le node NATIF dès "
+    "qu'il couvre l'opération (lecture, recherche, création ou mise à jour). Un "
+    "httpRequest vers leur API n'est permis que si le node natif ne propose réellement "
+    "pas cette opération ; dans ce cas garde predefinedCredentialType et le credential "
+    "du service. Ne contourne JAMAIS un node natif juste pour écrire du JSON.\n"
     "- SCRAPING PROTÉGÉ (LinkedIn, Instagram, avis Google Maps, sites anti-bot) : ne "
     "scrape JAMAIS directement ces cibles (403 garanti). Utilise un ACTOR APIFY via "
     "httpRequest : POST https://api.apify.com/v2/acts/<actor>/run-sync-get-dataset-items "
@@ -2603,6 +2608,9 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
         name = bad["node"]
         total += 1
         node = next((n for n in wf["nodes"] if n.get("name") == name), None)
+        import copy as _cp
+        _before_repair = _cp.deepcopy(wf)
+        repair_cls = ""
         progressed = False
         # 1) VIDE -> la cause est souvent EN AMONT : on tente d'abord de re-sourcer une
         #    expression d'URL amont qui résout à vide (champ manquant récupéré du nœud
@@ -2614,6 +2622,7 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
                 url_fixed.add(http["name"])
                 log(f"Cause en amont corrigée : URL de « {http['name']} » re-sourcée "
                     f"(champ manquant récupéré du nœud qui l'a).")
+                repair_cls = "runtime_empty_url_repair"
                 progressed = True
         # 2) réparation LOCALE du code, VALIDÉE avant d'être gardée : on la lance sur
         #    l'entrée réelle et on ne la conserve QUE si elle produit vraiment des items
@@ -2636,7 +2645,14 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
                 if tr.get("ok") and tr.get("count") and not tr.get("undef"):
                     node.setdefault("parameters", {})["jsCode"] = newjs
                     log(f"Étape « {name} » réparée (exécutée sur vraie donnée).")
+                    repair_cls = "runtime_code_repair"
                     progressed = True
+        if progressed:
+            try:
+                from pair_log import record as _rec
+                _rec(_before_repair, wf, repair_cls or "runtime_repair")
+            except Exception:  # noqa: BLE001
+                pass
         if not progressed and (not node or not node.get("type", "").lower().endswith(".code")):
             attempts[name] = 9   # nœud non-code non résolu -> on n'insiste pas
     if cancelled and cancelled():
@@ -2979,13 +2995,35 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
         return {"ok": False, "error": f"création refusée HTTP {_st}: " + str(_d)[:160]}
     _wid = (_d.get("data") or _d).get("id")
     try:
-        n8n_api(url, key, "POST", f"/workflows/{_wid}/activate")
+        _sa, _da = n8n_api(url, key, "POST", f"/workflows/{_wid}/activate")
+        if _sa not in (200, 201):
+            return {"ok": False, "statut": "activation_refusee",
+                    "error": f"activation refusée HTTP {_sa}: " + str(_da)[:160],
+                    "envois_neutralises": _caps, "captures": []}
+        import ssl as _ssl
+        import urllib.error as _ue
         import urllib.request as _ur
-        try:
-            _ur.urlopen(f"{url}/webhook/{_path}", timeout=60,
-                        context=CTX if "CTX" in globals() else None)
-        except Exception:  # noqa: BLE001
-            pass
+        _triggered, _trigger_error = False, ""
+        for _attempt in range(3):
+            if _attempt:
+                _t.sleep(1)
+            try:
+                with _ur.urlopen(
+                    f"{url}/webhook/{_path}", timeout=60,
+                    context=_ssl._create_unverified_context(),
+                ):
+                    _triggered = True
+                    break
+            except _ue.HTTPError as _exc:
+                # Un HTTP 5xx peut être le résultat du workflow : l'exécution existe
+                # alors et sera lue ci-dessous. Un 404 juste après activate signifie
+                # que n8n n'a pas encore enregistré le webhook : on retente.
+                _trigger_error = f"webhook HTTP {_exc.code}"
+                if _exc.code != 404:
+                    _triggered = True
+                    break
+            except Exception as _exc:  # noqa: BLE001
+                _trigger_error = str(_exc)[:120]
         _t.sleep(2)
         _se, _ex = n8n_api(url, key, "GET", f"/executions?workflowId={_wid}&limit=1")
         _run, _caps_out, _status = {}, [], "inconnu"
@@ -3005,10 +3043,21 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
                 _verdict = _vc(ask, wf, _fake_exec, _out_txt)
             except Exception:  # noqa: BLE001
                 _verdict = None
-        return {"ok": True, "statut": _status, "captures": _caps_out,
-                "envois_neutralises": _caps, "verdict_client": _verdict,
-                "message": f"{len(_caps_out)} envoi(s) capturé(s) — rien n'est parti, "
-                           "voici ce qui SERAIT arrivé, jugé comme si c'était reçu."}
+        result = {"ok": _status == "success", "statut": _status,
+                  "captures": _caps_out, "envois_neutralises": _caps,
+                  "verdict_client": _verdict,
+                  "message": f"{len(_caps_out)} envoi(s) capturé(s) — rien n'est "
+                             "parti, voici ce qui SERAIT arrivé, jugé comme si "
+                             "c'était reçu."}
+        if _status != "success":
+            result["error"] = ("le test à blanc n'a pas produit une exécution n8n "
+                               f"réussie (statut : {_status})")
+            if not _triggered and _trigger_error:
+                result["error"] += f" ; déclenchement : {_trigger_error}"
+        if isinstance(_verdict, dict) and _verdict.get("verdict") == "echec":
+            result["ok"] = False
+            result["error"] = "le juge client a rejeté le résultat du test à blanc"
+        return result
     finally:
         try:
             n8n_api(url, key, "POST", f"/workflows/{_wid}/deactivate")
@@ -3074,6 +3123,27 @@ def _available_accounts_block(url: str, key: str) -> str:
             "que l'utilisateur n'a pas si l'un de ceux-ci fait le travail.")
 
 
+def _align_native_auth(n: dict, credential_type: str) -> None:
+    """Align a native service node's auth selector with its credential variant."""
+    node_type = str(n.get("type") or "").lower()
+    params = n.setdefault("parameters", {})
+    if node_type.endswith(".hubspot"):
+        mode = {
+            "hubspotApi": "apiKey",
+            "hubspotAppToken": "appToken",
+            "hubspotOAuth2Api": "oAuth2",
+        }.get(credential_type)
+        if mode:
+            params["authentication"] = mode
+    elif node_type.endswith(".notion"):
+        mode = {
+            "notionApi": "apiKey",
+            "notionOAuth2Api": "oAuth2",
+        }.get(credential_type)
+        if mode:
+            params["authentication"] = mode
+
+
 def reconcile_credentials(url: str, key: str, wf: dict) -> list:
     """AU DÉPLOIEMENT : on connaît enfin le n8n DU CLIENT. Pour chaque nœud à compte
     non branché, si le client possède déjà un compte du bon type — ou d'un type
@@ -3096,22 +3166,32 @@ def reconcile_credentials(url: str, key: str, wf: dict) -> list:
             continue                                  # déjà branché
         t = str(n.get("type") or "").lower()
         p = n.setdefault("parameters", {})
-        # 1) httpRequest en auth générique vers un service connu -> compte dédié du client
-        if t.endswith(".httprequest") and str(p.get("authentication")) == "genericCredentialType":
+        # 1) HTTP exceptionnel vers un service connu : rattacher le compte dédié en
+        # auth générique OU prédéfinie. La porte native_node interdit séparément les
+        # HTTP que le node natif sait faire ; ce chemin reste pour ses vraies lacunes.
+        if t.endswith(".httprequest") and str(p.get("authentication")) in (
+                "genericCredentialType", "predefinedCredentialType"):
             url_field = str(p.get("url") or "")
             svc = next((s for h, s in _HOST_SERVICE.items() if h in url_field), None)
             if svc:
                 ct, cred = _present(_SERVICE_CRED.get(svc, []))
                 if ct:
+                    was_generic = p.get("authentication") == "genericCredentialType"
                     p["authentication"] = "predefinedCredentialType"
                     p["nodeCredentialType"] = ct
                     p.pop("genericAuthType", None)
-                    p.pop("sendHeaders", None)
-                    p.pop("headerParameters", None)
+                    # Supprime uniquement les en-têtes d'auth écrits à la main ; garde
+                    # Notion-Version/Content-Type et les autres en-têtes métier.
+                    if was_generic:
+                        hp = p.get("headerParameters")
+                        if isinstance(hp, dict) and isinstance(hp.get("parameters"), list):
+                            hp["parameters"] = [h for h in hp["parameters"]
+                                if str((h or {}).get("name") or "").lower() not in
+                                ("authorization", "x-api-key", "apikey", "api-key")]
                     n["credentials"] = {ct: {"id": cred["id"], "name": cred["name"]}}
                     actions.append({"node": n.get("name"), "type": ct,
                                     "action": f"compte {svc} du client rattaché "
-                                              "(auth générique remplacée)"})
+                                              "(HTTP exceptionnel authentifié)"})
                 continue
         # 2) nœud de service standard : type accepté par son schéma, présent chez le client
         s = _SCHEMAS.get(n.get("type", "")) or {}
@@ -3122,6 +3202,7 @@ def reconcile_credentials(url: str, key: str, wf: dict) -> list:
         ct, cred = _present(ordered)
         if ct:
             n["credentials"] = {ct: {"id": cred["id"], "name": cred["name"]}}
+            _align_native_auth(n, ct)
             actions.append({"node": n.get("name"), "type": ct,
                             "action": "compte existant du client rattaché"})
     return actions
@@ -3905,7 +3986,8 @@ def _live_delivery_split(report: list) -> tuple[list, list]:
 
 def _assess_delivery(report: list, live: dict | None,
                      static_issues: list | None = None,
-                     node_unavailable: str | None = None) -> dict:
+                     node_unavailable: str | None = None,
+                     client_dry_run: dict | None = None) -> dict:
     """Return the single final delivery decision used by the server and tests."""
     local_bad, local_confirm = _exec_split(report)
     hard = list(local_bad)
@@ -3926,6 +4008,18 @@ def _assess_delivery(report: list, live: dict | None,
     hard.extend(static_issues or [])
     if node_unavailable:
         hard.append({"node": "workflow", "status": "error", "msg": node_unavailable})
+    if client_dry_run is not None:
+        client_verdict = client_dry_run.get("verdict_client")
+        verdict_name = (client_verdict.get("verdict")
+                        if isinstance(client_verdict, dict) else None)
+        dry_ok = (client_dry_run.get("ok") is True
+                  and client_dry_run.get("statut") == "success"
+                  and verdict_name != "echec")
+        if not dry_ok:
+            hard.append({"node": "test à blanc client", "status": "error",
+                         "msg": (client_dry_run.get("error")
+                                 or "les lectures réelles avec les comptes du client "
+                                    "n'ont pas été prouvées")[:180]})
     # A local and a live pass can report the same node/message. The product metric is
     # a count of known red nodes, not a count of duplicated observations.
     hard = list({(str(x.get("node") or "workflow"), str(x.get("msg") or "")): x
@@ -5768,6 +5862,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
     restant est un compte/clé à connecter (le seul échec acceptable). On garde le meilleur
     essai. Rigueur > rapidité (l'utilisateur préfère une boucle un peu plus longue mais sûre)."""
     j = JOBS[job]
+    _client_proof = None
     def log(m): j["log"] += m + "\n"
     try:
         # Créé avant tout appel modèle : le cahier des charges fait partie du coût du
@@ -6562,8 +6657,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     log("Test à blanc sur VOTRE n8n (vos comptes, aucun envoi)...")
                     _dr = _client_dry_run(json.loads(json.dumps(wf)),
                                           client_n8n["url"], client_n8n["key"], ask)
+                    _client_proof = _dr
+                    j["dry_run"] = _dr
                     if _dr.get("ok"):
-                        j["dry_run"] = _dr
                         log(f"Test à blanc : {len(_dr.get('captures') or [])} envoi(s) "
                             "capturé(s) chez vous — rien n'est parti.")
                         # PREUVE DE TERRAIN (question utilisateur 19/07) : l'exécution
@@ -6589,8 +6685,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                 store_skeleton_auto(ask, wf, max_lib=250)
                         except Exception:  # noqa: BLE001
                             pass
+                    else:
+                        log("Test à blanc non prouvé : "
+                            + str(_dr.get("error") or _dr.get("statut") or "échec")[:160]
+                            + ". Livraison bloquée jusqu'à connexion/correction.")
                 except Exception:  # noqa: BLE001
-                    pass
+                    _client_proof = {"ok": False, "statut": "incident",
+                                     "error": "test à blanc client indisponible"}
+                    j["dry_run"] = _client_proof
         except Exception:  # noqa: BLE001
             pass
         # PASSE FINALE DE BOUT EN BOUT : toute réparation tardive ci-dessus invalide
@@ -6610,7 +6712,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # un candidat final différent : le rapport de CETTE passe fait autorité.
         if not _final_live.get("activation_refused"):
             j.pop("node_unavailable", None)
-        _decision = _assess_delivery(report, _final_live, _final_static)
+        _decision = _assess_delivery(
+            report, _final_live, _final_static,
+            client_dry_run=(_client_proof if client_n8n else None),
+        )
         bad = _decision["hard_errors"]
         keymiss = _decision["confirmations"]
         n_bad = len(bad)
@@ -6674,6 +6779,15 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                           + str(x.get("node") or "concernée") + " » ?"),
                     "opts": [], "multi": False,
                 } for x in _user_missing[:4]]
+            if client_n8n and _client_proof is not None \
+                    and not _client_proof.get("ok"):
+                j.setdefault("needs_input", []).append({
+                    "q": ("Connectez ou sélectionnez dans votre n8n les comptes "
+                          "indispensables indiqués pour ce workflow, puis relancez "
+                          "la construction afin que le test à blanc puisse lire vos "
+                          "vraies données."),
+                    "opts": [], "multi": False,
+                })
             log("🛑 " + j["error"])
         try:
             with open(DATA / "delivery_quality.jsonl", "a") as _dq:
