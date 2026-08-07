@@ -6,6 +6,8 @@ import importlib.util
 import pathlib
 import sys
 
+import pytest
+
 
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "eval"))
@@ -113,3 +115,22 @@ def test_front_uses_progress_watchdog_not_six_minute_total_cutoff():
     assert "progressSig!==window._lastServerProgressSig" in source
     assert "cutForNoCredits(job)" in source
     assert "cutForNoCredits(d.job)" not in source
+
+
+def test_server_refuses_a_revoked_n8n_key_before_serving(monkeypatch):
+    srv = _server()
+    monkeypatch.setenv("N8N_API_KEY", "revoked-key")
+    monkeypatch.setattr(srv, "n8n_api", lambda *args, **kwargs: (
+        401, {"message": "unauthorized"}
+    ))
+
+    with pytest.raises(SystemExit, match="N8N_API_KEY refusée"):
+        srv._require_live_n8n_key()
+
+
+def test_server_accepts_a_working_n8n_key(monkeypatch):
+    srv = _server()
+    monkeypatch.setenv("N8N_API_KEY", "working-key")
+    monkeypatch.setattr(srv, "n8n_api", lambda *args, **kwargs: (200, {"data": []}))
+
+    assert srv._require_live_n8n_key() is None

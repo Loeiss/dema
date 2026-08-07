@@ -7451,14 +7451,39 @@ class H(BaseHTTPRequestHandler):
             self._send({"error": str(e)[:200]}, code=500)
 
 
+def _require_live_n8n_key() -> None:
+    """Refuse startup unless the configured golden n8n key really works.
+
+    Checking presence alone is insufficient: a revoked or expired key looks valid
+    until the final live gate, after the build has already consumed time and tokens.
+    """
+    key = os.environ.get("N8N_API_KEY", "")
+    if not key:
+        raise SystemExit(
+            "N8N_API_KEY absente : démarrage refusé, car aucune livraison ne peut "
+            "être prouvée sur le banc n8n. Ajoutez la clé dans .env puis redémarrez."
+        )
+    try:
+        golden = json.load(open(EVAL / "golden_creds.json"))
+        status, data = n8n_api(
+            golden["n8n_url"], key, "GET", "/workflows?limit=1"
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(
+            f"Banc n8n inaccessible au démarrage : {str(exc)[:160]}"
+        ) from exc
+    if status != 200:
+        detail = str((data or {}).get("message") or f"HTTP {status}")[:120]
+        raise SystemExit(
+            "N8N_API_KEY refusée par le banc n8n au démarrage "
+            f"(HTTP {status}: {detail}). Renouvelez la clé dans .env."
+        )
+
+
 if __name__ == "__main__":
     if not os.environ.get("OPENROUTER_API_KEY"):
         raise SystemExit("OPENROUTER_API_KEY absent : créez un fichier .env avant le démarrage.")
-    if not os.environ.get("N8N_API_KEY"):
-        raise SystemExit(
-            "N8N_API_KEY absent : démarrage refusé, car aucune livraison ne peut "
-            "être prouvée sur le banc n8n. Ajoutez la clé dans .env puis redémarrez."
-        )
+    _require_live_n8n_key()
     port = int(os.environ.get("FLUXO_PORT", "8800"))
     # 127.0.0.1 par défaut : en production on reste DERRIÈRE nginx (jamais exposé en direct).
     # Mettre FLUXO_HOST=0.0.0.0 seulement si vraiment nécessaire (déconseillé).
