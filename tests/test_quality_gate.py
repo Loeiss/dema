@@ -102,3 +102,14 @@ def test_repeated_failure_forces_a_different_approach():
 
     assert "CHANGEMENT D'APPROCHE OBLIGATOIRE" in directive
     assert "autre type de nœud" in directive
+
+
+def test_front_uses_progress_watchdog_not_six_minute_total_cutoff():
+    """A progressing build may exceed six minutes; credits keep their own gate."""
+    source = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
+
+    assert "limit=window._isModify?240:360" not in source
+    assert "stalledFor>600" in source
+    assert "progressSig!==window._lastServerProgressSig" in source
+    assert "cutForNoCredits(job)" in source
+    assert "cutForNoCredits(d.job)" not in source

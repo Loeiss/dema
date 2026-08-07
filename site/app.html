@@ -1570,8 +1570,9 @@ async function stopBuild(){
     +'<button class="primary" style="margin-top:10px" onclick="show(4)">Revenir au plan</button></div>';
   addBubble('ai','Construction arrêtée — rien ne vous a été facturé. Revenez au plan pour l\'ajuster, puis relancez quand vous voulez.');
 }
-// GARDE-FOU anti-blocage : quand un build/modif dépasse le délai raisonnable sans aboutir,
-// on arrête proprement et on l'explique (avant : l'écran tournait à l'infini).
+// GARDE-FOU anti-blocage : uniquement après une vraie ABSENCE DE PROGRESSION.
+// La durée totale n'est jamais un motif d'arrêt : une passe n8n finale peut
+// légitimement dépasser 6 min. Les crédits ont leur propre porte ci-dessous.
 function pollTimedOut(job, seq){
   if(seq!==undefined && seq!==window._buildSeq) return;
   window._buildSeq=(window._buildSeq||0)+1;   // invalide la boucle
@@ -1579,6 +1580,7 @@ function pollTimedOut(job, seq){
   if($('buildStop')) $('buildStop').hidden=true;
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
   if(job){ api('cancel',{job}).catch(()=>{}); }
+  refreshCredits();   // retire l'aperçu live : aucun spend() n'a été validé
   const wasMod=window._isModify; window._isModify=false; window._chatFromBuild=false;
   setChatLocked(false);   // quoi qu'il arrive, le chat redevient utilisable
   if(wasMod){
@@ -1587,10 +1589,10 @@ function pollTimedOut(job, seq){
   } else {
     $('buildTitle').textContent='À revoir';
     if($('buildlog')) $('buildlog').innerHTML='<div class="notice" style="background:hsl(38 95% 92%)">'
-      +'<b>La construction n\'a pas abouti dans le temps imparti.</b>'
-      +'<div class="small" style="margin-top:4px">Réessayez depuis le plan — rien ne vous a été facturé.</div>'
+      +'<b>La construction ne donne plus aucun signe de progression.</b>'
+      +'<div class="small" style="margin-top:4px">Elle a été arrêtée après 10 minutes sans nouvelle étape. Réessayez depuis le plan — rien ne vous a été facturé.</div>'
       +'<button class="primary" style="margin-top:10px" onclick="show(4)">Revenir au plan</button></div>';
-    addBubble('ai','La construction n\'a pas abouti (délai dépassé). Revenez au plan et relancez.');
+    addBubble('ai','La construction a été arrêtée après 10 minutes sans aucun signe de progression. Revenez au plan et relancez.');
   }
 }
 
@@ -1626,6 +1628,7 @@ async function build(){
     } }catch(e){}
   const seq = (window._buildSeq = (window._buildSeq||0) + 1);   // identifiant de CE build
   window._isModify=false; window._buildResult=null; window._imported=false; _creditsBefore=credits; window._cutNoCredits=false;
+  window._lastServerProgressAt=Date.now(); window._lastServerProgressSig='';
   window._source=null; window._deployedOnce=false;   // NOUVELLE automatisation = NOUVEAU workflow n8n (vu en réel : le build #20 a écrasé le #19)
   show(5); resetBuildStudio(true); startTimer();
   window._runName=cleanName(($('runNameInput')&&$('runNameInput').value.trim())||runName());   // le nom CHOISI par l'utilisateur
@@ -1834,6 +1837,13 @@ async function poll(job, seq){
   window._noJob=0;
   try{
   renderProgress(d.log||'');
+  // HEARTBEAT DE PROGRESSION : un changement de log, coût, aperçu ou phase prouve
+  // que le serveur travaille encore. On ne confond plus « long » avec « bloqué ».
+  const progressSig=[(d.log||'').length, JSON.stringify(d.costs||{}),
+    !!d.preview, ((d.workflow&&d.workflow.nodes)||[]).length, !!d.done].join('|');
+  if(progressSig!==window._lastServerProgressSig){
+    window._lastServerProgressSig=progressSig; window._lastServerProgressAt=Date.now();
+  }
   // L'APERÇU n'apparaît qu'à la FIN : pendant la construction l'IA peut encore tout
   // réorganiser, montrer une structure provisoire faisait des « faux bonds » (test du 18/07).
   // Les clés, elles, se demandent dès que la structure est connue (pendant que ça vérifie).
@@ -1845,7 +1855,7 @@ async function poll(job, seq){
   // -> on coupe ici (vrai stop serveur) et on invite à recharger. (demande de Léo 22/07)
   if(!d.done && !window._isModify && d.costs && d.costs.total!=null
      && _creditsBefore>0 && d.costs.total>=_creditsBefore && !window._cutNoCredits){
-    window._cutNoCredits=true; cutForNoCredits(d.job); return;
+    window._cutNoCredits=true; cutForNoCredits(job); return;
   }
   if(d.done){ stopTimer(true); _buildDone=true; $('buildSpin').style.display='none';
     if($('buildStop')) $('buildStop').hidden=true;
@@ -1911,10 +1921,10 @@ async function poll(job, seq){
   }
   else {
     _persistProgress();
-    // GARDE-FOU anti-blocage : si ça n'aboutit pas au bout d'un temps anormal, on arrête et
-    // on le DIT (avant : l'écran tournait à l'infini). Une modif dépasse rarement ~3 min.
-    const elapsed=(Date.now()-_t0)/1000, limit=window._isModify?240:360;
-    if(elapsed>limit){ pollTimedOut(job, seq); return; }
+    // Aucune limite sur la DURÉE TOTALE. Seul un job silencieux pendant 10 minutes
+    // est considéré bloqué ; un build qui progresse continue, même après 6 min.
+    const stalledFor=(Date.now()-(window._lastServerProgressAt||Date.now()))/1000;
+    if(stalledFor>600){ pollTimedOut(job, seq); return; }
     setTimeout(()=>poll(job, seq),1500);   // build en cours -> on mémorise le % (reprise sans reset)
   }
   }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job, seq),1500); }   // une erreur de rendu ne fige plus
