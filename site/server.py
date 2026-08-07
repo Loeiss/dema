@@ -54,7 +54,7 @@ from harness import extract_json, gen_openrouter, json_error  # noqa: E402
 from intake import (CONNECT_JSON_PROMPT, FREE_TEXT_RULE, MODIFY_Q_PROMPT,  # noqa: E402
                     PLAN_PROMPT, PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT,
                     SOURCE_PROMPT, ensure_resource_questions, filter_known_questions, placed_values,
-                    wants_deep_questions)
+                    normalize_question_options, wants_deep_questions)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -3881,6 +3881,101 @@ def _exec_split(report: list) -> tuple[list, list]:
     return bad, keymiss
 
 
+_CONFIRM_STATUSES = ("auth", "needs_account", "to_confirm", "blocked")
+_CONFIRM_HINTS = ("captcha", "anti-bot", "antibot", "cloudflare", "robot check",
+                  "bot protection")
+
+
+def _live_delivery_split(report: list) -> tuple[list, list]:
+    """Separate hard live failures from legitimate client-side confirmations.
+
+    OAuth/account connection and an anti-bot challenge cannot be completed on the
+    golden bench.  Every other explicit live error remains a hard delivery blocker.
+    """
+    hard, confirm = [], []
+    for issue in report or []:
+        status = str(issue.get("status") or "").lower()
+        msg = str(issue.get("msg") or "").lower()
+        if status in _CONFIRM_STATUSES or any(hint in msg for hint in _CONFIRM_HINTS):
+            confirm.append(issue)
+        elif status == "error":
+            hard.append(issue)
+    return hard, confirm
+
+
+def _assess_delivery(report: list, live: dict | None,
+                     static_issues: list | None = None,
+                     node_unavailable: str | None = None) -> dict:
+    """Return the single final delivery decision used by the server and tests."""
+    local_bad, local_confirm = _exec_split(report)
+    hard = list(local_bad)
+    confirmations = list(local_confirm)
+    incident = ""
+    if not isinstance(live, dict) or live.get("bench_incident"):
+        incident = ((live or {}).get("msg") if isinstance(live, dict) else "") \
+            or "banc n8n indisponible"
+    elif live.get("activation_refused"):
+        hard.append({"node": "workflow", "status": "error",
+                     "msg": live.get("msg") or "activation n8n refusée"})
+    elif not live.get("ran"):
+        incident = live.get("msg") or "le banc n8n n'a pas exécuté le workflow"
+    else:
+        live_hard, live_confirm = _live_delivery_split(live.get("nodes") or [])
+        hard.extend(live_hard)
+        confirmations.extend(live_confirm)
+    hard.extend(static_issues or [])
+    if node_unavailable:
+        hard.append({"node": "workflow", "status": "error", "msg": node_unavailable})
+    # A local and a live pass can report the same node/message. The product metric is
+    # a count of known red nodes, not a count of duplicated observations.
+    hard = list({(str(x.get("node") or "workflow"), str(x.get("msg") or "")): x
+                 for x in hard}.values())
+    confirmations = list({
+        (str(x.get("node") or "workflow"), str(x.get("msg") or "")): x
+        for x in confirmations
+    }.values())
+    return {
+        "deliverable": not hard and not incident,
+        "hard_errors": hard,
+        "confirmations": confirmations,
+        "bench_incident": incident,
+    }
+
+
+def _route_build_issue(issue: dict) -> str:
+    """Route a failure to deterministic lint, user input, environment or logic."""
+    status = str(issue.get("status") or "").lower()
+    msg = str(issue.get("msg") or "").lower()
+    if status in _CONFIRM_STATUSES or _is_credential_error(msg):
+        return "environment"
+    if any(word in msg for word in (
+            "valeur client manquante", "url manquante", "adresse manquante",
+            "identifiant manquant", "placeholder client")):
+        return "user_value"
+    if status in ("config", "undefined", "empty_field"):
+        return "lint"
+    return "logic"
+
+
+def _escalation_directive(issues: list, counts: dict[str, int]) -> str:
+    """Count repeated node failures and require a genuinely different approach."""
+    repeated = []
+    for issue in issues or []:
+        name = str(issue.get("node") or "workflow")
+        signature = name + "|" + _route_build_issue(issue)
+        counts[signature] = counts.get(signature, 0) + 1
+        if counts[signature] == 2:
+            repeated.append((name, _route_build_issue(issue)))
+    if not repeated:
+        return ""
+    nodes = ", ".join(name for name, _ in repeated[:4])
+    return ("\n\n=== CHANGEMENT D'APPROCHE OBLIGATOIRE ===\nLes étapes suivantes "
+            f"ont échoué deux fois : {nodes}. Ne répète PAS la même configuration. "
+            "Choisis un autre type de nœud ou une autre source/API ; si la branche "
+            "est optionnelle, retire-la proprement ; si une valeur propre au client "
+            "manque, signale-la comme question ouverte au lieu de l'inventer.")
+
+
 def _gate_off_reason(report: list) -> str | None:
     """PROMESSE « exécuté et prouvé » (Léo 21/07) : des builds partaient avec un exec
     VIDE (ou 100 % skip/auth) sans aucun signal — « non testé » silencieux, et ça casse
@@ -3893,7 +3988,7 @@ def _gate_off_reason(report: list) -> str | None:
     None dès qu'au moins un nœud a VRAIMENT produit au banc local."""
     if not report:
         return ("aucune vérification n'a pu tourner (banc local indisponible côté "
-                "serveur) — build livré NON exécuté")
+                "serveur) — build NON exécuté")
     if not any(r.get("status") == "ok" and r.get("msg") != "déclencheur"
                for r in report):
         return ("aucun nœud n'a pu être exécuté au banc local (tous demandent des "
@@ -5575,27 +5670,32 @@ def _coherence_review(wf: dict, ask: str, log, meter=None, model: str = FLASH) -
 _LIVE_LOCK = threading.Lock()   # le petit VPS n8n encaisse UNE exécution réelle à la fois
 
 
-def _live_gate(wf: dict, log) -> dict | None:
+def _live_gate(wf: dict, log) -> dict:
     """BARRIÈRE DE LIVRAISON : exécute le workflow POUR DE VRAI (n8n doré, comptes de
     test, données semées) AVANT de livrer. C'est le seul filet qui attrape ce que la
     vérification build ne voit pas (mesuré : des builds « 0 erreur » échouent en réel).
-    Renvoie le rapport live_verify, ou None si l'exécution réelle est indisponible
-    (clé n8n absente) — on livre alors sur la vérification build en le disant."""
+    Renvoie toujours un rapport structuré. Une indisponibilité du banc est un
+    incident bloquant, jamais une permission de livrer sur la seule vérification
+    de build."""
     if not os.environ.get("N8N_API_KEY"):
-        log("Exécution réelle indisponible (clé n8n absente côté serveur) : "
-            "livraison sur vérification build seule.")
-        return None
+        msg = ("N8N_API_KEY absente côté serveur : banc n8n indisponible, "
+               "livraison interdite")
+        log("🚨 INCIDENT QUALITÉ : " + msg + ".")
+        return {"ran": False, "bench_incident": True, "msg": msg, "nodes": []}
     try:
         import sys as _s
         _s.path.insert(0, str(EVAL))
         from live_verify import live_verify as _lv
         log("Barrière de livraison : exécution RÉELLE du workflow (comptes de test)...")
         with _LIVE_LOCK:
-            return _lv(wf)
+            result = _lv(wf)
+        if not isinstance(result, dict):
+            raise RuntimeError("le banc n8n n'a renvoyé aucun rapport")
+        return result
     except Exception as e:  # noqa: BLE001
-        log(f"Exécution réelle impossible ({str(e)[:70]}) : livraison sur "
-            "vérification build.")
-        return None
+        msg = f"exécution n8n impossible : {str(e)[:120]}"
+        log("🚨 INCIDENT QUALITÉ : " + msg + ". Livraison interdite.")
+        return {"ran": False, "bench_incident": True, "msg": msg, "nodes": []}
 
 
 def _adversarial_gate(wf: dict, log, happy: dict | None = None) -> dict | None:
@@ -5795,6 +5895,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _coverage_tried = False  # une seule régénération pour exigences non couvertes
         _patch_tried = False    # un seul passage en mode patch (nœuds ciblés) sur échec réel
         _struct_regen = False   # une seule régénération pilotée par la structure invalide
+        _failure_counts: dict[str, int] = {}
         feedback = ""
         _MNAME = {FLASH: "rapide", MUSE: "spécialiste (Muse)",
                   SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
@@ -5837,33 +5938,39 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         "l'implémentation le suit nœud par nœud.")
             except Exception:  # noqa: BLE001
                 pass
-        # BUDGET TEMPS : un build interactif ne doit jamais tourner 10 min. On plafonne
-        # le mur d'horloge ; passé le budget, on livre le MEILLEUR essai obtenu (honnête),
-        # au lieu de continuer à escalader vers des modèles lents sans fin.
-        BUILD_BUDGET_S = 900 if big else 150   # un méga (25k car.) a besoin de vraies tentatives
+        # BUDGET ADAPTATIF : 150 s est une porte de confort, jamais une permission de
+        # livrer rouge. Si une erreur dure subsiste, le moteur utilise la marge du front
+        # (6 min) et peut aller jusqu'à 330 s. Les campagnes hors UI gardent 15 min.
+        _camp = os.environ.get("FLUXO_CAMPAIGN") == "1"
+        BUILD_BUDGET_S = 900 if _camp else (240 if big else 150)
+        HARD_BUILD_BUDGET_S = 900 if _camp else 330
         t_start = time.time()
         deadline = t_start + BUILD_BUDGET_S
         # MODE CAMPAGNE (durcissement hors interactif) : portes de temps élargies pour
         # que la CASCADE COMPLÈTE s'exprime (mesuré : 27/28 rouges du 1er passage
         # n'étaient jamais sortis de Flash). L'interactif garde ses portes rapides.
-        _camp = os.environ.get("FLUXO_CAMPAIGN") == "1"
         _gate = 480 if _camp else BUILD_BUDGET_S * 0.6
-        _esc_bad, _esc_max = (0, 480) if _camp else (8, 300)
-        _abs_max = 900 if _camp else 600
+        _esc_bad, _esc_max = (0, 480) if _camp else (8, HARD_BUILD_BUDGET_S)
+        _abs_max = HARD_BUILD_BUDGET_S
+        _hard_red_pending = False
+        _adaptive_extended = False
         for loop in range(MAX_LOOPS):
             model = ladder[loop]
             elapsed = time.time() - t_start
             # un NOUVEL essai complet coûte 60-140s : on n'en lance un que s'il tient
-            # dans le budget, sinon on livre le meilleur + remplissages ciblés
+            # dans le budget ; sinon on retient le meilleur pour la passe finale
             if loop > 0 and best is not None and elapsed > _gate:
+                if _hard_red_pending and elapsed < HARD_BUILD_BUDGET_S - 45:
+                    log("Une erreur dure subsiste : budget prolongé pour changer "
+                        "d'approche avant toute livraison.")
                 # un résultat encore TRÈS incomplet mérite l'escalade malgré le temps :
                 # livrer un squelette rapide n'a aucune valeur
-                if best[3] > _esc_bad and elapsed < _esc_max:
+                elif best[3] > _esc_bad and elapsed < _esc_max:
                     log("Résultat encore incomplet : essai supplémentaire "
                         "(moteur renforcé) malgré le temps écoulé...")
                 else:
-                    log("Temps imparti : on livre le meilleur essai (les manques "
-                        "restants sont signalés, pas masqués).")
+                    log("Temps imparti : on retient le meilleur essai pour la passe "
+                        "finale zéro-erreur.")
                     break
             # garde-fou ABSOLU : même sans essai réussi, on n'enchaîne pas des
             # générations de plusieurs minutes à l'infini
@@ -5918,6 +6025,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 log("Génération incomplète, nouvelle tentative...")
                 continue
             bad, keymiss = _exec_split(report)
+            _hard_red_pending = bool(bad)
+            if bad and not _adaptive_extended and not _camp:
+                _adaptive_extended = True
+                deadline = t_start + HARD_BUILD_BUDGET_S
+                log("Erreur dure détectée : le budget passe en mode adaptatif "
+                    f"(jusqu'à {HARD_BUILD_BUDGET_S} s, au lieu de livrer rouge).")
             _local_score = _local_candidate_score(ask, answers, wf, report)
             if best is None or _local_score < best[4]:
                 best = (wf, report, fixes, len(bad), _local_score)
@@ -5946,14 +6059,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 if j.get("cancel"):
                     break
                 live_bad = []
-                # ÉCHEC BRUYANT : si la barrière ne peut pas tourner (clé n8n morte,
-                # n8n injoignable), la livraison est marquée NON GARANTIE — visible dans
-                # le résultat, pas une ligne de log discrète. (Leçon : la clé a expiré
-                # en silence et un build bugué est passé sans que rien ne crie.)
+                # ÉCHEC BRUYANT : clé n8n morte ou banc injoignable = incident et
+                # quarantaine. Une vérification locale seule n'autorise jamais la livraison.
                 j.pop("gate_off", None)
-                if lvr is None:
-                    j["gate_off"] = ("exécution réelle indisponible (clé n8n absente "
-                                     "ou en erreur côté serveur)")
+                if lvr.get("bench_incident"):
+                    j["gate_off"] = lvr.get("msg") or "banc n8n indisponible"
+                    live_bad = [{"node": "workflow", "status": "error",
+                                 "msg": j["gate_off"]}]
                 elif lvr.get("activation_refused"):
                     # NŒUD NON INSTALLÉ SUR L'INSTANCE (« Unrecognized node type: X ») :
                     # NON-RÉGÉNÉRABLE — régénérer ne l'installera pas, et le mangler en
@@ -5970,7 +6082,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             "réimportez ; sinon cette automatisation ne peut pas s'exécuter "
                             "telle quelle. On ne l'a PAS remplacé par un appel brut, qui "
                             "casserait son authentification.")
-                        live_bad = []      # non régénérable -> livraison honnête, pas de boucle
+                        live_bad = [{"node": "workflow", "status": "error",
+                                     "msg": j["node_unavailable"]}]
                     else:
                         live_bad = (lvr.get("nodes")
                                     or [{"node": "workflow", "status": "error",
@@ -5982,8 +6095,17 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 else:
                     j["gate_off"] = ("déploiement de test refusé : "
                                      + (lvr.get("msg") or "raison inconnue")[:120])
-                    log("Exécution réelle non concluante (déploiement) : signalé, "
-                        "on livre le build vérifié.")
+                    live_bad = [{"node": "workflow", "status": "error",
+                                 "msg": j["gate_off"]}]
+                if lvr.get("bench_incident"):
+                    # Une panne de banc ne se répare pas en régénérant le workflow :
+                    # on coupe la cascade, puis la décision finale bloque la livraison.
+                    log("Construction mise en quarantaine jusqu'au retour du banc n8n.")
+                    break
+                if j.get("node_unavailable"):
+                    log("Construction mise en quarantaine : le nœud requis doit être "
+                        "installé avant une nouvelle passe finale.")
+                    break
                 # PREUVE D'IDEMPOTENCE : workflow récurrent qui crée du stockage ->
                 # SECONDE exécution réelle. La ressource existe désormais : le nœud de
                 # création doit être SAUTÉ. S'il retourne, la mémoire d'état ne tient
@@ -6013,7 +6135,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                if skipped else ", rien recréé."))
                     else:
                         log("Preuve d'idempotence indisponible (2e déploiement non "
-                            "concluant) : signalé, on livre la 1re exécution vérifiée.")
+                            "concluant) : la passe finale devra trancher.")
                 # BRANCHES FORCÉES : le run heureux n'exerce qu'UN chemin. Second run
                 # avec données invalides -> les branches rejet/cas-limite s'exécutent
                 # pour de vrai. Un crash sur ce chemin est un défaut de livraison au
@@ -6223,6 +6345,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     else:
                         log("Tout vert : chaque étape a été exécutée et produit des données.")
                     break
+                _hard_red_pending = True
+                if not _adaptive_extended and not _camp:
+                    _adaptive_extended = True
+                    deadline = t_start + HARD_BUILD_BUDGET_S
+                    log("Erreur live détectée : budget prolongé pour une autre "
+                        "approche de réparation.")
                 log(f"Exécution réelle : {len(live_bad)} étape(s) en échec — on corrige "
                     "avant de livrer.")
                 feedback = ("\n\n=== LE WORKFLOW A ÉTÉ EXÉCUTÉ POUR DE VRAI ET CES ÉTAPES "
@@ -6231,6 +6359,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             + "\n".join(f"- Étape « {r.get('node')} » : "
                                         f"{(r.get('msg') or '')[:140]}"
                                         for r in live_bad[:8]))
+                feedback += _escalation_directive(live_bad, _failure_counts)
                 # CONVERGENCE : pour les défauts de flux de données (agrégat figé, branche
                 # morte...), on rend au modèle le BLOC PROUVÉ exact à coller -> il arrête de
                 # re-inventer une nouvelle variante du même bug (cf. build #4 -> #5).
@@ -6271,6 +6400,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         "workflow COMPLET (garde ce qui marchait) :\n"
                         + "\n".join(f"- Étape « {r['node']} » : {r['msg']}{_hint(r)}"
                                     for r in bad))
+            feedback += _escalation_directive(bad, _failure_counts)
             # CONVERGENCE : si un échec correspond à une forme couverte par un BLOC PROUVÉ
             # (agrégateur au récap vide...), on donne le code exact à coller. Vu en réel :
             # 3 essais d'affilée sur le même agrégateur sans jamais recevoir le bloc.
@@ -6298,9 +6428,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             j["done"] = True
             return
 
-        # BARRIÈRE : si des candidats verts au build ont été exécutés en réel, on livre
-        # celui qui a le MOINS d'échecs réels, et ses échecs restants entrent dans le
-        # rapport (l'exécution réelle fait autorité sur la vérification build).
+        # CANDIDAT FINAL : parmi les candidats verts au build exécutés en réel, on
+        # retient celui qui a le moins d'échecs. Cela ne l'autorise PAS à sortir : la
+        # passe finale ci-dessous reste l'unique porte de livraison.
         if _gold is not None:
             wf, report, fixes, _lvr, _n_live = _gold
             best = (wf, report, fixes, 0, (0, 0))
@@ -6463,51 +6593,101 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     pass
         except Exception:  # noqa: BLE001
             pass
-        bad, keymiss = _exec_split(report)
+        # PASSE FINALE DE BOUT EN BOUT : toute réparation tardive ci-dessus invalide
+        # les anciennes preuves. Le workflow FINAL est donc rejoué entièrement une
+        # fois, puis le banc n8n l'exécute à nouveau. Seule cette passe autorise « Prêt ».
+        log("Passe finale de bout en bout sur le workflow terminé...")
+        _final_local = _chain_verify_repair(
+            wf, log, max_fix=0, deadline=min(time.time() + 45, t_start + _abs_max),
+            cancelled=lambda: bool(j.get("cancel")),
+        )
+        if _final_local:
+            report = _final_local
+        _final_live = _live_gate(wf, log)
+        j["live"] = _final_live
+        _final_static = _prod_high(wf)
+        # Une indisponibilité relevée sur un ancien candidat ne doit pas contaminer
+        # un candidat final différent : le rapport de CETTE passe fait autorité.
+        if not _final_live.get("activation_refused"):
+            j.pop("node_unavailable", None)
+        _decision = _assess_delivery(report, _final_live, _final_static)
+        bad = _decision["hard_errors"]
+        keymiss = _decision["confirmations"]
         n_bad = len(bad)
+        j["deliverable"] = _decision["deliverable"]
+        j["confirmations"] = keymiss
+        j["bench_incident"] = _decision["bench_incident"] or None
+        j["delivery_metrics"] = {
+            "red_nodes": n_bad,
+            "delivered_with_red": 0,
+            "deliverable": bool(j["deliverable"]),
+            "bench_incident": bool(_decision["bench_incident"]),
+        }
+        # Le rapport visible doit refléter les erreurs live/statiques finales, sans
+        # doublons. Il sert au diagnostic mais ne transforme jamais la quarantaine en
+        # livraison.
+        _seen_report = {(x.get("node"), x.get("status"), x.get("msg")) for x in report}
+        for issue in bad:
+            rec = {"node": issue.get("node") or "workflow", "status": "error",
+                   "msg": issue.get("msg") or "erreur finale non résolue"}
+            sig = (rec["node"], rec["status"], rec["msg"])
+            if sig not in _seen_report:
+                report.append(rec)
+                _seen_report.add(sig)
         j["exec"] = report
+        # Aperçu de diagnostic ; le front ne le sauvegarde pas quand ``error`` existe.
         j["workflow"] = wf
         j["modules"] = describe_modules(wf)
-        outdir = EVAL / "outputs" / "mvp"
-        outdir.mkdir(parents=True, exist_ok=True)
-        (outdir / "pm_fast.json").write_text(json.dumps(wf))
-        try:
-            gp = subprocess.run([sys.executable, str(EVAL / "setup_guide.py"),
-                                 str(outdir / "pm_fast.json")],
-                                capture_output=True, text=True, timeout=60)
-            j["guide"] = gp.stdout
-        except Exception:  # noqa: BLE001
-            j["guide"] = ""
-        # FILET « exécuté et prouvé » (Léo 21/07, point 1) : si RIEN n'a réellement
-        # tourné (exec vide = banc local HS, ou zéro nœud 'ok' = tout à comptes) et que
-        # le banc n8n réel n'a pas non plus prouvé ce build (pas de j["live"].ran), on
-        # le DIT via gate_off — le front l'affiche déjà. Fini l'exec vide silencieux.
-        # On n'écrase jamais une raison déjà posée ni un cas nœud-non-installé.
-        if not j.get("gate_off") and not j.get("node_unavailable"):
-            _lv = j.get("live")
-            if not (isinstance(_lv, dict) and _lv.get("ran")):
-                _gor = _gate_off_reason(report)
-                if _gor:
-                    j["gate_off"] = _gor
-        if j.get("gate_off"):
-            log("⚠️ ATTENTION : cette automatisation est livrée SANS exécution prouvée "
-                f"({j['gate_off']}). La garantie « exécuté et prouvé » ne s'applique "
-                "pas à ce build.")
-        if j.get("node_unavailable"):
-            log("⚠️ NŒUD À INSTALLER : " + j["node_unavailable"])
-        if not bad:
-            log("Prêt et vérifié" + (" (comptes à connecter indiqués)." if keymiss
-                                     else " : tout produit des données."))
+        if _decision["bench_incident"]:
+            j["gate_off"] = _decision["bench_incident"]
         else:
-            log(f"Prêt. {n_bad} étape(s) restent sans donnée après {MAX_LOOPS} essais, "
-                "signalées honnêtement, à revoir.")
+            j.pop("gate_off", None)
+
+        if j["deliverable"]:
+            outdir = EVAL / "outputs" / "mvp"
+            outdir.mkdir(parents=True, exist_ok=True)
+            (outdir / "pm_fast.json").write_text(json.dumps(wf))
+            try:
+                gp = subprocess.run([sys.executable, str(EVAL / "setup_guide.py"),
+                                     str(outdir / "pm_fast.json")],
+                                    capture_output=True, text=True, timeout=60)
+                j["guide"] = gp.stdout
+            except Exception:  # noqa: BLE001
+                j["guide"] = ""
+            log("Prêt et vérifié de bout en bout"
+                + (" (autorisations à confirmer indiquées)." if keymiss
+                   else " : zéro nœud rouge."))
+        else:
+            j["guide"] = ""
+            j["quarantined"] = True
+            if _decision["bench_incident"]:
+                j["error"] = ("Livraison bloquée : le banc n8n est indisponible. "
+                              "Le workflow sera à revérifier quand il reviendra.")
+            else:
+                j["error"] = (f"Livraison bloquée : {n_bad} erreur(s) dure(s) "
+                              "restent après les réparations. Aucun workflow cassé "
+                              "n'a été livré.")
+            _user_missing = [x for x in bad if _route_build_issue(x) == "user_value"]
+            if _user_missing:
+                j["needs_input"] = [{
+                    "q": ("Quelle valeur exacte faut-il utiliser pour l'étape « "
+                          + str(x.get("node") or "concernée") + " » ?"),
+                    "opts": [], "multi": False,
+                } for x in _user_missing[:4]]
+            log("🛑 " + j["error"])
+        try:
+            with open(DATA / "delivery_quality.jsonl", "a") as _dq:
+                _dq.write(json.dumps({"ts": int(time.time()),
+                                      **j["delivery_metrics"]}) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
         # ── AUTO-APPRENTISSAGE : chaque build nourrit le système, sans intervention.
         # Tout-vert -> recette vérifiée injectée dans le RAG des builds suivants.
         # Imparfait -> cas versé dans la file de leçons (analyse groupée -> règles).
         try:
             # un build à nœud non installé n'a PAS tourné -> il ne nourrit ni le RAG ni la
             # bibliothèque de squelettes (sinon on apprendrait un graphe qui ne s'exécute pas).
-            if not bad and not j.get("node_unavailable"):
+            if j.get("deliverable"):
                 from recipe_library import learn  # noqa: E402
                 learn(ask, wf)
                 log("Recette vérifiée mémorisée : les prochains builds similaires "
@@ -6515,7 +6695,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 # PROMOTION AUTO EN SQUELETTE : seulement si RÉELLEMENT exécuté tout-vert
                 # (barrière active, pas un build livré sans exécution). Fait grossir la
                 # bibliothèque « assembler plutôt qu'écrire », dédupliquée par structure.
-                if not j.get("gate_off"):
+                if j.get("deliverable"):
                     try:
                         from skeleton_lib import store_skeleton_auto  # noqa: E402
                         if store_skeleton_auto(ask, wf):
@@ -6987,6 +7167,7 @@ class H(BaseHTTPRequestHandler):
                 raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
                 arr = extract_json_array(raw)
                 arr = ensure_resource_questions(_ctx(body), arr)
+                arr = normalize_question_options(arr)
                 if arr:
                     self._send({"questions": arr})
                 else:  # repli texte si le JSON casse
@@ -7006,7 +7187,7 @@ class H(BaseHTTPRequestHandler):
                 job = "job" + str(len(JOBS) + 1)
                 JOBS[job] = {"log": "Démarrage de l'usine...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
-                             "exec": []}
+                             "exec": [], "deliverable": False}
                 _cn8n = None
                 if body.get("n8n_url") and body.get("api_key"):
                     _cn8n = {"url": body["n8n_url"], "key": body["api_key"]}
@@ -7045,7 +7226,9 @@ class H(BaseHTTPRequestHandler):
                                 ("log", "done", "costs", "workflow", "modules",
                                  "guide", "changes", "error", "exec", "live",
                                  "escalated", "preview", "verdict_client",
-                                 "dry_run", "policy")})
+                                 "dry_run", "policy", "deliverable", "quarantined",
+                                 "confirmations", "bench_incident", "needs_input",
+                                 "delivery_metrics", "gate_off", "node_unavailable")})
             elif p == "/api/dry-run":
                 self._send(_client_dry_run(body.get("workflow") or {},
                                            body.get("n8n_url") or "",
@@ -7232,6 +7415,7 @@ class H(BaseHTTPRequestHandler):
                 if "channel" in _placed.lower():
                     _ka.setdefault("channel", True)
                 _qs = filter_known_questions(_qs, _ka, body.get("instruction", ""))
+                _qs = normalize_question_options(_qs)
                 self._send({"questions": _qs})
             elif p == "/api/modify":
                 job = "mod" + str(len(JOBS) + 1)
@@ -7250,6 +7434,11 @@ class H(BaseHTTPRequestHandler):
                 self._send({"job": job})
             elif p == "/api/deploy":
                 j = JOBS.get(body.get("job"), {})
+                if body.get("job") and j.get("deliverable") is False:
+                    self._send({"ok": False, "error":
+                                "déploiement refusé : ce build n'a pas franchi la "
+                                "passe finale zéro-erreur"}, code=409)
+                    return
                 # priorité au workflow envoyé par le client (credentials déjà rattachés)
                 wf = body.get("workflow") or j.get("workflow") or {}
                 if not wf.get("nodes"):
@@ -7265,6 +7454,11 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     if not os.environ.get("OPENROUTER_API_KEY"):
         raise SystemExit("OPENROUTER_API_KEY absent : créez un fichier .env avant le démarrage.")
+    if not os.environ.get("N8N_API_KEY"):
+        raise SystemExit(
+            "N8N_API_KEY absent : démarrage refusé, car aucune livraison ne peut "
+            "être prouvée sur le banc n8n. Ajoutez la clé dans .env puis redémarrez."
+        )
     port = int(os.environ.get("FLUXO_PORT", "8800"))
     # 127.0.0.1 par défaut : en production on reste DERRIÈRE nginx (jamais exposé en direct).
     # Mettre FLUXO_HOST=0.0.0.0 seulement si vraiment nécessaire (déconseillé).

@@ -136,7 +136,19 @@ incomplète. Pose les questions de clarification NÉCESSAIRES.
 
 Réponds UNIQUEMENT en JSON: un tableau d'objets, chacun:
 {{"q":"la question, sans jargon (interdits: workflow, node, API, webhook, JSON)",
-  "opts":["choix a","choix b","choix c"], "multi":false}}
+  "opts":[], "multi":false}}
+
+FORMAT DES RÉPONSES — RÈGLE ABSOLUE :
+- Si la réponse attendue est une VALEUR PROPRE AU CLIENT (lien/URL, adresse email
+  ou postale, mot-clé, nom de fichier/dossier/feuille/base, identifiant, destinataire,
+  texte, seuil ou autre valeur exacte que lui seul connaît), la question est OUVERTE :
+  mets exactement "opts": []. L'interface affichera un champ de texte libre.
+- Garde 2 à 4 options UNIQUEMENT pour un vrai choix fini et énumérable : oui/non,
+  fréquence, horaire parmi des créneaux proposés, canal parmi des canaux réels,
+  mode de notification. Les options doivent être des réponses finales utilisables.
+- INTERDIT de fabriquer des options bouche-trous (« premier lien », « deuxième lien »,
+  « je vais indiquer... », « à définir »). INTERDIT, dans tous les cas, d'écrire
+  « Je préciserai plus tard » : cette option est une impasse.
 
 INTERDICTION ABSOLUE (tests utilisateur 18/07) : ne pose JAMAIS de question
 d'authentification ou de choix technique (« quel type d'authentification ? »,
@@ -159,9 +171,10 @@ NOMBRE DE QUESTIONS — CALIBRE SUR LA COMPLEXITÉ, NE SOUS-QUESTIONNE PAS (rapp
   s'il y a N valeurs métier distinctes à capter, il te faut ~N questions.
 Les garde-fous ci-dessous suppriment les DOUBLONS et les questions TECHNIQUES ; ils ne
 doivent JAMAIS te faire descendre sous le nombre réel d'ambiguïtés MÉTIER. Chaque
-question attaque UNE vraie ambiguïté de SA demande (jamais générique). Toujours 2 à 4
-choix concrets par question (le client coche). multi=true si plusieurs réponses
-possibles. NE mets PAS d'option "Autre" (l'interface l'ajoute automatiquement).
+question attaque UNE vraie ambiguïté de SA demande (jamais générique). Pour un vrai
+choix fini seulement, propose 2 à 4 choix concrets ; sinon "opts": []. multi=true si
+plusieurs choix énumérés sont possibles. NE mets PAS d'option "Autre" (l'interface
+l'ajoute automatiquement).
 IMPÉRATIF — TOUT CE QUI EST TECHNIQUE SE DÉCIDE ICI, EN FRANÇAIS SIMPLE, JAMAIS
 "dans n8n". Le client n'est PAS développeur : il ne doit RIEN avoir à configurer,
 deviner ou pointer plus tard. Passe donc en revue TOUT ce dont l'automatisation a
@@ -180,7 +193,7 @@ UNE SEULE QUESTION PAR DESTINATION (doublons signalés 21/07). Pour un même can
 sortie (email, Telegram, Slack...), pose UNE seule question qui récupère DIRECTEMENT la
 valeur exacte — jamais deux. « Où voulez-vous recevoir ? » PUIS « Quelle adresse exacte ? »
 sont un DOUBLON : fusionne-les en une seule (ex : « À quelle adresse email envoyer le
-résumé ? » avec des adresses concrètes en options). Si une valeur de compte est DÉJÀ
+résumé ? » avec "opts": []). Si une valeur de compte est DÉJÀ
 connue dans le contexte (email ou identifiant de chat déjà fourni), NE repose PAS la
 question — ou pose-la une seule fois en proposant la valeur connue par défaut. SEULE
 EXCEPTION : la destination PRINCIPALE et une COPIE/CC sont deux besoins distincts -> là,
@@ -204,13 +217,17 @@ workflow qui envoie déjà par email -> ZÉRO question (le doc se crée automati
 l'email ne bouge pas). Si le changement n'exige aucune valeur nouvelle du client,
 renvoie [].
 
-RÈGLES ABSOLUES (rapport utilisateur 19/07) :
+RÈGLES ABSOLUES (rapports utilisateur 19/07 et 07/08) :
 - ZÉRO question si l'instruction est une réparation/correction automatique.
-- Une question n'existe QUE si tu peux proposer 2-4 OPTIONS CONCRÈTES et réelles
-  (des valeurs, pas « Je préciserai plus tard »). Pas d'options concrètes = pas de
-  question : le moteur choisit un défaut sûr.
+- Une valeur propre au client (URL, adresse, mot-clé, nom de fichier/feuille/base,
+  identifiant, destinataire, texte ou seuil exact) produit une question OUVERTE avec
+  "opts": []. Ne fabrique jamais des choix qui ne font que promettre de saisir la valeur.
+- Les options sont réservées aux vrais choix finis (oui/non, fréquence, horaire,
+  canal). Si aucune valeur client ne manque, le moteur choisit un défaut sûr.
 - Jamais de question technique (« quel modèle d'IA ? », « nom exact du dossier ? »,
   format, méthode, authentification) — le moteur décide seul.
+- INTERDIT d'écrire l'option « Je préciserai plus tard », « À définir » ou une
+  option bouche-trou du type « Je vais indiquer le premier/deuxième lien ».
 
 INTERDICTION : aucune question d'authentification/technique (le moteur choisit —
 API publique sans clé d'abord, sinon le compte déjà présent chez le client). Une
@@ -238,8 +255,8 @@ correction ou le changement exige et qui n'est ni dans les étapes ni dans la
 demande — email destinataire ou d'envoi, document/feuille précis, URL à
 interroger, canal/destinataire, seuil, horaire — pose une question dédiée qui
 récupère la valeur EXACTE. On ne peut PAS inventer ces valeurs: une question non
-posée = un champ qui restera vide, jamais deviné. Pour ces questions-là, ajoute
-toujours en dernière option "Je préciserai plus tard".
+posée = un champ qui restera vide, jamais deviné. Pour ces questions-là, mets
+toujours "opts": [] afin de recueillir immédiatement la valeur exacte.
 UNE SEULE QUESTION PAR DESTINATION (doublons signalés 21/07) : un même canal de sortie
 (email, Telegram...) = UNE seule question qui récupère la valeur exacte, jamais deux
 (« où recevoir ? » puis « quelle adresse ? » sont un doublon à fusionner). Si la valeur
@@ -332,6 +349,53 @@ _Q_ACTIONS = ("envo", "récup", "recup", "extrai", "filtr", "trier", " tri ", "c
               "traduc", "traduir", "planifi", "relanc")
 _Q_MULTI = (" et ", " puis ", " ensuite", " ainsi que", " également", " aussi ",
             "chaque ", "plusieurs", "tous les", "toutes les", ";")
+
+_CLIENT_VALUE_WORDS = (
+    "url", "lien", "adresse", "mot-clé", "mot clé", "mots-clés", "mots clés",
+    "nom du fichier", "nom de fichier", "nom du dossier", "nom de dossier",
+    "nom de la feuille", "nom de feuille", "nom du tableau", "nom de la base",
+    "nom exact", "quel fichier", "quel dossier", "quelle feuille", "quelle base",
+    "identifiant", "id du", "id de", "id exact", "destinataire", "seuil exact",
+    "quelle valeur", "quel texte",
+)
+_PLACEHOLDER_OPTION_WORDS = (
+    "je préciserai", "je preciserai", "plus tard", "à définir", "a definir",
+    "je vais indiquer", "je vais renseigner", "je le renseignerai", "premier lien",
+    "deuxième lien", "deuxieme lien", "troisième lien", "troisieme lien",
+)
+
+
+def normalize_question_options(questions: list) -> list:
+    """Turn client-value and placeholder questions into free-text questions.
+
+    The prompt carries the same contract, but this deterministic boundary prevents a
+    model regression from sending fake multiple-choice answers to the UI.  Genuine
+    finite choices remain untouched, including the useful "new or existing resource"
+    decision.
+    """
+    out = []
+    for raw in questions or []:
+        if not isinstance(raw, dict) or not str(raw.get("q") or "").strip():
+            continue
+        item = dict(raw)
+        question = str(item["q"]).lower()
+        opts = [str(value).strip() for value in item.get("opts") or []
+                if str(value).strip()]
+        option_text = " | ".join(opts).lower()
+        resource_mode_choice = (
+            any(word in option_text for word in ("créer", "creer", "nouveau", "nouvelle"))
+            and "existant" in option_text
+        )
+        client_value = any(word in question for word in _CLIENT_VALUE_WORDS)
+        placeholder = any(word in option_text for word in _PLACEHOLDER_OPTION_WORDS)
+        if placeholder or (client_value and not resource_mode_choice):
+            item["opts"] = []
+            item["multi"] = False
+        else:
+            item["opts"] = opts[:4]
+            item["multi"] = bool(item.get("multi")) and len(item["opts"]) > 1
+        out.append(item)
+    return out
 
 
 def wants_deep_questions(ask: str) -> bool:

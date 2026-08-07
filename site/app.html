@@ -1891,7 +1891,13 @@ async function poll(job, seq){
           return;
         }
       }
-      addBubble('ai', d.error); $('buildTitle').textContent='À revoir'; return; }
+      const missing=(d.needs_input||[]).map(q=>q.q).filter(Boolean);
+      const followup=missing.length
+        ? '<br><br><b>Valeur'+(missing.length>1?'s':'')+' à fournir :</b><br>'
+          +missing.map(q=>'• '+esc(q)).join('<br>')
+          +'<br><br>Répondez avec la ou les valeurs exactes, puis relancez la construction.'
+        : '';
+      addBubble('ai', d.error+followup); $('buildTitle').textContent='À revoir'; return; }
     window._resumedFromActive=false;
     window._buildResult=d; window._result=d; saveRun(d,{});
     saveWizard({done:true});   // création terminée -> plus « en cours » sur Mes automatisations
