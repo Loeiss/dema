@@ -497,6 +497,7 @@ JOBS: dict[str, dict] = {}
 # secours Sonnet/Opus.
 FLASH = "deepseek/deepseek-v4-flash-0731"
 SONNET = "anthropic/claude-sonnet-5"
+MUSE = "meta/muse-spark-1.2"
 # Kimi (Moonshot, 16/07/2026) : K2.7-Code = classe Sonnet en codage (~80 % SWE)
 # a 1/4 du prix ; K3 = quasi-Fable au prix de Sonnet, raisonnement natif.
 K27_CODE = "moonshotai/kimi-k2.7-code"
@@ -529,6 +530,12 @@ def _build_ladder(big: bool, campaign: bool, policy: str = "current") -> list[st
     if policy == "current":
         return (([K25, K25, KIMI_K3] if campaign else [GLM, SONNET, KIMI_K3])
                 if big else BUILD_LADDER)
+    if policy == "muse_roles_v1":
+        # Muse est promu uniquement sur les rôles ciblés qu'il a gagnés. La
+        # génération de graphe conserve la cascade de production tant que Muse
+        # n'a pas passé les familles document/revenue en JSON complet.
+        return (([K25, K25, KIMI_K3] if campaign else [GLM, SONNET, KIMI_K3])
+                if big else BUILD_LADDER)
     if policy == "efficient_v1":
         return ([GPT_OSS_120B, MINIMAX_M3, KIMI_K3]
                 if big else [GPT_OSS_120B, MINIMAX_M3, SONNET, OPUS])
@@ -545,6 +552,15 @@ def _build_ladder(big: bool, campaign: bool, policy: str = "current") -> list[st
     raise ValueError(f"politique modèle inconnue : {policy}")
 
 
+def _role_model(policy: str, role: str, default: str) -> str:
+    """Select an experimental specialist without changing full-graph generation."""
+    if policy == "muse_roles_v1" and role in {
+        "plan", "code_repair", "config_repair", "critic",
+    }:
+        return MUSE
+    return default
+
+
 def _cheap_first_allowed(checklist: dict) -> bool:
     """Only use a cheap full-graph generator when no named integration is contractual.
 
@@ -557,6 +573,7 @@ def _cheap_first_allowed(checklist: dict) -> bool:
 
 _OR_MAX_OUT = {
     FLASH: 16000,
+    MUSE: 16000,
     LAGUNA_S: 8000,  # un workflow de 28 nœuds validé tient en ~3 600 tokens
     SONNET: 32000,
     OPUS: 32000,
@@ -4265,7 +4282,7 @@ def _node_schema_hint(ntype: str) -> str:
 
 def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                       meter=None, deadline: float | None = None,
-                      cancelled=None) -> tuple[int, bool]:
+                      cancelled=None, role_policy: str = "current") -> tuple[int, bool]:
     """Remplit les configurations incomplètes NŒUD PAR NŒUD (micro-appel ciblé avec les
     patrons exacts + noms des nodes amont), au lieu de régénérer tout le workflow (ce qui
     échoue : le modèle retombe dans les mêmes trous et abîme ce qui marchait). Renvoie
@@ -4278,6 +4295,8 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                 if isinstance(l, dict) and l.get("node"):
                     parents.setdefault(l["node"], []).append(src)
     on_usage = meter.usage("fix") if meter else None
+    config_model = _role_model(role_policy, "config_repair", FLASH)
+    code_model = _role_model(role_policy, "code_repair", DSPRO)
     nfill, code_changed = 0, False
     for g in gaps:
         if cancelled and cancelled():
@@ -4318,7 +4337,7 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                       "cohérente avec le RÔLE de ce node (son nom).")
             raw = _gen_capped(
                 prompt,
-                FLASH,
+                config_model,
                 on_usage=on_usage,
                 cap=60,
                 should_cancel=cancelled,
@@ -4355,7 +4374,7 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                 "=== CODE CORRIGÉ (UNIQUEMENT le JS) ===")
             raw = _gen_capped(
                 prompt,
-                DSPRO,
+                code_model,
                 on_usage=on_usage,
                 cap=60,
                 should_cancel=cancelled,
@@ -4381,7 +4400,7 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                   f"=== MANQUE PRÉCIS ===\n{g['msg']}\n\n=== PARAMETERS CORRIGÉS (JSON) ===")
         # Banc rôles 27/07 : Flash égale GPT-OSS sur le code/JSON, mais répond ~4x plus
         # vite. GPT-OSS reste seulement un repli si le JSON Flash est inexploitable.
-        raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=45,
+        raw = _gen_capped(prompt, config_model, on_usage=on_usage, cap=45,
                           should_cancel=cancelled)
         obj = extract_json(raw) if raw else None
         if not isinstance(obj, dict) or not obj:
@@ -5217,7 +5236,7 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                 on_wf=None, meter=None, deadline: float | None = None,
                 avail: str = "", skeleton: str = "",
                 preassembled: dict | None = None,
-                cancelled=None) -> tuple[dict, list, int]:
+                cancelled=None, role_policy: str = "current") -> tuple[dict, list, int]:
     """UN cycle génération -> réparation déterministe -> exécution/réparation sur vraies
     données. Renvoie (workflow, exec_report, nb_fixes). wf={} si la génération échoue.
     `model` : modèle de génération (Flash par défaut, escaladé par la cascade si besoin).
@@ -5390,6 +5409,7 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
             meter,
             grace,
             cancelled=cancelled,
+            role_policy=role_policy,
         )
         if code_changed:   # le code a changé -> on re-prouve le flux sur données réelles
             report = _chain_verify_repair(
@@ -5776,7 +5796,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _patch_tried = False    # un seul passage en mode patch (nœuds ciblés) sur échec réel
         _struct_regen = False   # une seule régénération pilotée par la structure invalide
         feedback = ""
-        _MNAME = {FLASH: "rapide", SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
+        _MNAME = {FLASH: "rapide", MUSE: "spécialiste (Muse)",
+                  SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
                   K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", GLM: "renforcé (GLM-5.2)", KIMI_K3: "maximal (Kimi K3)",
                   GPT_OSS_120B: "efficace (GPT-OSS 120B)", MINIMAX_M3: "renforcé (MiniMax M3)",
                   LAGUNA_S: "efficace (Laguna S 2.1)", NEMOTRON_NANO: "rapide (Nemotron Nano)"}
@@ -5790,6 +5811,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             # champs consommés/produits, cas limites (~300 tokens = centimes).
             # L'implémentation reste au moteur rapide, nœud par nœud, sous contrat.
             try:
+                _plan_model = _role_model(effective_policy, "plan", FLASH)
                 _arch = _gen_capped(
                     "Architecte n8n. Écris le CONTRAT D'ARCHITECTURE du workflow "
                     "pour cette demande : liste ordonnée des nœuds (type n8n réel), "
@@ -5798,7 +5820,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     "rejet, données manquantes). AUCUN code, AUCUN JSON de "
                     "workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
                     + f"{ask}\n{answers}"[:1500],
-                    FLASH, on_usage=meter.usage("gen"), cap=45)
+                    _plan_model, on_usage=meter.usage("gen"), cap=45)
                 if not _arch or len(_arch) <= 200:
                     _arch = _gen_capped(
                         "Architecte n8n. Écris le CONTRAT D'ARCHITECTURE du workflow "
@@ -5888,7 +5910,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                             meter=meter, deadline=deadline, avail=avail,
                                             skeleton=skeleton + exigences,
                                             preassembled=_pre,
-                                            cancelled=lambda: bool(j.get("cancel")))
+                                            cancelled=lambda: bool(j.get("cancel")),
+                                            role_policy=effective_policy)
             if j.get("cancel"):
                 break
             if not wf:
@@ -6105,7 +6128,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                                     meter, deadline,
                                                     cancelled=lambda: bool(
                                                         j.get("cancel")
-                                                    ))
+                                                    ), role_policy=effective_policy)
                         _deterministic_reheal(patchwf)
                         if _npf and not _prod_high(patchwf):
                             lvr_p = _live_gate(patchwf, log)
@@ -6171,7 +6194,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     # RELECTURE DE COHÉRENCE : attrape ce que l'exécution ne peut pas
                     # voir (cadence des déclencheurs webhookifiés, champs perdus...).
                     log("Relecture de cohérence (déclencheurs, références, coûts)...")
-                    probs = _coherence_review(wf, f"{ask}\n{answers}", log, meter, model)
+                    _critic_model = _role_model(effective_policy, "critic", model)
+                    probs = _coherence_review(
+                        wf, f"{ask}\n{answers}", log, meter, _critic_model,
+                    )
                     if probs and not _critic_used:
                         _critic_used = True
                         log(f"Relecture : {len(probs)} incohérence(s) trouvée(s) — on "
@@ -6353,7 +6379,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             _fb7, log, model, _publish, meter=meter,
                             deadline=deadline, avail=avail,
                             skeleton=skeleton + exigences, preassembled=None,
-                            cancelled=lambda: bool(j.get("cancel")))
+                            cancelled=lambda: bool(j.get("cancel")),
+                            role_policy=effective_policy)
                         if _wf7:
                             _bad7, _ = _exec_split(_rep7)
                             if not _bad7:

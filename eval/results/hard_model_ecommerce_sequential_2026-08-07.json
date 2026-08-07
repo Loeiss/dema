@@ -1,0 +1,68 @@
+{
+  "method": "sequential identical DEMA production generation prompt; production output caps; deterministic repair/family score; no external execution",
+  "results": [
+    {
+      "case": "eco_dev_01",
+      "config": "flash_off",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "state": "timeout_300s",
+      "finish_reason": "",
+      "seconds": 300.1,
+      "chars": 11177,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "usd": null,
+      "simple_score": 0,
+      "simple_note": "JSON de workflow illisible",
+      "n_nodes": 0,
+      "repairs": 0,
+      "l1_structure": false,
+      "l2_nodes_exist": false,
+      "technical_ok": false,
+      "business_ok": false,
+      "safety_ok": false,
+      "missing_capabilities": [
+        "ai_extraction",
+        "audit",
+        "escalation",
+        "order_context",
+        "order_input",
+        "policy_knowledge",
+        "routing",
+        "validation"
+      ],
+      "missing_safety": [
+        "audit",
+        "routing",
+        "validation"
+      ],
+      "too_small": true,
+      "error": ""
+    },
+    {
+      "case": "eco_dev_01",
+      "config": "sonnet_default",
+      "model": "anthropic/claude-sonnet-5",
+      "state": "ok",
+      "finish_reason": "stop",
+      "seconds": 159.9,
+      "chars": 18348,
+      "prompt_tokens": 15377,
+      "completion_tokens": 18574,
+      "usd": 0.216494,
+      "simple_score": 85,
+      "simple_note": "propre",
+      "n_nodes": 15,
+      "repairs": 12,
+      "l1_structure": true,
+      "l2_nodes_exist": true,
+      "technical_ok": false,
+      "business_ok": true,
+      "safety_ok": true,
+      "missing_capabilities": [],
+      "missing_safety": [],
+      "too_small": true,
+      "error": ""
+    }
+  ]
+}

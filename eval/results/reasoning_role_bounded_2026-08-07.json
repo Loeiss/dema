@@ -1,0 +1,339 @@
+{
+  "method": "same DEMA prompts, deterministic scoring, one trial/cell, hard 90s wall-clock cap",
+  "results": [
+    {
+      "config": "flash_off",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "reasoning": {
+        "enabled": false
+      },
+      "role": "code",
+      "task": "parser_llm",
+      "score": 20,
+      "note": "crash: raw.match is not a function",
+      "secs": 2.8,
+      "prompt_tokens": 106,
+      "completion_tokens": 194,
+      "reasoning_tokens": 0,
+      "usd": 4.4e-05,
+      "chars": 697
+    },
+    {
+      "config": "flash_off",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "reasoning": {
+        "enabled": false
+      },
+      "role": "plan",
+      "task": "mega",
+      "score": 100,
+      "note": "21 lignes de contrat",
+      "secs": 33.6,
+      "prompt_tokens": 184,
+      "completion_tokens": 2557,
+      "reasoning_tokens": 0,
+      "usd": 0.000477,
+      "chars": 7959
+    },
+    {
+      "config": "flash_off",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "reasoning": {
+        "enabled": false
+      },
+      "role": "judge",
+      "task": "creux",
+      "score": 100,
+      "note": "CREUX: <MANQUE>.",
+      "secs": 1.6,
+      "prompt_tokens": 85,
+      "completion_tokens": 8,
+      "reasoning_tokens": 0,
+      "usd": 9e-06,
+      "chars": 16
+    },
+    {
+      "config": "flash_off",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "reasoning": {
+        "enabled": false
+      },
+      "role": "questions",
+      "task": "factures",
+      "score": 100,
+      "note": "6 questions propres",
+      "secs": 12.5,
+      "prompt_tokens": 84,
+      "completion_tokens": 476,
+      "reasoning_tokens": 0,
+      "usd": 9.3e-05,
+      "chars": 1553
+    },
+    {
+      "config": "flash_low",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "reasoning": {
+        "effort": "low",
+        "exclude": true
+      },
+      "role": "code",
+      "task": "parser_llm",
+      "score": 20,
+      "note": "crash: items is not defined",
+      "secs": 4.2,
+      "prompt_tokens": 106,
+      "completion_tokens": 860,
+      "reasoning_tokens": 0,
+      "usd": 0.000164,
+      "chars": 970
+    },
+    {
+      "config": "flash_low",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "reasoning": {
+        "effort": "low",
+        "exclude": true
+      },
+      "role": "plan",
+      "task": "mega",
+      "score": 0,
+      "note": "timeout: hard 90s timeout",
+      "secs": 90
+    },
+    {
+      "config": "flash_low",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "reasoning": {
+        "effort": "low",
+        "exclude": true
+      },
+      "role": "judge",
+      "task": "creux",
+      "score": 100,
+      "note": "CREUX: COMMANDE #, TRANSPORTEUR ET STATU",
+      "secs": 3.3,
+      "prompt_tokens": 85,
+      "completion_tokens": 193,
+      "reasoning_tokens": 0,
+      "usd": 4.2e-05,
+      "chars": 63
+    },
+    {
+      "config": "flash_low",
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "reasoning": {
+        "effort": "low",
+        "exclude": true
+      },
+      "role": "questions",
+      "task": "factures",
+      "score": 100,
+      "note": "5 questions propres",
+      "secs": 7.8,
+      "prompt_tokens": 163,
+      "completion_tokens": 468,
+      "reasoning_tokens": 0,
+      "usd": 9.9e-05,
+      "chars": 1201
+    },
+    {
+      "config": "pro_high",
+      "model": "deepseek/deepseek-v4-pro",
+      "reasoning": {
+        "effort": "high",
+        "exclude": true
+      },
+      "role": "code",
+      "task": "parser_llm",
+      "score": 20,
+      "note": "crash: items is not defined",
+      "secs": 64.7,
+      "prompt_tokens": 106,
+      "completion_tokens": 1227,
+      "reasoning_tokens": 0,
+      "usd": 0.001114,
+      "chars": 708
+    },
+    {
+      "config": "pro_high",
+      "model": "deepseek/deepseek-v4-pro",
+      "reasoning": {
+        "effort": "high",
+        "exclude": true
+      },
+      "role": "plan",
+      "task": "mega",
+      "score": 0,
+      "note": "timeout: hard 90s timeout",
+      "secs": 90
+    },
+    {
+      "config": "pro_high",
+      "model": "deepseek/deepseek-v4-pro",
+      "reasoning": {
+        "effort": "high",
+        "exclude": true
+      },
+      "role": "judge",
+      "task": "creux",
+      "score": 100,
+      "note": "CREUX: COMMANDE # VIDE, TRANSPORTEUR VID",
+      "secs": 9.9,
+      "prompt_tokens": 91,
+      "completion_tokens": 169,
+      "reasoning_tokens": 0,
+      "usd": 0.000187,
+      "chars": 60
+    },
+    {
+      "config": "pro_high",
+      "model": "deepseek/deepseek-v4-pro",
+      "reasoning": {
+        "effort": "high",
+        "exclude": true
+      },
+      "role": "questions",
+      "task": "factures",
+      "score": 100,
+      "note": "6 questions propres",
+      "secs": 15.6,
+      "prompt_tokens": 84,
+      "completion_tokens": 894,
+      "reasoning_tokens": 0,
+      "usd": 0.000814,
+      "chars": 1197
+    },
+    {
+      "config": "muse_or_default",
+      "model": "meta/muse-spark-1.2",
+      "reasoning": null,
+      "role": "code",
+      "task": "parser_llm",
+      "score": 100,
+      "note": "exécute et produit 3 item(s)",
+      "secs": 7.4,
+      "prompt_tokens": 101,
+      "completion_tokens": 1334,
+      "reasoning_tokens": 0,
+      "usd": 0.005796,
+      "chars": 1122
+    },
+    {
+      "config": "muse_or_default",
+      "model": "meta/muse-spark-1.2",
+      "reasoning": null,
+      "role": "plan",
+      "task": "mega",
+      "score": 94,
+      "note": "17 lignes de contrat",
+      "secs": 17.6,
+      "prompt_tokens": 174,
+      "completion_tokens": 2893,
+      "reasoning_tokens": 0,
+      "usd": 0.012513,
+      "chars": 4416
+    },
+    {
+      "config": "muse_or_default",
+      "model": "meta/muse-spark-1.2",
+      "reasoning": null,
+      "role": "judge",
+      "task": "creux",
+      "score": 100,
+      "note": "CREUX: COMMANDE # VIDE, TRANSPORTEUR VID",
+      "secs": 3.9,
+      "prompt_tokens": 80,
+      "completion_tokens": 460,
+      "reasoning_tokens": 0,
+      "usd": 0.002055,
+      "chars": 59
+    },
+    {
+      "config": "muse_or_default",
+      "model": "meta/muse-spark-1.2",
+      "reasoning": null,
+      "role": "questions",
+      "task": "factures",
+      "score": 100,
+      "note": "5 questions propres",
+      "secs": 8.9,
+      "prompt_tokens": 78,
+      "completion_tokens": 1245,
+      "reasoning_tokens": 0,
+      "usd": 0.005389,
+      "chars": 1213
+    },
+    {
+      "config": "sonnet_high",
+      "model": "anthropic/claude-sonnet-5",
+      "reasoning": {
+        "effort": "high",
+        "exclude": true
+      },
+      "role": "code",
+      "task": "parser_llm",
+      "score": 20,
+      "note": "crash: items is not defined",
+      "secs": 4.9,
+      "prompt_tokens": 144,
+      "completion_tokens": 325,
+      "reasoning_tokens": 0,
+      "usd": 0.003538,
+      "chars": 788
+    },
+    {
+      "config": "sonnet_high",
+      "model": "anthropic/claude-sonnet-5",
+      "reasoning": {
+        "effort": "high",
+        "exclude": true
+      },
+      "role": "plan",
+      "task": "mega",
+      "score": 87,
+      "note": "15 lignes de contrat",
+      "secs": 33.8,
+      "prompt_tokens": 278,
+      "completion_tokens": 3291,
+      "reasoning_tokens": 0,
+      "usd": 0.033466,
+      "chars": 3198
+    },
+    {
+      "config": "sonnet_high",
+      "model": "anthropic/claude-sonnet-5",
+      "reasoning": {
+        "effort": "high",
+        "exclude": true
+      },
+      "role": "judge",
+      "task": "creux",
+      "score": 100,
+      "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR ",
+      "secs": 3.7,
+      "prompt_tokens": 132,
+      "completion_tokens": 36,
+      "reasoning_tokens": 0,
+      "usd": 0.000624,
+      "chars": 90
+    },
+    {
+      "config": "sonnet_high",
+      "model": "anthropic/claude-sonnet-5",
+      "reasoning": {
+        "effort": "high",
+        "exclude": true
+      },
+      "role": "questions",
+      "task": "factures",
+      "score": 100,
+      "note": "6 questions propres",
+      "secs": 7.1,
+      "prompt_tokens": 121,
+      "completion_tokens": 553,
+      "reasoning_tokens": 0,
+      "usd": 0.005772,
+      "chars": 1189
+    }
+  ]
+}
