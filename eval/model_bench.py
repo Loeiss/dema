@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import ssl
@@ -25,6 +26,21 @@ import urllib.request
 
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
+
+
+def _load_dotenv(path: pathlib.Path) -> None:
+    """Load ignored local API keys without overriding an explicit shell value."""
+    if not path.exists():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip("'\""))
+
+
+_load_dotenv(HERE.parent / ".env")
 
 from harness import gen_openrouter  # noqa: E402
 from js_lint import js_syntax_error  # noqa: E402
@@ -45,7 +61,8 @@ def _write_results(out_path: str, results: list[dict]) -> None:
 # official public model catalogue once at its start and records its source.
 # Snapshot refreshed from https://openrouter.ai/api/v1/models on 26/07/2026.
 PRICES = {
-    "deepseek/deepseek-v4-flash": (0.14, 0.28),
+    "deepseek/deepseek-v4-flash-0731": (0.09, 0.18),
+    "muse-spark-1.2-contributor": (0.10, 0.20),
     "moonshotai/kimi-k2.5": (0.57, 2.85),
     "moonshotai/kimi-k2.7-code": (0.72, 3.50),
     "minimax/minimax-m3": (0.30, 1.20),
@@ -112,16 +129,16 @@ def load_live_prices(timeout: int = 12) -> tuple[dict[str, tuple[float, float]],
 
 # quels modèles concourent par rôle (les chers seulement là où ils visent)
 CANDIDATES = {
-    "generation": ["deepseek/deepseek-v4-flash", "minimax/minimax-m3",
+    "generation": ["deepseek/deepseek-v4-flash-0731", "minimax/minimax-m3",
                "deepseek/deepseek-v4-pro", "poolside/laguna-xs-2.1",
                "mistralai/devstral-2512", "z-ai/glm-5.2", "qwen/qwen3.7-max"],   # k2.7-code: écarté (contenus vides mesurés)
-    "code": ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro",
+    "code": ["deepseek/deepseek-v4-flash-0731", "deepseek/deepseek-v4-pro",
          "poolside/laguna-xs-2.1", "mistralai/devstral-2512", "z-ai/glm-5.2", "qwen/qwen3.7-max"],
-    "plan": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5",
+    "plan": ["deepseek/deepseek-v4-flash-0731", "moonshotai/kimi-k2.5",
              "moonshotai/kimi-k3", "anthropic/claude-sonnet-5"],
-    "judge": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5",
+    "judge": ["deepseek/deepseek-v4-flash-0731", "moonshotai/kimi-k2.5",
               "moonshotai/kimi-k3"],
-    "questions": ["deepseek/deepseek-v4-flash", "moonshotai/kimi-k2.5"],
+    "questions": ["deepseek/deepseek-v4-flash-0731", "moonshotai/kimi-k2.5"],
 }
 
 # Candidats payants très efficaces repérés dans le catalogue OpenRouter du
@@ -157,7 +174,7 @@ EFFICIENCY_CANDIDATES = {
         "qwen/qwen3.5-9b",
         "openai/gpt-5-nano",
         "google/gemini-2.5-flash-lite",
-        "deepseek/deepseek-v4-flash",
+        "deepseek/deepseek-v4-flash-0731",
     ],
     "questions": [
         "qwen/qwen3.5-flash-02-23",
@@ -166,7 +183,20 @@ EFFICIENCY_CANDIDATES = {
     ],
 }
 
-MODEL_PROFILES = {"current": CANDIDATES, "efficiency": EFFICIENCY_CANDIDATES}
+MUSE_CANDIDATES = {
+    role: [
+        "deepseek/deepseek-v4-flash-0731",
+        "muse-spark-1.2-contributor",
+        "anthropic/claude-sonnet-5",
+    ]
+    for role in ("generation", "code", "plan", "judge", "questions")
+}
+
+MODEL_PROFILES = {
+    "current": CANDIDATES,
+    "efficiency": EFFICIENCY_CANDIDATES,
+    "muse": MUSE_CANDIDATES,
+}
 
 _GEN_SYS = (
     "Tu écris un workflow n8n COMPLET en JSON (nodes + connections), importable tel "
@@ -428,8 +458,12 @@ def run(roles: list, out_path: str, models: set[str] | None = None,
             pin, pout = prices.get(model, (1, 4))
             usd = (usage["pt"] * pin + usage["ct"] * pout) / 1e6
             avg = round(sum(c["score"] for c in cells) / max(1, len(cells)))
+            model_price_source = (
+                "meta-direct-contributor-2026-08-08"
+                if model == "muse-spark-1.2-contributor" else price_source
+            )
             row = {"role": role, "model": model, "profile": profile, "avg": avg,
-                   "usd": round(usd, 6), "price_source": price_source,
+                   "usd": round(usd, 6), "price_source": model_price_source,
                    "secs": round(sum(c["secs"] for c in cells), 1), "cells": cells}
             results.append(row)
             _write_results(out_path, results)
@@ -449,7 +483,8 @@ if __name__ == "__main__":
     ap.add_argument("--models", default="",
                     help="liste limitée de modèles séparés par des virgules")
     ap.add_argument("--profile", choices=sorted(MODEL_PROFILES), default="current",
-                    help="current=candidats historiques, efficiency=nouveaux modèles low-cost")
+                    help=("current=candidats historiques, efficiency=modèles low-cost, "
+                          "muse=DeepSeek 0731 vs Muse Contributor vs Sonnet"))
     ap.add_argument("--tasks-per-role", type=int, default=0,
                     help="0=toutes les épreuves, sinon plafond par rôle")
     ap.add_argument("--offline-prices", action="store_true",

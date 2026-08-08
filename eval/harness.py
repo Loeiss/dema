@@ -70,7 +70,7 @@ def gen_claude(prompt: str, model: str) -> str:
 def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None,
                    timeout_s: int = 120, max_tokens: int = 16000,
                    max_attempts: int = 4) -> tuple[str, float]:
-    """OpenAI-compatible generation via OpenRouter (DeepSeek & all open models).
+    """OpenAI-compatible generation via OpenRouter or Meta Model API.
 
     Returns (text, latency_seconds) — latency matters: the speed thesis is that
     a fast cheap model + the verification loop beats a slow strong one-shot.
@@ -78,12 +78,14 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None,
     `on_usage(model, prompt_tokens, completion_tokens)` : appelé avec les VRAIS
     jetons consommés (pour le compteur de crédits temps réel). Optionnel.
     """
-    key = os.environ.get("OPENROUTER_API_KEY")
+    is_meta = model == "muse-spark-1.2-contributor"
+    key_name = "MODEL_API_KEY" if is_meta else "OPENROUTER_API_KEY"
+    key = os.environ.get(key_name)
     if not key:
-        raise SystemExit("Set OPENROUTER_API_KEY (openrouter.ai -> Keys).")
+        raise SystemExit(f"Set {key_name} before running this model.")
     body = json.dumps({
         "model": model,
-        "max_tokens": max(1, max_tokens),
+        ("max_completion_tokens" if is_meta else "max_tokens"): max(1, max_tokens),
         **({"reasoning": {"enabled": False}} if "deepseek" in model else {}),
         # le flag anti-thinking n'existe QUE pour DeepSeek (mesuré : Moonshot
         # renvoie 400 dessus — K3 = raisonnement toujours actif, K2.7 = sans)
@@ -91,7 +93,8 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None,
                     + [{"role": "user", "content": prompt}],
     }).encode()
     req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
+        ("https://api.meta.ai/v1/chat/completions" if is_meta else
+         "https://openrouter.ai/api/v1/chat/completions"),
         data=body,
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {key}"},

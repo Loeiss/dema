@@ -1,8 +1,10 @@
 """Tests du banc de modèles : le budget affiché doit suivre les prix réels."""
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
+import urllib.request
 
 HERE = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(HERE / "eval"))
@@ -42,6 +44,55 @@ def test_efficiency_profile_uses_paid_recent_candidates_with_price_fallbacks():
     assert all(":free" not in model for model in generation)
     assert all(model in model_bench.PRICES for role in model_bench.EFFICIENCY_CANDIDATES.values()
                for model in role)
+
+
+def test_muse_profile_compares_contributor_with_deepseek_0731_and_sonnet():
+    expected = [
+        "deepseek/deepseek-v4-flash-0731",
+        "muse-spark-1.2-contributor",
+        "anthropic/claude-sonnet-5",
+    ]
+    assert all(models == expected for models in model_bench.MUSE_CANDIDATES.values())
+    assert model_bench.PRICES["deepseek/deepseek-v4-flash-0731"] == (0.09, 0.18)
+    assert model_bench.PRICES["muse-spark-1.2-contributor"] == (0.10, 0.20)
+
+
+def test_benchmark_calls_muse_on_direct_meta_contributor_route(monkeypatch):
+    captured: dict = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "choices": [{"message": {"content": "MUSE_OK"}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            }).encode()
+
+    def fake_urlopen(req, **_kwargs):
+        captured["url"] = req.full_url
+        captured["body"] = json.loads(req.data)
+        return FakeResponse()
+
+    monkeypatch.setenv("MODEL_API_KEY", "test-meta-key")
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    usages: list[tuple] = []
+    raw, _secs = model_bench.gen_openrouter(
+        "test",
+        "muse-spark-1.2-contributor",
+        on_usage=lambda *args: usages.append(args),
+        max_attempts=1,
+    )
+
+    assert raw == "MUSE_OK"
+    assert captured["url"] == "https://api.meta.ai/v1/chat/completions"
+    assert captured["body"]["max_completion_tokens"] == 16000
+    assert "max_tokens" not in captured["body"]
+    assert usages == [("muse-spark-1.2-contributor", 12, 3)]
 
 
 def test_generation_scorer_rejects_malformed_connections_without_crashing():

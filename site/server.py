@@ -514,7 +514,10 @@ JOBS: dict[str, dict] = {}
 # secours Sonnet/Opus.
 FLASH = "deepseek/deepseek-v4-flash-0731"
 SONNET = "anthropic/claude-sonnet-5"
-MUSE = "meta/muse-spark-1.2"
+# Muse est appelé directement chez Meta : la variante Contributor utilise le même
+# checkpoint 1.2, à tarif réduit, en échange de l'autorisation d'améliorer le modèle
+# avec les requêtes. Ne jamais lui transmettre de secret ou de donnée client brute.
+MUSE = "muse-spark-1.2-contributor"
 # Kimi (Moonshot, 16/07/2026) : K2.7-Code = classe Sonnet en codage (~80 % SWE)
 # a 1/4 du prix ; K3 = quasi-Fable au prix de Sonnet, raisonnement natif.
 K27_CODE = "moonshotai/kimi-k2.7-code"
@@ -617,18 +620,46 @@ def _openrouter_failure_hint(exc: Exception) -> str:
     return "OpenRouter n'a pas pu générer de réponse"
 
 
+def _meta_failure_hint(exc: Exception) -> str:
+    """Return an actionable, secret-free message for a failed Meta Model API call."""
+    status = getattr(exc, "code", None)
+    if status in (401, 403):
+        return (f"authentification Meta Model API refusée (HTTP {status}) : vérifiez "
+                "MODEL_API_KEY dans le fichier .env")
+    if status == 429:
+        return "Meta Model API limite temporairement les requêtes : réessayez dans un instant"
+    if status and 500 <= status < 600:
+        return f"Meta Model API est indisponible temporairement (HTTP {status})"
+    if isinstance(exc, TimeoutError):
+        return "Meta Model API n'a pas répondu avant le délai d'attente"
+    return "Meta Model API n'a pas pu générer de réponse"
+
+
 def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None,
              should_cancel=None) -> str:
-    """Appel OpenRouter DIRECT en STREAMING. Pourquoi : (1) un gros workflow (30-40
+    """Appel fournisseur DIRECT en STREAMING. Pourquoi : (1) un gros workflow (30-40
     nœuds) prend 3-6 min de génération LÉGITIME — un plafond de durée totale la tuait ;
     en streaming on ne coupe que sur l'INACTIVITÉ (60 s sans un octet = vrai blocage,
     le timeout socket s'applique à chaque lecture) + garde-fou absolu 420 s. (2) on voit
     les jetons arriver -> progression réelle côté client. `on_tick(n_chars)` optionnel."""
     import ssl
     import urllib.request
-    key = os.environ.get("OPENROUTER_API_KEY", "")
+    is_meta = model == MUSE
+    key_name = "MODEL_API_KEY" if is_meta else "OPENROUTER_API_KEY"
+    key = os.environ.get(key_name, "")
+    if not key:
+        msg = f"clé {key_name} absente du fichier .env"
+        if on_error:
+            try:
+                on_error(msg)
+            except Exception:  # noqa: BLE001
+                pass
+        return ""
+    endpoint = ("https://api.meta.ai/v1/chat/completions" if is_meta else
+                "https://openrouter.ai/api/v1/chat/completions")
+    token_field = "max_completion_tokens" if is_meta else "max_tokens"
     body = json.dumps({"model": model,
-                       "max_tokens": _OR_MAX_OUT.get(model, 16000),
+                       token_field: _OR_MAX_OUT.get(model, 16000),
                        # le flag anti-thinking n'existe QUE pour DeepSeek : Moonshot
                        # (Kimi) le refuse en 400 -> « le moteur n'a rien produit »
                        # en boucle (vu en réel sur le build Pilotage, 17/07)
@@ -657,7 +688,7 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
 
         try:
             req = urllib.request.Request(
-                "https://openrouter.ai/api/v1/chat/completions", data=body,
+                endpoint, data=body,
                 headers={"Content-Type": "application/json",
                          "Authorization": f"Bearer {key}"})
             with urllib.request.urlopen(
@@ -711,11 +742,12 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
                 _report_partial_usage()
                 return ""
             _report_partial_usage()
-            last_error = _openrouter_failure_hint(exc)
+            last_error = (_meta_failure_hint(exc) if is_meta else
+                          _openrouter_failure_hint(exc))
             time.sleep(3 * (att + 1))
     if on_error:
         try:
-            on_error(last_error or "OpenRouter n'a pas pu générer de réponse")
+            on_error(last_error or "le fournisseur n'a pas pu générer de réponse")
         except Exception:  # noqa: BLE001
             pass
     return ""
@@ -748,7 +780,7 @@ def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
     th = threading.Thread(target=_do, daemon=True)
     th.start()
     # Un join court permet au drapeau coopératif d'être vu sans abandonner un thread
-    # OpenRouter invisible qui continuerait à facturer après la réponse HTTP.
+    # fournisseur invisible qui continuerait à facturer après la réponse HTTP.
     deadline = time.time() + cap
     while th.is_alive() and time.time() < deadline:
         th.join(min(1.0, max(0.0, deadline - time.time())))
@@ -764,7 +796,7 @@ def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
         th.join(65.0)
         if on_error:
             try:
-                on_error("la génération OpenRouter a dépassé le délai d'attente")
+                on_error("la génération du fournisseur a dépassé le délai d'attente")
             except Exception:  # noqa: BLE001
                 pass
         return box.get("raw", "") or ""
@@ -2655,7 +2687,8 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
             attempts[name] = attempts.get(name, 0) + 1
             js = (node.get("parameters") or {}).get("jsCode", "")
             newjs = _ce_llm_fix(js, inputs.get(name, [{"json": {}}]), bad["msg"],
-                                on_usage=(meter.usage("fix") if meter else None),
+                                on_usage=(meter.usage("fix", "runtime_code_repair")
+                                          if meter else None),
                                 should_cancel=cancelled)
             if cancelled and cancelled():
                 return report
@@ -3717,6 +3750,7 @@ COST = {"gen": 240, "verif": 90, "fix": 70}  # par unité (ancien barème fixe, 
 # budget de campagne peut surestimer, jamais les compter au tarif Flash par accident.
 CR_PER_1K_OUT = {
     FLASH: 8,
+    MUSE: 9,
     SONNET: 34,
     OPUS: 70,
     K27_CODE: 34,
@@ -3730,6 +3764,7 @@ CR_PER_NODE_VERIF = 3                               # exécution réelle d'un n�
 CR_BASE_PLAN = 20                                   # analyse + plan (forfait d'entrée)
 _MODEL_LABEL = {
     FLASH: "Rapide",
+    MUSE: "Spécialiste (Muse Contributor)",
     SONNET: "Renforcé (Sonnet)",
     OPUS: "Maximal (Opus)",
     K27_CODE: "Renforcé (Kimi Code)",
@@ -3738,6 +3773,38 @@ _MODEL_LABEL = {
     DSPRO: "Renforcé (DeepSeek Pro)",
     KIMI_K3: "Maximal (Kimi K3)",
 }
+
+# USD par million de jetons (entrée, sortie). Cette estimation de fournisseur est
+# distincte des crédits Fluxo. Les deux routes contrôlées ici sont vérifiées auprès
+# de leurs fournisseurs ; les autres valeurs sont le snapshot du banc versionné.
+_USD_PER_M = {
+    FLASH: (0.09, 0.18),
+    MUSE: (0.10, 0.20),
+    SONNET: (2.00, 10.00),
+    OPUS: (5.00, 25.00),
+    K27_CODE: (0.72, 3.50),
+    K25: (0.57, 2.85),
+    GLM: (0.6692, 2.1032),
+    DSPRO: (0.435, 0.87),
+    KIMI_K3: (3.00, 15.00),
+    GPT_OSS_120B: (0.037, 0.17),
+    MINIMAX_M3: (0.30, 1.20),
+    LAGUNA_S: (0.10, 0.20),
+    NEMOTRON_NANO: (0.05, 0.20),
+}
+
+
+def _provider_for(model: str) -> str:
+    """Return the billable provider route used by a model."""
+    return "meta-direct" if model == MUSE else "openrouter"
+
+
+def _provider_usd(model: str, pin: int, pout: int) -> float | None:
+    """Estimate provider cost from measured tokens, or None if price is unknown."""
+    price = _USD_PER_M.get(model)
+    if price is None:
+        return None
+    return (max(0, pin) * price[0] + max(0, pout) * price[1]) / 1_000_000
 
 
 def _credits_llm(model: str, pin: int, pout: int) -> int:
@@ -3759,6 +3826,7 @@ class BuildMeter:
         self.node_verif = 0
         self.model_id = FLASH
         self.model = _MODEL_LABEL[FLASH]
+        self.trace: list[dict] = []
         self.done = {"gen": False, "verif": False, "fix": False}
         self._live = 0                # jetons vus arriver pendant le streaming (estimés)
         self._flush()
@@ -3778,6 +3846,11 @@ class BuildMeter:
             "verif_tok": self.tok["verif"],
             "fix_tok": self.tok["fix"],
             "fix_n": self.calls["fix"], "model": self.model,
+            "model_trace": list(self.trace),
+            "provider_usd_estimate": round(sum(
+                row["usd_estimate"] for row in self.trace
+                if row.get("usd_estimate") is not None
+            ), 6),
             "total": (
                 CR_BASE_PLAN
                 + generation_credits
@@ -3786,13 +3859,23 @@ class BuildMeter:
             ),
         }
 
-    def usage(self, phase: str):
-        """Callback on_usage lié à une phase ('gen' ou 'fix')."""
+    def usage(self, phase: str, role: str | None = None):
+        """Callback usage lié à une phase et au rôle exact joué dans la cascade."""
         def cb(model, pin, pout):
             self._live = 0                       # les jetons réels remplacent l'estimation
             self.tok[phase] += pin + pout
             self.cr[phase] += _credits_llm(model, pin, pout)
             self.calls[phase] += 1
+            self.trace.append({
+                "phase": phase,
+                "role": role or "unspecified",
+                "model_id": model,
+                "label": _MODEL_LABEL.get(model, model),
+                "provider": _provider_for(model),
+                "input_tokens": int(pin or 0),
+                "output_tokens": int(pout or 0),
+                "usd_estimate": _provider_usd(model, int(pin or 0), int(pout or 0)),
+            })
             self._flush()
         return cb
 
@@ -4545,7 +4628,7 @@ def _repair_native_http_nodes(wf: dict, issues: list[dict], ask: str, plan: str,
                      if g.get("cls") == "native_node"
                      or "appel HTTP brut vers" in str(g.get("msg") or "")]
     repaired: list[str] = []
-    on_usage = meter.usage("fix") if meter else None
+    on_usage = meter.usage("fix", "native_node_repair") if meter else None
     # Un petit appel spécialiste coûte très peu face à une nouvelle génération de tout
     # le graphe. Muse garde ce rôle quand sa politique expérimentale est sélectionnée.
     repair_model = _role_model(role_policy, "config_repair", DSPRO)
@@ -4633,7 +4716,8 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
             for l in (arr or []):
                 if isinstance(l, dict) and l.get("node"):
                     parents.setdefault(l["node"], []).append(src)
-    on_usage = meter.usage("fix") if meter else None
+    config_usage = meter.usage("fix", "config_repair") if meter else None
+    code_usage = meter.usage("fix", "code_repair") if meter else None
     config_model = _role_model(role_policy, "config_repair", FLASH)
     code_model = _role_model(role_policy, "code_repair", DSPRO)
     nfill, code_changed = 0, False
@@ -4677,7 +4761,7 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
             raw = _gen_capped(
                 prompt,
                 config_model,
-                on_usage=on_usage,
+                on_usage=config_usage,
                 cap=60,
                 should_cancel=cancelled,
             )
@@ -4714,7 +4798,7 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
             raw = _gen_capped(
                 prompt,
                 code_model,
-                on_usage=on_usage,
+                on_usage=code_usage,
                 cap=60,
                 should_cancel=cancelled,
             )
@@ -4739,11 +4823,11 @@ def _fill_config_gaps(wf: dict, gaps: list, ask: str, plan: str, log,
                   f"=== MANQUE PRÉCIS ===\n{g['msg']}\n\n=== PARAMETERS CORRIGÉS (JSON) ===")
         # Banc rôles 27/07 : Flash égale GPT-OSS sur le code/JSON, mais répond ~4x plus
         # vite. GPT-OSS reste seulement un repli si le JSON Flash est inexploitable.
-        raw = _gen_capped(prompt, config_model, on_usage=on_usage, cap=45,
+        raw = _gen_capped(prompt, config_model, on_usage=config_usage, cap=45,
                           should_cancel=cancelled)
         obj = extract_json(raw) if raw else None
         if not isinstance(obj, dict) or not obj:
-            raw = _gen_capped(prompt, GPT_OSS_120B, on_usage=on_usage, cap=45,
+            raw = _gen_capped(prompt, GPT_OSS_120B, on_usage=config_usage, cap=45,
                               should_cancel=cancelled)
             obj = extract_json(raw) if raw else None
         if not obj:
@@ -5528,7 +5612,9 @@ def _fill_slots(wf: dict, ask: str, answers: str, log, meter,
         "{\"<numéro>\": nouvelle_valeur} pour les cases à adapter (horaires, "
         "destinataires, titres, seuils, textes de prompt...). {} si tout est déjà bon.\n\n"
         f"=== DEMANDE ===\n{ask}\n{answers}\n\n=== CASES ===\n" + "\n".join(lines))
-    raw = _gen_capped(prompt, model, on_usage=(meter.usage("gen") if meter else None),
+    raw = _gen_capped(prompt, model,
+                      on_usage=(meter.usage("gen", "skeleton_fill")
+                                if meter else None),
                       cap=120)
     if raw and "INADAPTE" in raw.upper()[:40]:
         log("Le graphe prouvé ne correspond pas au but de la demande — on n'assemble "
@@ -5588,7 +5674,8 @@ def _compose_from_chain(ask: str, answers: str, log, meter,
         f"=== DEMANDE ===\n{ask}\n{answers}\n\n=== CHAÎNES CONNUES ===\n"
         + "\n".join(menu) + "\n\n=== CATALOGUE DE FRAGMENTS ===\n"
         + "\n".join(catalog_lines),
-        model, on_usage=(meter.usage("gen") if meter else None), cap=80)
+        model, on_usage=(meter.usage("gen", "fragment_selection")
+                         if meter else None), cap=80)
     choice = (raw or "").strip().splitlines()[0].strip() if raw else ""
     chaine = None
     if choice.upper().startswith("LIBRE"):
@@ -5677,7 +5764,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                     "le moteur écrit toujours...")
 
         raw = _gen_capped(prompt, model,
-                          on_usage=(meter.usage("gen") if meter else None),
+                          on_usage=(meter.usage("gen", "full_generation")
+                                    if meter else None),
                           cap=_generation_cap(deadline),
                           on_tick=_tick_with_heartbeat,
                           on_error=lambda message: log(f"Génération : {message}"),
@@ -5970,7 +6058,8 @@ def _coherence_review(wf: dict, ask: str, log, meter=None, model: str = FLASH) -
                   + "\n\nWORKFLOW :\n" + json.dumps(wf, ensure_ascii=False)[:60000]
                   + "\n\nUNIQUEMENT le JSON.")
         raw = _gen_capped(prompt, model,
-                          on_usage=(meter.usage("fix") if meter else None), cap=120)
+                          on_usage=(meter.usage("fix", "critic")
+                                    if meter else None), cap=120)
         d = extract_json(raw) or {}
         probs = d.get("problemes") or []
         return [p for p in probs if p.get("noeud") and p.get("probleme")][:8]
@@ -6125,6 +6214,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
     essai. Rigueur > rapidité (l'utilisateur préfère une boucle un peu plus longue mais sûre)."""
     j = JOBS[job]
     _begin_job_trace(job, "build", policy=policy)
+    if policy == "muse_roles_v1" and not os.environ.get("MODEL_API_KEY"):
+        j["costs"] = {"plan": 0, "gen": 0, "verif": 0, "fix": 0, "total": 0,
+                      "model_trace": [], "provider_usd_estimate": 0}
+        j["error"] = ("politique Muse indisponible : ajoutez MODEL_API_KEY dans "
+                      "le fichier .env puis redémarrez Fluxo")
+        j["done"] = True
+        _finish_job_trace(job, j, "build")
+        return
     _client_proof = None
     def log(m): j["log"] += m + "\n"
     try:
@@ -6200,7 +6297,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             import sys as _s
             _s.path.insert(0, str(EVAL))
             from validator_client import derive_checklist
-            _ck = derive_checklist(ask, on_usage=meter.usage("gen"))
+            _ck = derive_checklist(
+                ask, on_usage=meter.usage("gen", "requirements_checklist")
+            )
             _lignes = _generation_requirement_lines(_ck)
             if _lignes:
                 exigences = ("\n\n=== CAHIER DES CHARGES DU CLIENT (le juge de "
@@ -6280,7 +6379,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     "rejet, données manquantes). AUCUN code, AUCUN JSON de "
                     "workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
                     + f"{ask}\n{answers}"[:1500],
-                    _plan_model, on_usage=meter.usage("gen"), cap=45)
+                    _plan_model, on_usage=meter.usage("gen", "plan"), cap=45)
                 if not _arch or len(_arch) <= 200:
                     _arch = _gen_capped(
                         "Architecte n8n. Écris le CONTRAT D'ARCHITECTURE du workflow "
@@ -6289,7 +6388,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         "champs », plus les 3 cas limites à gérer. AUCUN code, AUCUN "
                         "JSON de workflow — le contrat seulement.\n\n=== DEMANDE ===\n"
                         + f"{ask}\n{answers}"[:1500],
-                        NEMOTRON_NANO, on_usage=meter.usage("gen"), cap=45)
+                        NEMOTRON_NANO,
+                        on_usage=meter.usage("gen", "plan_fallback"), cap=45)
                 if _arch and len(_arch) > 200:
                     feedback += ("\n\n=== CONTRAT D'ARCHITECTURE (respecte-le "
                                  "NŒUD PAR NŒUD, champs compris) ===\n" + _arch[:2400])
@@ -6561,7 +6661,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             _w = divergence_vote(
                                 wf, _soft,
                                 gen=lambda p, c: _gen_capped(
-                                    p, FLASH, on_usage=(meter.usage("verif")
+                                    p, FLASH, on_usage=(meter.usage(
+                                                        "verif", "divergence_verifier")
                                                         if meter else None), cap=c))
                             for d in _w:
                                 log("⚠️ " + d["node"] + " : " + d["msg"][:140])
@@ -6665,7 +6766,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             _sub = judge_deliverable(
                                 ask, wf,
                                 gen=lambda p, c: _gen_capped(
-                                    p, FLASH, on_usage=(meter.usage("verif")
+                                    p, FLASH, on_usage=(meter.usage(
+                                                        "verif", "output_judge")
                                                         if meter else None), cap=c))
                             if _sub:
                                 for _d in _sub:
@@ -6859,7 +6961,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                    if e7.get("sample")
                                    and _types7.get(e7.get("node"), "").endswith(_DELIV7))[:2500]
                 _v7 = _vc7(
-                    ask, wf, _lvn, _out7, on_usage=meter.usage("fix")
+                    ask, wf, _lvn, _out7,
+                    on_usage=meter.usage("fix", "client_judge")
                 )
                 j["verdict_client"] = _v7
                 try:                # relevé par JUGEMENT (débogage OPT-7 19/07 :
@@ -6904,7 +7007,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                     wf,
                                     _rep7,
                                     _out7,
-                                    on_usage=meter.usage("fix"),
+                                    on_usage=meter.usage("fix", "client_judge_retry"),
                                 )
                                 j["verdict_client"] = _v7b
                                 log("Cahier des charges retenté : build conforme adopté.")
@@ -7319,7 +7422,8 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
               f"{ans_txt}\n\n=== MODIFICATION DEMANDÉE ===\n{instruction}{feedback}\n\n"
               f"Renvoie UNIQUEMENT le workflow JSON complet modifié.")
     raw = _gen_capped(prompt, model,
-                      on_usage=(meter.usage("gen") if meter else None), cap=450,
+                      on_usage=(meter.usage("gen", "modification_generation")
+                                if meter else None), cap=450,
                       on_tick=(meter.live_gen if meter else None))
     wf = extract_json(raw)
     if not wf or not wf.get("nodes"):
