@@ -1,0 +1,27 @@
+{
+  "benchmark": "routing_generation_incumbents",
+  "date": "2026-08-08",
+  "model_policy": "same three generation prompts; no global averaging",
+  "results": [
+    {
+      "model": "deepseek/deepseek-v4-flash-0731",
+      "scores": {"simple": 54, "medium": 85, "hard": 54},
+      "elapsed_seconds": 71.4,
+      "estimated_usd": 0.001942
+    },
+    {
+      "model": "meta/muse-spark-1.2",
+      "scores": {"simple": 85, "medium": 0, "hard": 85},
+      "elapsed_seconds": 76.3,
+      "estimated_usd": 0.066943,
+      "notes": {"medium": "JSON illisible"}
+    },
+    {
+      "model": "anthropic/claude-sonnet-5",
+      "scores": {"simple": 85, "medium": 85, "hard": 0},
+      "elapsed_seconds": 178.7,
+      "estimated_usd": 0.20102,
+      "notes": {"hard": "JSON illisible"}
+    }
+  ]
+}

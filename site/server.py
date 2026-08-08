@@ -56,6 +56,7 @@ from intake import (CONNECT_JSON_PROMPT, FREE_TEXT_RULE, MODIFY_Q_PROMPT,  # noq
                     PLAN_PROMPT, PROFILE_QUESTIONS, Q_JSON_PROMPT, Q_PROMPT,
                     SOURCE_PROMPT, ensure_resource_questions, filter_known_questions, placed_values,
                     normalize_question_options, wants_deep_questions)
+from model_routing import assess_workflow_difficulty  # noqa: E402
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -518,6 +519,9 @@ SONNET = "anthropic/claude-sonnet-5"
 # banc complet. Le modèle direct reste implémenté séparément pour un futur A/B explicite.
 MUSE = "meta/muse-spark-1.2"
 MUSE_CONTRIBUTOR = "muse-spark-1.2-contributor"
+GPT56_LUNA = "openai/gpt-5.6-luna"
+GPT56_TERRA = "openai/gpt-5.6-terra"
+GPT56_SOL = "openai/gpt-5.6-sol"
 # Kimi (Moonshot, 16/07/2026) : K2.7-Code = classe Sonnet en codage (~80 % SWE)
 # a 1/4 du prix ; K3 = quasi-Fable au prix de Sonnet, raisonnement natif.
 K27_CODE = "moonshotai/kimi-k2.7-code"
@@ -540,7 +544,8 @@ NEMOTRON_NANO = "nvidia/nemotron-3-nano-30b-a3b"
 BUILD_LADDER = [FLASH, FLASH, SONNET, OPUS]   # 2 tours Flash, puis Sonnet, puis Opus
 
 
-def _build_ladder(big: bool, campaign: bool, policy: str = "current") -> list[str]:
+def _build_ladder(big: bool, campaign: bool, policy: str = "current",
+                  difficulty: str | None = None) -> list[str]:
     """Return an explicitly selected generation policy without changing production.
 
     ``efficient_v1`` is an experiment only: GPT-OSS has earned a cheap role-level
@@ -569,15 +574,39 @@ def _build_ladder(big: bool, campaign: bool, policy: str = "current") -> list[st
         # strictement plafonné et conserve GLM/Sonnet/K3 comme voie de récupération.
         return ([LAGUNA_S, GLM, SONNET, KIMI_K3]
                 if big else [LAGUNA_S, FLASH, SONNET, OPUS])
+    if policy == "adaptive_v1":
+        # Politique de banc uniquement : aucune moyenne globale. Luna est testé là
+        # où son coût/qualité est excellent, Terra seulement sur le graphe difficile.
+        # Les fallbacks historiques restent présents tant que le corpus dev complet
+        # n'a pas prouvé que les nouveaux modèles peuvent les remplacer.
+        tier = difficulty or ("hard" if big else "simple")
+        if tier == "simple":
+            return [GPT56_LUNA, FLASH, SONNET, OPUS]
+        if tier == "medium":
+            return [GPT56_LUNA, GPT56_TERRA, SONNET, KIMI_K3]
+        if tier == "hard":
+            return [GPT56_TERRA, SONNET, KIMI_K3]
+        raise ValueError(f"difficulté inconnue : {tier}")
     raise ValueError(f"politique modèle inconnue : {policy}")
 
 
-def _role_model(policy: str, role: str, default: str) -> str:
+def _role_model(policy: str, role: str, default: str,
+                difficulty: str = "medium") -> str:
     """Select an experimental specialist without changing full-graph generation."""
     if policy == "muse_roles_v1" and role in {
         "plan", "code_repair", "config_repair", "critic",
     }:
         return MUSE
+    if policy == "adaptive_v1":
+        # Les micro-rôles ne justifient pas Terra/Sol : Luna medium a fait 100 au
+        # code et au juge, 94 au plan. Sur plan difficile Muse garde le même 94,
+        # mais termine nettement plus vite sous le plafond interactif de 45 s.
+        if role == "plan" and difficulty == "hard":
+            return MUSE
+        if role == "assembly":
+            return FLASH
+        if role in {"plan", "code_repair", "config_repair", "critic"}:
+            return GPT56_LUNA
     return default
 
 
@@ -595,10 +624,21 @@ _OR_MAX_OUT = {
     FLASH: 16000,
     MUSE: 16000,
     MUSE_CONTRIBUTOR: 16000,
+    GPT56_LUNA: 16000,
+    GPT56_TERRA: 24000,
+    GPT56_SOL: 24000,
     LAGUNA_S: 8000,  # un workflow de 28 nœuds validé tient en ~3 600 tokens
     SONNET: 32000,
     OPUS: 32000,
 }   # plafond de sortie par modèle
+
+_MODEL_REASONING_EFFORT = {
+    # Le banc DEMA a mesuré medium comme seul niveau fiable sur tous les rôles :
+    # high/max augmentent coût/latence et ont renvoyé des sorties vides au plan.
+    GPT56_LUNA: "medium",
+    GPT56_TERRA: "medium",
+    GPT56_SOL: "medium",
+}
 
 
 def _openrouter_failure_hint(exc: Exception) -> str:
@@ -664,8 +704,11 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
                        # le flag anti-thinking n'existe QUE pour DeepSeek : Moonshot
                        # (Kimi) le refuse en 400 -> « le moteur n'a rien produit »
                        # en boucle (vu en réel sur le build Pilotage, 17/07)
-                       **({"reasoning": {"enabled": False}}
-                          if "deepseek" in model else {}),
+                       **({"reasoning": {
+                              "effort": _MODEL_REASONING_EFFORT[model],
+                          }} if model in _MODEL_REASONING_EFFORT else
+                          ({"reasoning": {"enabled": False}}
+                           if "deepseek" in model else {})),
                        "stream": True,
                        "stream_options": {"include_usage": True},
                        "messages": [{"role": "user", "content": prompt}]}).encode()
@@ -1756,6 +1799,26 @@ def _generation_cap(deadline: float | None) -> float:
     if deadline is None:
         return 450
     return max(1.0, min(450.0, deadline - time.time()))
+
+
+def _generation_model_cap(model: str, policy: str,
+                          deadline: float | None) -> float:
+    """Bound model variance without judging difficulty by wall-clock time.
+
+    The difficulty tier chooses the model. This cap only prevents a chosen provider
+    from monopolising the whole build after it has shown no usable artefact. The
+    thresholds are over twice the measured p50-like task durations from the local
+    screen (Luna medium 46 s, Terra hard 79 s), then the independent ladder takes
+    over. Historical policies keep their existing 450 s allowance unchanged.
+    """
+    base = _generation_cap(deadline)
+    if policy != "adaptive_v1":
+        return base
+    if model == GPT56_LUNA:
+        return min(base, 90.0)
+    if model == GPT56_TERRA:
+        return min(base, 180.0)
+    return base
 
 
 def _autofill_urls(wf: dict, sources: list) -> int:
@@ -3753,6 +3816,9 @@ CR_PER_1K_OUT = {
     FLASH: 8,
     MUSE: 20,
     MUSE_CONTRIBUTOR: 9,
+    GPT56_LUNA: 8,
+    GPT56_TERRA: 20,
+    GPT56_SOL: 70,
     SONNET: 34,
     OPUS: 70,
     K27_CODE: 34,
@@ -3768,6 +3834,9 @@ _MODEL_LABEL = {
     FLASH: "Rapide",
     MUSE: "Spécialiste (Muse via OpenRouter)",
     MUSE_CONTRIBUTOR: "Spécialiste (Muse Contributor)",
+    GPT56_LUNA: "Rapide raisonné (Luna medium)",
+    GPT56_TERRA: "Renforcé équilibré (Terra medium)",
+    GPT56_SOL: "Maximal raisonné (Sol medium)",
     SONNET: "Renforcé (Sonnet)",
     OPUS: "Maximal (Opus)",
     K27_CODE: "Renforcé (Kimi Code)",
@@ -3784,6 +3853,9 @@ _USD_PER_M = {
     FLASH: (0.09, 0.18),
     MUSE: (1.25, 4.25),
     MUSE_CONTRIBUTOR: (0.10, 0.20),
+    GPT56_LUNA: (0.10, 0.60),
+    GPT56_TERRA: (1.00, 6.00),
+    GPT56_SOL: (5.00, 30.00),
     SONNET: (2.00, 10.00),
     OPUS: (5.00, 25.00),
     K27_CODE: (0.72, 3.50),
@@ -5450,6 +5522,10 @@ def _uncovered_services(ask_text: str, wf: dict) -> list:
     Déterministe — on ne flague que les noms de service EXPLICITES."""
     import re
     a = (ask_text or "").lower()
+    # Une adresse de test comme client@gmail.com décrit une VALEUR, pas le produit
+    # Gmail. Sans ce retrait, un workflow Typeform -> Slack -> Sheets tout-vert est
+    # régénéré et escaladé uniquement pour ajouter une intégration jamais demandée.
+    a = re.sub(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", "", a)
     blob = json.dumps(wf, ensure_ascii=False).lower()
     missing = []
     for kw, sigs in _SERVICE_HINTS.items():
@@ -5619,7 +5695,8 @@ def _fill_slots(wf: dict, ask: str, answers: str, log, meter,
     raw = _gen_capped(prompt, model,
                       on_usage=(meter.usage("gen", "skeleton_fill")
                                 if meter else None),
-                      cap=120)
+                      cap=120,
+                      on_error=lambda message: log(f"Assemblage : {message}"))
     if raw and "INADAPTE" in raw.upper()[:40]:
         log("Le graphe prouvé ne correspond pas au but de la demande — on n'assemble "
             "pas, on génère.")
@@ -5679,7 +5756,8 @@ def _compose_from_chain(ask: str, answers: str, log, meter,
         + "\n".join(menu) + "\n\n=== CATALOGUE DE FRAGMENTS ===\n"
         + "\n".join(catalog_lines),
         model, on_usage=(meter.usage("gen", "fragment_selection")
-                         if meter else None), cap=80)
+                         if meter else None), cap=80,
+        on_error=lambda message: log(f"Sélection de fragments : {message}"))
     choice = (raw or "").strip().splitlines()[0].strip() if raw else ""
     chaine = None
     if choice.upper().startswith("LIBRE"):
@@ -5770,7 +5848,7 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
         raw = _gen_capped(prompt, model,
                           on_usage=(meter.usage("gen", "full_generation")
                                     if meter else None),
-                          cap=_generation_cap(deadline),
+                          cap=_generation_model_cap(model, role_policy, deadline),
                           on_tick=_tick_with_heartbeat,
                           on_error=lambda message: log(f"Génération : {message}"),
                           should_cancel=cancelled)
@@ -6323,12 +6401,16 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         except Exception:  # noqa: BLE001
             pass
 
-        # GROS PROCESS -> moteur renforcé D'EMBLÉE. Mesuré (Collecticity, 25-40 nœuds,
-        # passages 3-5) : Flash est fiable jusqu'à ~15 nœuds ; au-delà sa variance produit
-        # des squelettes (champs/code vides) une fois sur deux. Le coût suit honnêtement :
-        # les crédits sont calculés sur les vrais jetons du moteur utilisé.
+        # La politique historique garde son seuil binaire inchangé pour permettre un
+        # A/B honnête. La politique adaptative utilise une difficulté STRUCTURELLE
+        # expliquée (intégrations, branches, état, jointures, séquences, IA), et non
+        # une moyenne globale ni la seule longueur du prompt.
         _steps = sum(f"{ask} {answers}".count(f"{i})") for i in range(1, 12))
-        big = len(f"{ask} {answers}") > 900 or _steps >= 5
+        _legacy_big = len(f"{ask} {answers}") > 900 or _steps >= 5
+        _difficulty = assess_workflow_difficulty(ask, answers, _ck)
+        _tier = _difficulty["tier"]
+        big = (_tier == "hard") if policy == "adaptive_v1" else _legacy_big
+        j["difficulty"] = _difficulty
         # BANC 17/07 : K2.5 = meilleure qualité (85) mais ~8 min la grosse épreuve
         # -> réservé au MODE CAMPAGNE (patient) ; l'INTERACTIF repasse sur Sonnet
         # (rapide) en attendant les chiffres MiniMax.
@@ -6338,8 +6420,11 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             effective_policy = "current"
             log("Politique coût : intégrations explicitement demandées — Laguna est "
                 "écarté jusqu'à preuve de couverture, cascade robuste utilisée.")
-        ladder = _build_ladder(big, _patient, effective_policy)
+        ladder = _build_ladder(big, _patient, effective_policy, _tier)
         j["policy"] = effective_policy
+        if effective_policy == "adaptive_v1":
+            log("Difficulté mesurée : " + _tier + f" (score {_difficulty['score']}) — "
+                + ", ".join(_difficulty["reasons"][:4]) + ".")
         MAX_LOOPS = len(ladder)
         best = None       # (wf, report, fixes, n_bad, (services_absents, n_bad))
         _gold = None      # (wf, report, fixes, rapport_live, n_échecs_réels) — candidats verts au build
@@ -6352,6 +6437,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _empty_generation_models: set[str] = set()
         feedback = ""
         _MNAME = {FLASH: "rapide", MUSE: "spécialiste (Muse)",
+                  GPT56_LUNA: "rapide raisonné (Luna medium)",
+                  GPT56_TERRA: "renforcé équilibré (Terra medium)",
+                  GPT56_SOL: "maximal raisonné (Sol medium)",
                   SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
                   K27_CODE: "renforcé (Kimi Code)", K25: "renforcé (Kimi 2.5)", GLM: "renforcé (GLM-5.2)", KIMI_K3: "maximal (Kimi K3)",
                   GPT_OSS_120B: "efficace (GPT-OSS 120B)", MINIMAX_M3: "renforcé (MiniMax M3)",
@@ -6366,7 +6454,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             # champs consommés/produits, cas limites (~300 tokens = centimes).
             # L'implémentation reste au moteur rapide, nœud par nœud, sous contrat.
             try:
-                _plan_model = _role_model(effective_policy, "plan", FLASH)
+                _plan_model = _role_model(
+                    effective_policy, "plan", FLASH, difficulty=_tier,
+                )
                 _arch = _gen_capped(
                     "Architecte n8n. Écris le CONTRAT D'ARCHITECTURE du workflow "
                     "pour cette demande : liste ordonnée des nœuds (type n8n réel), "
@@ -6459,15 +6549,22 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             # (zéro réécriture = zéro mutation). Si l'assemblage échoue à la
             # vérification, les essais suivants repassent en génération classique.
             _pre = None
+            _assembly_model = _role_model(
+                effective_policy, "assembly", model, difficulty=_tier,
+            )
             if loop == 0 and _sk:
                 try:
-                    _pre = _assemble_from_skeleton(_sk, ask, answers, log, meter, model)
+                    _pre = _assemble_from_skeleton(
+                        _sk, ask, answers, log, meter, _assembly_model,
+                    )
                 except Exception:  # noqa: BLE001
                     _pre = None
             # pas de squelette entier -> le COMPOSEUR tente l'assemblage par fragments
             if loop == 0 and _pre is None and not _sk:
                 try:
-                    _pre = _compose_from_chain(ask, answers, log, meter, model)
+                    _pre = _compose_from_chain(
+                        ask, answers, log, meter, _assembly_model,
+                    )
                 except Exception:  # noqa: BLE001
                     _pre = None
             _pre = _accept_preassembled_coverage(f"{ask} {answers}", _pre, log)
@@ -7587,7 +7684,7 @@ _JOB_STATUS_FIELDS = (
     "error", "exec", "live", "escalated", "preview", "verdict_client",
     "dry_run", "policy", "deliverable", "draft_available", "quality_status",
     "quarantined", "confirmations", "bench_incident", "needs_input",
-    "delivery_metrics", "gate_off", "node_unavailable",
+    "delivery_metrics", "gate_off", "node_unavailable", "difficulty",
 )
 
 

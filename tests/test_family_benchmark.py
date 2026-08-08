@@ -138,6 +138,38 @@ def test_client_validator_reports_all_llm_usage(monkeypatch):
     assert len(usage) == 2
 
 
+def test_checklist_does_not_turn_email_address_into_gmail_requirement(monkeypatch):
+    monkeypatch.setattr(
+        validator_client,
+        "gen_openrouter",
+        lambda *_args, **_kwargs: (
+            '{"canaux_sortie":["email"],"declencheur":"non_dit",'
+            '"forme":[],"services_nommes":["Gmail","email"]}',
+            0.0,
+        ),
+    )
+    checklist = validator_client.derive_checklist(
+        "Envoyer le récapitulatif à loeismaire435@gmail.com"
+    )
+    assert checklist["services_nommes"] == []
+
+
+def test_checklist_keeps_gmail_when_product_is_explicit(monkeypatch):
+    monkeypatch.setattr(
+        validator_client,
+        "gen_openrouter",
+        lambda *_args, **_kwargs: (
+            '{"canaux_sortie":["email"],"declencheur":"non_dit",'
+            '"forme":[],"services_nommes":["Gmail"]}',
+            0.0,
+        ),
+    )
+    checklist = validator_client.derive_checklist(
+        "Lire les nouveaux messages dans Gmail puis envoyer un résumé"
+    )
+    assert checklist["services_nommes"] == ["Gmail"]
+
+
 def test_client_validator_rejects_named_service_replaced_by_generic_storage(
     monkeypatch,
 ):

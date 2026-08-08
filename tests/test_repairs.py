@@ -410,6 +410,12 @@ def test_named_integrations_are_required_before_first_generation():
     assert srv._uncovered_services(ask, generic_crm) == [
         "salesforce", "pipedrive", "zendesk", "xero",
     ]
+    assert srv._uncovered_services(
+        "Envoie le bilan à client@gmail.com", generic_crm
+    ) == []
+    assert srv._uncovered_services(
+        "Lis Gmail puis envoie le bilan à client@gmail.com", generic_crm
+    ) == ["gmail"]
 
     requirements = srv._generation_requirement_lines({
         "canaux_sortie": ["email"],

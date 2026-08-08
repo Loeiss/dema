@@ -67,7 +67,9 @@ def derive_checklist(ask: str, on_usage=None) -> dict:
                               if c in _CANAUX],
             "declencheur": d.get("declencheur") or "non_dit",
             "forme": [str(x)[:120] for x in (d.get("forme") or [])][:6],
-            "services_nommes": [str(x)[:40] for x in (d.get("services_nommes") or [])][:8]}
+            "services_nommes": filter_explicit_services(
+                ask, [str(x)[:40] for x in (d.get("services_nommes") or [])][:8]
+            )}
 
 
 _CANAL_NODES = {
@@ -87,6 +89,38 @@ _SERVICE_ALIASES = {
     "zendesk": ("zendesk",), "airtable": ("airtable",),
     "google drive": ("googledrive",), "google sheets": ("googlesheets",),
 }
+
+_GENERIC_SERVICE_WORDS = {
+    "api", "base", "database", "email", "fichier", "file", "formulaire",
+    "mail", "site", "table", "tableur", "webhook",
+}
+
+
+def filter_explicit_services(ask: str, services: list[str]) -> list[str]:
+    """Keep only products explicitly named outside client-owned values.
+
+    The checklist LLM occasionally turns an address such as ``client@gmail.com``
+    into a contractual Gmail integration.  That false requirement causes a valid
+    graph to be regenerated and escalated.  Email addresses are therefore removed
+    before matching, generic nouns are rejected, and a candidate must occur in the
+    remaining request text.
+    """
+    text = re.sub(
+        r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", "", ask or "", flags=re.IGNORECASE
+    )
+    normalised_text = _normalise_service(text)
+    kept: list[str] = []
+    seen: set[str] = set()
+    for raw in services:
+        service = str(raw).strip()
+        key = _normalise_service(service)
+        if not key or key in _GENERIC_SERVICE_WORDS or key in seen:
+            continue
+        if key not in normalised_text:
+            continue
+        kept.append(service)
+        seen.add(key)
+    return kept
 
 
 def _normalise_service(value: str) -> str:

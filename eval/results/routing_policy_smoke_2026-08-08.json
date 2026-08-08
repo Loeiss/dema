@@ -1,0 +1,45 @@
+{
+  "date": "2026-08-08",
+  "policy": "adaptive_v1",
+  "promotion_status": "experimental",
+  "classifier": {
+    "market_cases": 110,
+    "known_hard_cases": 18,
+    "known_hard_routed_hard": 18,
+    "known_simple_routed_hard": 0
+  },
+  "raw_generation": {
+    "tasks": ["simple", "moyen", "gros"],
+    "scores": {
+      "deepseek/deepseek-v4-flash-0731": [54, 85, 54],
+      "meta/muse-spark-1.2": [85, 0, 85],
+      "anthropic/claude-sonnet-5": [85, 85, 0],
+      "openai/gpt-5.6-luna@medium": [85, 85, 54],
+      "openai/gpt-5.6-terra@medium": [85, 85, 85],
+      "openai/gpt-5.6-sol@medium": [85, 85, 85]
+    }
+  },
+  "end_to_end": {
+    "case": "b02",
+    "expected_difficulty": "simple",
+    "measured_difficulty": "simple",
+    "result": "green",
+    "nodes": 13,
+    "seconds": 204,
+    "campaign_credits": 236,
+    "provider_usd_estimate": 0.01024,
+    "production_high_defects": 0,
+    "live": {
+      "ran": true,
+      "ok_nodes": 6,
+      "account_nodes": 2,
+      "errors": []
+    }
+  },
+  "stopped_reason": {
+    "case": "b19",
+    "class": "provider_inference_incident",
+    "detail": "OpenRouter inference remained unresponsive on both the campaign and a bounded direct DeepSeek smoke while the public catalogue endpoint stayed healthy.",
+    "action": "Paid testing stopped; adaptive_v1 remains opt-in until medium and hard end-to-end cells complete under healthy provider conditions."
+  }
+}
