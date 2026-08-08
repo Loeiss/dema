@@ -626,8 +626,8 @@ if __name__ == "__main__":
     ap.add_argument("--workers", type=int, default=1,
                     help="builds en parallèle (forcé à 1 avec budget contrôlé)")
     ap.add_argument("--policy", default="current",
-                    help=("politique serveur : current, adaptive_v1, efficient_v1, "
-                          "efficient_v2, efficient_v3 ou muse_roles_v1"))
+                    help=("politique serveur : current, adaptive_v1, adaptive_v2, "
+                          "efficient_v1, efficient_v2, efficient_v3 ou muse_roles_v1"))
     a = ap.parse_args()
     B = a.base_url.rstrip("/")
     if a.report:

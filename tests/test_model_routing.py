@@ -104,20 +104,34 @@ def test_adaptive_policy_routes_full_graph_by_difficulty():
     ) == [server.GPT56_TERRA, server.SONNET, server.KIMI_K3]
 
 
+def test_adaptive_v2_is_quality_stratified_without_anthropic():
+    expected = {
+        "simple": [server.GPT56_LUNA, server.MUSE, server.GPT56_TERRA],
+        "medium": [server.GPT56_TERRA, server.GPT56_LUNA, server.FLASH],
+        "hard": [server.GPT56_TERRA, server.MUSE, server.KIMI_K3],
+    }
+    for tier, ladder in expected.items():
+        actual = server._build_ladder(tier == "hard", False, "adaptive_v2", tier)
+        assert actual == ladder
+        assert server.SONNET not in actual
+        assert server.OPUS not in actual
+
+
 def test_adaptive_policy_routes_micro_roles_by_measured_strength():
-    for role in ("code_repair", "config_repair", "critic"):
+    for policy in ("adaptive_v1", "adaptive_v2"):
+        for role in ("code_repair", "config_repair", "critic"):
+            assert server._role_model(
+                policy, role, server.FLASH, "hard"
+            ) == server.GPT56_LUNA
         assert server._role_model(
-            "adaptive_v1", role, server.FLASH, "hard"
+            policy, "plan", server.FLASH, "simple"
         ) == server.GPT56_LUNA
-    assert server._role_model(
-        "adaptive_v1", "plan", server.FLASH, "simple"
-    ) == server.GPT56_LUNA
-    assert server._role_model(
-        "adaptive_v1", "plan", server.FLASH, "hard"
-    ) == server.MUSE
-    assert server._role_model(
-        "adaptive_v1", "assembly", server.GPT56_TERRA, "hard"
-    ) == server.FLASH
+        assert server._role_model(
+            policy, "plan", server.FLASH, "hard"
+        ) == server.MUSE
+        assert server._role_model(
+            policy, "assembly", server.GPT56_TERRA, "hard"
+        ) == server.FLASH
 
 
 def test_adaptive_generation_caps_provider_variance_only():
@@ -127,6 +141,9 @@ def test_adaptive_generation_caps_provider_variance_only():
     assert server._generation_model_cap(
         server.GPT56_TERRA, "adaptive_v1", None
     ) == 180.0
+    assert server._generation_model_cap(
+        server.MUSE, "adaptive_v2", None
+    ) == 120.0
     assert server._generation_model_cap(
         server.GPT56_LUNA, "current", None
     ) == 450

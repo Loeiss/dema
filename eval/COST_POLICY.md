@@ -54,3 +54,25 @@ Fichiers de preuve :
 Avant promotion : comparer `adaptive_v1` à `current` sur le corpus dev, par
 difficulté, puis faire une seule passe holdout gelée. La métrique de décision est
 `client_ready`/tout-vert et le coût par difficulté, jamais le score moyen seul.
+
+## Politique adaptative v2 — candidate qualité
+
+`adaptive_v2` retire Sonnet et Opus de la cascade candidate, mais conserve
+`current` intact comme groupe de contrôle. Elle privilégie la stabilité mesurée :
+
+| Difficulté | Cascade de génération |
+|---|---|
+| Simple | Luna medium → Muse → Terra medium |
+| Moyenne | Terra medium → Luna medium → DeepSeek 0731 |
+| Difficile | Terra medium → Muse → Kimi K3 |
+
+Terra ouvre les strates moyenne et difficile parce qu'il est le seul nouveau
+modèle à avoir livré un JSON propre sur les trois tailles. Muse est un spécialiste
+simple/difficile (85/100 sur ces cellules, mais JSON illisible sur la moyenne),
+pas un générateur universel. Les replis utilisent des familles différentes pour
+limiter les erreurs corrélées. Le routage des rôles reste : Muse au plan difficile,
+Luna au plan simple/moyen et aux réparations, DeepSeek à l'assemblage.
+
+Cette politique ne devient la valeur par défaut qu'après un passage dev réellement
+exécuté dans n8n. Le critère principal est le taux `client_ready` tout-vert ; coût
+et latence servent seulement à départager deux politiques de fiabilité comparable.

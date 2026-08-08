@@ -542,6 +542,7 @@ NEMOTRON_NANO = "nvidia/nemotron-3-nano-30b-a3b"
 # paramètre), là où Claude est vraiment devant. Rare -> quasi gratuit en moyenne.
 # Mesuré (eval Fluxo) : Flash+boucle 52% > Sonnet+boucle 50%, à 1/17e du coût.
 BUILD_LADDER = [FLASH, FLASH, SONNET, OPUS]   # 2 tours Flash, puis Sonnet, puis Opus
+_ADAPTIVE_POLICIES = {"adaptive_v1", "adaptive_v2"}
 
 
 def _build_ladder(big: bool, campaign: bool, policy: str = "current",
@@ -587,6 +588,18 @@ def _build_ladder(big: bool, campaign: bool, policy: str = "current",
         if tier == "hard":
             return [GPT56_TERRA, SONNET, KIMI_K3]
         raise ValueError(f"difficulté inconnue : {tier}")
+    if policy == "adaptive_v2":
+        # Politique qualité candidate, sans Anthropic. Chaque strate utilise les
+        # modèles qui ont réellement réussi sa cellule, avec un modèle différent
+        # en repli afin de réduire les erreurs corrélées.
+        tier = difficulty or ("hard" if big else "simple")
+        if tier == "simple":
+            return [GPT56_LUNA, MUSE, GPT56_TERRA]
+        if tier == "medium":
+            return [GPT56_TERRA, GPT56_LUNA, FLASH]
+        if tier == "hard":
+            return [GPT56_TERRA, MUSE, KIMI_K3]
+        raise ValueError(f"difficulté inconnue : {tier}")
     raise ValueError(f"politique modèle inconnue : {policy}")
 
 
@@ -597,7 +610,7 @@ def _role_model(policy: str, role: str, default: str,
         "plan", "code_repair", "config_repair", "critic",
     }:
         return MUSE
-    if policy == "adaptive_v1":
+    if policy in _ADAPTIVE_POLICIES:
         # Les micro-rôles ne justifient pas Terra/Sol : Luna medium a fait 100 au
         # code et au juge, 94 au plan. Sur plan difficile Muse garde le même 94,
         # mais termine nettement plus vite sous le plafond interactif de 45 s.
@@ -1812,12 +1825,14 @@ def _generation_model_cap(model: str, policy: str,
     over. Historical policies keep their existing 450 s allowance unchanged.
     """
     base = _generation_cap(deadline)
-    if policy != "adaptive_v1":
+    if policy not in _ADAPTIVE_POLICIES:
         return base
     if model == GPT56_LUNA:
         return min(base, 90.0)
     if model == GPT56_TERRA:
         return min(base, 180.0)
+    if model == MUSE:
+        return min(base, 120.0)
     return base
 
 
@@ -6409,7 +6424,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _legacy_big = len(f"{ask} {answers}") > 900 or _steps >= 5
         _difficulty = assess_workflow_difficulty(ask, answers, _ck)
         _tier = _difficulty["tier"]
-        big = (_tier == "hard") if policy == "adaptive_v1" else _legacy_big
+        big = (_tier == "hard") if policy in _ADAPTIVE_POLICIES else _legacy_big
         j["difficulty"] = _difficulty
         # BANC 17/07 : K2.5 = meilleure qualité (85) mais ~8 min la grosse épreuve
         # -> réservé au MODE CAMPAGNE (patient) ; l'INTERACTIF repasse sur Sonnet
@@ -6422,7 +6437,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 "écarté jusqu'à preuve de couverture, cascade robuste utilisée.")
         ladder = _build_ladder(big, _patient, effective_policy, _tier)
         j["policy"] = effective_policy
-        if effective_policy == "adaptive_v1":
+        if effective_policy in _ADAPTIVE_POLICIES:
             log("Difficulté mesurée : " + _tier + f" (score {_difficulty['score']}) — "
                 + ", ".join(_difficulty["reasons"][:4]) + ".")
         MAX_LOOPS = len(ladder)
