@@ -624,14 +624,17 @@ def _brace_depth(code: str, pos: int) -> int:
 def _dead_reads_safe(wf: dict) -> list:
     """Analyse de flux de données (bugs SILENCIEUX invisibles au motif ET à l'exécution) :
     (a) clés testées via hasOwnProperty qu'AUCUN nœud amont ne produit -> branches mortes ;
-    (b) agrégat figé : clé liée à une variable déclarée vide/0 et jamais calculée alors que
-    le nœud lit tous ses items -> récap toujours vide. Module isolé ; enveloppé pour ne
+    (b) agrégat figé : clé liée à une variable déclarée vide/0 et jamais calculée ;
+    (c) variante orthographique de champ prouvée ;
+    (d) agrégateur multi-entrées sans Merge explicite. Module isolé ; enveloppé pour ne
     jamais casser le linter."""
     try:
-        from dataflow_lint import (dead_aggregates, dead_param_refs,
-                                   dead_prompt_refs, dead_reads)
+        from dataflow_lint import (canonical_field_defects, dead_aggregates,
+                                   dead_param_refs, dead_prompt_refs, dead_reads,
+                                   unmerged_input_defects)
         return (dead_reads(wf) + dead_aggregates(wf) + dead_param_refs(wf)
-                + dead_prompt_refs(wf))
+                + dead_prompt_refs(wf) + canonical_field_defects(wf)
+                + unmerged_input_defects(wf))
     except Exception:  # noqa: BLE001
         return []
 

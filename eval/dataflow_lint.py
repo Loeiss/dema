@@ -567,6 +567,224 @@ _REF_NODE = re.compile(r"\$\(\s*['\"]([^'\"]+)['\"]\s*\)"
 _REF_SELF = re.compile(r"\$json(?:\[['\"]|\.)(\w+)")
 
 
+def _canonical_field(name: str) -> str:
+    """Normalize spelling-only field variants (``order_id`` / ``orderId``)."""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def _unique_canonical_field(missing: str, produced) -> str | None:
+    """Return the sole spelling-equivalent produced key, otherwise abstain."""
+    matches = sorted({str(key) for key in (produced or ())
+                      if str(key) != missing
+                      and _canonical_field(str(key)) == _canonical_field(missing)})
+    return matches[0] if len(matches) == 1 else None
+
+
+def _all_strings(value):
+    """Yield every string value from a nested n8n parameter object."""
+    if isinstance(value, dict):
+        for child in value.values():
+            yield from _all_strings(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _all_strings(child)
+    elif isinstance(value, str):
+        yield value
+
+
+def _without_comments(value: str) -> str:
+    """Blank JavaScript comments while preserving character offsets for replacements."""
+    def _blank(match):
+        return "".join("\n" if char == "\n" else " " for char in match.group(0))
+    value = re.sub(r"/\*[\s\S]*?\*/", _blank, value)
+    return re.sub(r"(?<!:)//[^\n]*", _blank, value)
+
+
+def canonical_field_defects(wf: dict) -> list[dict]:
+    """Find provable spelling-only field mismatches.
+
+    The detector only acts when the producer contract is complete and exactly one
+    produced field has the same canonical spelling.  It deliberately abstains for
+    opaque sources and ambiguous contracts, so the paired fixer never invents a field.
+    ``_needle`` and ``_replacement`` are an internal deterministic repair contract.
+    """
+    outs = output_keys(wf)
+    defects: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def _input_keys(node_name: str):
+        parents = _preds(wf, node_name)
+        if not parents:
+            return None
+        keys: set[str] = set()
+        for parent in parents:
+            produced = outs.get(parent)
+            if produced is None:
+                return None
+            keys.update(str(key) for key in produced)
+        return frozenset(keys) if keys else None
+
+    for node in wf.get("nodes") or []:
+        node_name = str(node.get("name") or "?")
+        input_keys = None
+        for value in _all_strings(node.get("parameters") or {}):
+            scanned = _without_comments(value)
+            for match in _REF_NODE.finditer(scanned):
+                source, missing = match.group(1), match.group(2)
+                produced = outs.get(source)
+                if not produced or missing in produced:
+                    continue
+                replacement_key = _unique_canonical_field(missing, produced)
+                if not replacement_key:
+                    continue
+                needle = match.group(0)
+                replacement = (value[match.start():match.start(2)] + replacement_key
+                               + value[match.end(2):match.end()])
+                signature = (node_name, needle, replacement)
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                defects.append({
+                    "sev": "haut", "cls": "dataflow",
+                    "subclass": "canonical_field", "node": node_name,
+                    "msg": f"lit le champ '{missing}' absent alors que « {source} » "
+                           f"produit l'unique variante '{replacement_key}' -> valeur "
+                           "undefined/vide au runtime",
+                    "_needle": needle, "_replacement": replacement,
+                })
+            if "$json" not in value:
+                continue
+            if input_keys is None:
+                input_keys = _input_keys(node_name)
+            if not input_keys:
+                continue
+            for match in _REF_SELF.finditer(scanned):
+                missing = match.group(1)
+                if missing in input_keys:
+                    continue
+                replacement_key = _unique_canonical_field(missing, input_keys)
+                if not replacement_key:
+                    continue
+                needle = match.group(0)
+                replacement = (value[match.start():match.start(1)] + replacement_key
+                               + value[match.end(1):match.end()])
+                signature = (node_name, needle, replacement)
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                defects.append({
+                    "sev": "haut", "cls": "dataflow",
+                    "subclass": "canonical_field", "node": node_name,
+                    "msg": f"lit le champ '{missing}' absent alors que l'entrée produit "
+                           f"l'unique variante '{replacement_key}' -> valeur "
+                           "undefined/vide au runtime",
+                    "_needle": needle, "_replacement": replacement,
+                })
+    return defects
+
+
+def unmerged_input_defects(wf: dict) -> list[dict]:
+    """Find Code aggregators wired directly to several independent main inputs.
+
+    In n8n, direct incoming branches can trigger the Code node separately; therefore
+    ``$input.all()`` does not prove that all branches are present in one execution.  A
+    Merge in append mode is the explicit synchronization contract.  We only flag Code
+    nodes that state the all-items intent and have 2..10 distinct direct parents.
+    """
+    nodes_by_name = {str(node.get("name") or ""): node
+                     for node in wf.get("nodes") or []}
+    connections = wf.get("connections") or {}
+
+    def _successors(name: str) -> set[str]:
+        return {str(link.get("node"))
+                for output in (connections.get(name, {}).get("main") or [])
+                for link in (output or []) if isinstance(link, dict) and link.get("node")}
+
+    def _reaches(source: str, target: str) -> bool:
+        seen: set[str] = set()
+        stack = list(_successors(source))
+        while stack:
+            current = stack.pop()
+            if current == target:
+                return True
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(_successors(current))
+        return False
+
+    def _branch_descendants(source: str, output_index: int) -> set[str]:
+        outputs = connections.get(source, {}).get("main") or []
+        initial = outputs[output_index] if output_index < len(outputs) else []
+        seen = {str(link.get("node")) for link in (initial or [])
+                if isinstance(link, dict) and link.get("node")}
+        stack = list(seen)
+        while stack:
+            current = stack.pop()
+            for child in _successors(current):
+                if child not in seen:
+                    seen.add(child)
+                    stack.append(child)
+        return seen
+
+    def _are_exclusive_branch_outputs(parents: list[str]) -> bool:
+        for source, source_node in nodes_by_name.items():
+            source_type = (source_node.get("type") or "").lower()
+            if not source_type.endswith((".if", ".switch")):
+                continue
+            outputs = connections.get(source, {}).get("main") or []
+            memberships = []
+            for parent in parents:
+                indexes = {index for index in range(len(outputs))
+                           if parent in _branch_descendants(source, index)}
+                if not indexes:
+                    break
+                memberships.append(indexes)
+            if len(memberships) == len(parents) and all(
+                    left.isdisjoint(right)
+                    for index, left in enumerate(memberships)
+                    for right in memberships[index + 1:]):
+                return True
+        return False
+
+    defects: list[dict] = []
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".code"):
+            continue
+        code = str((node.get("parameters") or {}).get("jsCode")
+                   or (node.get("parameters") or {}).get("code") or "")
+        if "$input.all()" not in code:
+            continue
+        parents = list(dict.fromkeys(_preds(wf, str(node.get("name") or ""))))
+        if not 2 <= len(parents) <= 10:
+            continue
+        # Trigger alternatives, an existing merge, pagination chains and exclusive
+        # IF/Switch branches are legitimate patterns observed in certified workflows.
+        parent_types = [(nodes_by_name.get(parent, {}).get("type") or "").lower()
+                        for parent in parents]
+        if any(kind.endswith("trigger") or kind.endswith((".cron", ".merge"))
+               for kind in parent_types):
+            continue
+        if any(_reaches(left, right) or _reaches(right, left)
+               for index, left in enumerate(parents)
+               for right in parents[index + 1:]):
+            continue
+        if _are_exclusive_branch_outputs(parents):
+            continue
+        # Merely using all() as a convenient passthrough is not proof of aggregation.
+        # Require observable payload consumption/counting across the items.
+        if not re.search(r"\b\w*items?\.length\b|\.reduce\s*\(", code):
+            continue
+        defects.append({
+            "sev": "haut", "cls": "dataflow",
+            "subclass": "unmerged_inputs", "node": node.get("name"),
+            "parents": parents,
+            "msg": f"agrège $input.all() mais reçoit {len(parents)} branches directement "
+                   "sans Merge append -> chaque branche peut être traitée séparément",
+        })
+    return defects
+
+
 # Paramètres CRITIQUES : une expression qui s'y résout à '' fait PLANTER le nœud (pas juste
 # une colonne vide). Ce sont exactement les échecs vus dans les leçons (sheet '', email
 # invalide, canal introuvable, id de doc vide). On scope le verrou à eux -> précision.

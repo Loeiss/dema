@@ -30,11 +30,17 @@ LESSONS = HERE / "lessons_queue.jsonl"
 CLASSES: list[dict] = [
     {"key": "flux_donnees",
      "label": "flux de données : nœud Code qui sort du vide / la mauvaise donnée",
-     "match": ["0 élément", "renvoie 0", "vide", "empty", "substance", "amont",
+     "match": ["0 élément", "renvoie 0", "amont",
                "hasownproperty", "agrégat", "figé", "source non identifi", "n'en lit qu'une",
                "creux", "hollow", "aucune donnée", "no data", "undefined"],
-     "covered_by": ["prod_lint:dataflow (dead_reads, dead_aggregates)",
+     "covered_by": ["prod_lint:dataflow (contrats produits/consommés)",
+                    "dataflow_fix:canonical_field,unmerged_inputs",
                     "code_blocks:agg_summary,multi_source_union"]},
+    {"key": "livrable_substance",
+     "label": "substance métier : livrable creux, incomplet ou non transformé",
+     "match": ["livrable", "substance", "seed brute", "non transform", "numéro remplacé",
+               "numero remplace", "bouche-trou", "contenu métier", "contenu metier"],
+     "covered_by": ["output_judge", "runtime_substance_defects"]},
     {"key": "http_api",
      "label": "appel HTTP/API externe (429/5xx/timeout, URL vide)",
      "match": ["http 0", "http 4", "http 5", "429", "timeout", "url", "injoignable",
@@ -127,8 +133,29 @@ def _is_gap(covered_by: list) -> bool:
 
 
 def _classify(issue: dict) -> str:
-    t = ((issue.get("msg") or "") + " " + (issue.get("node") or "") + " "
-         + (issue.get("status") or "")).lower()
+    status = str(issue.get("status") or "").lower()
+    message = str(issue.get("msg") or "").lower()
+    t = (message + " " + str(issue.get("node") or "") + " " + status).lower()
+
+    # Le statut provient de l'oracle qui a réellement constaté l'échec. Il est plus
+    # précis qu'un mot générique tel que « vide » dans le message : sans cette priorité,
+    # un sujet d'email vide (configuration) était compté comme flux de données.
+    if status == "substance":
+        return "livrable_substance"
+    if status == "config":
+        if any(marker in message for marker in (
+                "sheet", "feuille", "documentid", "spreadsheet", "colonne", "column")):
+            return "sheets_config"
+        return "n8n_schema"
+    if status in ("empty", "empty_field", "undefined"):
+        return "flux_donnees"
+    if status in ("crash", "live", "error") and any(marker in message for marker in (
+            "sheet", "feuille", "documentid", "spreadsheet", "can not get sheet")):
+        return "sheets_config"
+    if status in ("crash", "live", "error") and any(marker in message for marker in (
+            "cannot read", "is not defined", "is not a function", "reading '",
+            "assignment to constant", "doesn't return items", "can't use .first")):
+        return "js_runtime"
     for c in CLASSES:
         if any(m in t for m in c["match"]):
             return c["key"]

@@ -24,11 +24,16 @@ geler → holdout → canary**, puis recommencer.
 
 1. Le corpus famille contient seulement 6 cas dev et 6 holdout. Il sélectionne une
    direction, mais ne permet pas de revendiquer 96–97 %.
-2. 219 des 395 erreurs enregistrées concernent le flux de données. Cette classe est
-   encore fréquente alors qu’elle est déclarée « couverte » : présence d’un lint ne veut
-   donc pas dire convergence.
-3. Les 193 paires de réparation n’ont ni `build_id` ni résultat final. Elles montrent ce
-   qui a changé, pas si cela a réellement aidé.
+2. L'ancien classement attribuait 219 des 395 erreurs au flux de données parce que les
+   mots génériques « vide » et « substance » absorbaient aussi la configuration et la
+   qualité métier. La taxonomie corrigée compte **41 erreurs de flux réelles (10 %)**,
+   contre 145 de schéma/configuration et 49 de substance. La fréquence doit désormais
+   être suivie sur ce périmètre honnête.
+3. Les 193 paires historiques n’ont ni `build_id` ni résultat final. Les nouvelles
+   réparations portent un identifiant de job UUID et sont reliées, via
+   `data/repair_outcomes.jsonl`, au verdict final (`ready`, `draft`, `failed`,
+   `cancelled`), au nombre de nœuds rouges et au modèle/policy. Les appels hors build
+   sont ignorés pour ne plus polluer le corpus d'apprentissage.
 4. La télémétrie de livraison ne contient que quatre builds : trop peu pour piloter une
    promotion.
 5. Les tests Muse/Flash/Sonnet par rôle sont prometteurs, mais plusieurs concours de
@@ -78,8 +83,18 @@ centaines de cas holdout stratifiés, pas douze.
 
 ## Priorité immédiate
 
-Ne pas lancer une nouvelle grande campagne LLM tout de suite. D’abord relier chaque
-réparation à son résultat final, puis fermer la classe `flux_donnees` avec des contrats de
-champs produits/consommés et des fixtures couvrant chaque branche. C’est actuellement le
-levier qui peut gagner le plus de points de livraison, bien devant un remplacement aveugle
-de Sonnet.
+La première fermeture déterministe de `flux_donnees` est en place :
+
+- contrat de champs produits/consommés, avec correction uniquement lorsqu'une variante
+  orthographique est unique (`orderId` → `order_id`) ; abstention si la source est opaque
+  ou si plusieurs candidats existent ;
+- détection et insertion d'un `Merge append` pour les agrégateurs qui contractent
+  réellement plusieurs branches indépendantes ; abstention sur triggers alternatifs,
+  pagination, branches IF/Switch exclusives et Merge déjà présent ;
+- fixtures cassé → détecté → réparé → propre, tests d'idempotence et test zéro retouche
+  sur tous les squelettes certifiés.
+
+La prochaine action n'est pas une grande dépense LLM : exécuter le dev gelé avec cette
+version, puis mesurer dans `repair_outcomes.jsonl` combien de réparations dataflow finissent
+réellement en `ready`. Une sous-classe n'est promue comme « fermée » que si elle ne récidive
+plus sur le dev et reste sans faux positif sur les squelettes/holdout.

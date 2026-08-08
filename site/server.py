@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SITE = pathlib.Path(__file__).parent
@@ -5027,6 +5028,37 @@ _fix_drive_download_binary_text = _fix_dg("fix_drive_download_binary_text")
 _fix_gemini_markdown_response_parser = _fix_dg("fix_gemini_markdown_response_parser")
 
 
+def _fix_dataflow(name):
+    """Load one conservative field-contract repair without coupling server imports."""
+    def _wrapped(wf):
+        try:
+            import sys as _s
+            _s.path.insert(0, str(EVAL))
+            import dataflow_fix as _module
+            return getattr(_module, name)(wf)
+        except Exception:  # noqa: BLE001
+            return 0
+    return _wrapped
+
+
+_fix_canonical_field_refs = _fix_dataflow("fix_canonical_field_refs")
+_fix_unmerged_code_inputs = _fix_dataflow("fix_unmerged_code_inputs")
+
+
+def _apply_traced_fix(wf: dict, fix, cls: str) -> int:
+    """Apply one direct repair and attach it to the active build trace."""
+    import copy as _copy
+    before = _copy.deepcopy(wf)
+    changed = fix(wf) or 0
+    if changed:
+        try:
+            from pair_log import record as _record
+            _record(before, wf, cls)
+        except Exception:  # noqa: BLE001
+            pass
+    return changed
+
+
 def _fix_trigger_intent(wf: dict, ask: str) -> int:
     try:
         import sys as _s
@@ -5211,7 +5243,8 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_source_resilience,
                _fix_malformed_idem_search, _fix_idem_batch_carry,
-               _fix_read_masquerade, _fix_broken_aggregator,
+               _fix_read_masquerade, _fix_canonical_field_refs,
+               _fix_unmerged_code_inputs, _fix_broken_aggregator,
                _fix_input_item_mode, _fix_return_shape, _fix_idempotent_storage,
                _fix_idempotent_sheet_merge,
                _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
@@ -5647,6 +5680,14 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     if _fix_malformed_idem_search(wf):
         log("Recherche « trouver-ou-créer » corrigée : création de dossier Drive convertie "
             "en vraie recherche du Sheet par nom (plus d'id de dossier utilisé comme Sheet).")
+    if _apply_traced_fix(wf, _fix_canonical_field_refs,
+                         "dataflow_canonical_field"):
+        log("Contrat de données réparé : référence alignée sur l'unique nom de champ "
+            "réellement produit en amont.")
+    if _apply_traced_fix(wf, _fix_unmerged_code_inputs,
+                         "dataflow_unmerged_inputs"):
+        log("Flux multi-sources réparé : Merge append explicite ajouté avant "
+            "l'agrégation pour ne perdre aucune branche.")
     if _fix_broken_aggregator(wf):
         log("Agrégateur remplacé par le bloc prouvé (fallback vers un nœud inexistant "
             "retiré, compteurs calculés depuis les vrais items).")
@@ -5946,6 +5987,51 @@ def _needs_idem_proof(wf: dict) -> bool:
     return recurring and bool(_storage_create_nodes(wf))
 
 
+def _new_job_id(prefix: str = "job") -> str:
+    """Return a process-independent id suitable for durable learning traces."""
+    return f"{prefix}-{uuid.uuid4().hex}"
+
+
+def _begin_job_trace(job: str, kind: str, **metadata) -> None:
+    """Attach subsequent deterministic repairs in this worker to one job."""
+    try:
+        from pair_log import begin_build  # noqa: E402
+        begin_build(job, kind, **metadata)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _finish_job_trace(job: str, state: dict, kind: str) -> None:
+    """Persist the final verdict once so repair effectiveness becomes measurable."""
+    try:
+        from pair_log import record_outcome  # noqa: E402
+        metrics = state.get("delivery_metrics") or {}
+        hard = [row for row in state.get("exec") or []
+                if row.get("status") in _BAD]
+        red_nodes = int(metrics.get("red_nodes") or len(hard))
+        inferred_ready = kind != "build" and not state.get("error") and not hard \
+            and bool((state.get("workflow") or {}).get("nodes"))
+        if state.get("deliverable") is True or inferred_ready:
+            outcome = "ready"
+        elif state.get("error") == "annulé par l'utilisateur":
+            outcome = "cancelled"
+        elif (state.get("workflow") or {}).get("nodes"):
+            outcome = "draft"
+        else:
+            outcome = "failed"
+        record_outcome(
+            job,
+            outcome,
+            deliverable=state.get("deliverable") is True or inferred_ready,
+            red_nodes=red_nodes,
+            model=state.get("escalated") or (state.get("costs") or {}).get("model"),
+            policy=state.get("policy"),
+            error=state.get("error"),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _idem_violations(wf: dict, lvr2: dict | None) -> list:
     """Verdict de la SECONDE exécution : (a) toute erreur réelle ; (b) tout nœud de
     création de stockage qui a TOURNÉ au run 2 (la ressource existait déjà : il aurait
@@ -5973,6 +6059,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
     restant est un compte/clé à connecter (le seul échec acceptable). On garde le meilleur
     essai. Rigueur > rapidité (l'utilisateur préfère une boucle un peu plus longue mais sûre)."""
     j = JOBS[job]
+    _begin_job_trace(job, "build", policy=policy)
     _client_proof = None
     def log(m): j["log"] += m + "\n"
     try:
@@ -6637,6 +6724,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             meter.mark("verif")
             meter.mark("fix")
             j["done"] = True
+            _finish_job_trace(job, j, "build")
             return
 
         if best is None:
@@ -6645,6 +6733,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             j["error"] = "La construction n'a pas abouti, réessayez."
             meter.mark("verif"); meter.mark("fix")
             j["done"] = True
+            _finish_job_trace(job, j, "build")
             return
 
         # CANDIDAT FINAL : parmi les candidats verts au build exécutés en réel, on
@@ -6983,6 +7072,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         except Exception:  # noqa: BLE001
             j["costs"] = {"gen": 0, "verif": 0, "fix": 0, "total": 0}
     j["done"] = True
+    _finish_job_trace(job, j, "build")
 
 
 def _repair_from_live(wf: dict, n8n: dict, log) -> dict:
@@ -7028,12 +7118,14 @@ def run_repair(job: str, wf: dict, sources: list, n8n: dict | None = None) -> No
     exécution réelle : erreurs credential -> à connecter ; config -> fix proposé.
     C'est le « faire le reste après » : appelable À LA DEMANDE, après connexion."""
     j = JOBS[job]
+    _begin_job_trace(job, "repair")
     def log(m): j["log"] += m + "\n"
     try:
         if not wf.get("nodes"):
             j["log"] += "Aucune automatisation à réparer.\n"
             j["error"] = "Workflow vide."
             j["done"] = True
+            _finish_job_trace(job, j, "repair")
             return
         log("Vérification structurelle...")
         wf, fixes = repair(wf, validate(wf, _catalog()))
@@ -7050,6 +7142,12 @@ def run_repair(job: str, wf: dict, sources: list, n8n: dict | None = None) -> No
         nctx = _carry_context(wf)
         if nctx:
             log(f"{nctx} référence(s) réparée(s) : valeur portée depuis le node source (contexte).")
+        if _apply_traced_fix(wf, _fix_canonical_field_refs,
+                             "dataflow_canonical_field"):
+            log("Contrat de données réparé : référence alignée sur le champ amont prouvé.")
+        if _apply_traced_fix(wf, _fix_unmerged_code_inputs,
+                             "dataflow_unmerged_inputs"):
+            log("Flux multi-sources réparé : Merge append ajouté avant l'agrégateur.")
         nrss = _fix_rss_httprequest(wf)
         if nrss:
             log(f"{nrss} flux RSS branché(s) correctement (rssFeedRead au lieu de httpRequest).")
@@ -7091,6 +7189,7 @@ def run_repair(job: str, wf: dict, sources: list, n8n: dict | None = None) -> No
         print("TRACE BUILD:", _tb.format_exc()[-1200:], flush=True)
         j["costs"] = {"gen": 0, "verif": 0, "fix": 0}
     j["done"] = True
+    _finish_job_trace(job, j, "repair")
 
 
 def _preserve_untouched_values(base_wf: dict, wf: dict, instruction: str,
@@ -7168,6 +7267,8 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _fix_structural_dedup(wf)
     _fix_malformed_idem_search(wf)
     _fix_read_masquerade(wf)
+    _apply_traced_fix(wf, _fix_canonical_field_refs, "dataflow_canonical_field")
+    _apply_traced_fix(wf, _fix_unmerged_code_inputs, "dataflow_unmerged_inputs")
     _fix_broken_aggregator(wf)
     _fix_input_item_mode(wf)
     _fix_return_shape(wf)
@@ -7197,6 +7298,7 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
     manquante, régénère en ciblant l'erreur, jusqu'au tout-vert. On garde le meilleur, et
     en cas d'échec total on restitue l'existant INCHANGÉ (jamais un workflow cassé/vide)."""
     j = JOBS[job]
+    _begin_job_trace(job, "modify")
     def log(m): j["log"] += m + "\n"
     try:
         log("Application de la modification...")
@@ -7259,6 +7361,7 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
             meter.mark("verif")
             meter.mark("fix")
             j["done"] = True
+            _finish_job_trace(job, j, "modify")
             return
 
         if best is None:
@@ -7270,6 +7373,7 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
                           "Votre automatisation n'a pas été touchée.")
             meter.mark("verif"); meter.mark("fix")
             j["done"] = True
+            _finish_job_trace(job, j, "modify")
             return
 
         wf, report, fixes, n_bad = best
@@ -7299,6 +7403,7 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
         except Exception:  # noqa: BLE001
             j["costs"] = {"gen": 0, "verif": 0, "fix": 0, "total": 0}
     j["done"] = True
+    _finish_job_trace(job, j, "modify")
 
 
 _JOB_STATUS_FIELDS = (
@@ -7445,7 +7550,7 @@ class H(BaseHTTPRequestHandler):
                 self._send({"connectors": arr,
                             "eta": _eta(body.get("answers", "") + raw)})
             elif p == "/api/build":
-                job = "job" + str(len(JOBS) + 1)
+                job = _new_job_id("job")
                 JOBS[job] = {"log": "Démarrage de l'usine...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
                              "exec": [], "deliverable": False}
@@ -7459,7 +7564,7 @@ class H(BaseHTTPRequestHandler):
                     daemon=True).start()
                 self._send({"job": job})
             elif p == "/api/repair":
-                job = "job" + str(len(JOBS) + 1)
+                job = _new_job_id("repair")
                 JOBS[job] = {"log": "Analyse de l'automatisation...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
                              "exec": [], "live": None}
@@ -7673,7 +7778,7 @@ class H(BaseHTTPRequestHandler):
                 _qs = normalize_question_options(_qs)
                 self._send({"questions": _qs})
             elif p == "/api/modify":
-                job = "mod" + str(len(JOBS) + 1)
+                job = _new_job_id("mod")
                 JOBS[job] = {"log": "Démarrage de la modification...\n",
                              "done": False, "costs": None, "workflow": {},
                              "modules": [], "guide": ""}

@@ -41,6 +41,29 @@ def test_latest_campaign_result_wins():
     assert latest["rev"]["client"] == "conditionnel"
 
 
+def test_repair_events_are_joined_to_append_only_final_outcomes():
+    pipeline = _pipeline()
+    stats = pipeline.repair_outcome_stats(
+        [
+            {"repair_id": "a:1", "build_id": "a"},
+            {"repair_id": "a:2", "build_id": "a"},
+            {"repair_id": "b:1", "build_id": "b"},
+            {"repair_id": "legacy"},
+        ],
+        [
+            {"build_id": "a", "final_outcome": "ready", "deliverable": True},
+            {"build_id": "b", "final_outcome": "draft", "deliverable": False},
+        ],
+    )
+
+    assert stats == {
+        "pairs": 4,
+        "outcome_linked": 3,
+        "ready_linked": 2,
+        "build_outcomes": 2,
+    }
+
+
 def test_report_makes_evidence_gates_explicit():
     pipeline = _pipeline()
     snapshot = {
@@ -50,7 +73,7 @@ def test_report_makes_evidence_gates_explicit():
         "failures": {"lessons": 10, "issues": 20, "top": [
             {"count": 12, "pct": 60, "label": "flux de données", "gap": False}
         ]},
-        "repairs": {"pairs": 9, "outcome_linked": 0},
+        "repairs": {"pairs": 9, "outcome_linked": 0, "ready_linked": 0},
         "delivery": {"builds": 4, "ready": 1, "drafts": 3},
         "holdout_observations": 1,
     }

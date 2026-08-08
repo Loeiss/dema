@@ -44,6 +44,23 @@ def latest_by_id(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(latest.values())
 
 
+def repair_outcome_stats(repair_rows: list[dict[str, Any]],
+                         outcome_rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Join append-only repair events to their final build verdict by ``build_id``."""
+    outcomes = {str(row.get("build_id")): row for row in outcome_rows
+                if row.get("build_id")}
+    linked = [row for row in repair_rows
+              if row.get("build_id") and str(row["build_id"]) in outcomes]
+    ready = [row for row in linked
+             if outcomes[str(row["build_id"])].get("deliverable") is True]
+    return {
+        "pairs": len(repair_rows),
+        "outcome_linked": len(linked),
+        "ready_linked": len(ready),
+        "build_outcomes": len(outcomes),
+    }
+
+
 def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str, Any]:
     """Assemble the current evidence without spending API credits."""
     from coverage import analyze
@@ -59,8 +76,8 @@ def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str,
     failure_map = analyze()
     top_failures = failure_map.get("classes") or []
     repair_rows = load_jsonl(ROOT / "data" / "repair_pairs.jsonl")
-    linked_repairs = sum(
-        bool(row.get("build_id") and row.get("final_outcome")) for row in repair_rows
+    repair_stats = repair_outcome_stats(
+        repair_rows, load_jsonl(ROOT / "data" / "repair_outcomes.jsonl")
     )
     delivery_rows = load_jsonl(ROOT / "data" / "delivery_quality.jsonl")
     holdout_rows: list[dict[str, Any]] = []
@@ -86,10 +103,7 @@ def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str,
             "issues": failure_map.get("total_issues", 0),
             "top": top_failures[:6],
         },
-        "repairs": {
-            "pairs": len(repair_rows),
-            "outcome_linked": linked_repairs,
-        },
+        "repairs": repair_stats,
         "delivery": {
             "builds": len(delivery_rows),
             "ready": sum(row.get("deliverable") is True for row in delivery_rows),
@@ -117,7 +131,8 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         f"- Dev exécuté : **{dev['evaluated']}/{corpus['dev']}** ; "
         f"client-prêt : **{dev['client_ready_rate']:.0%}**.",
         f"- Réparations capturées : **{repairs['pairs']}**, dont "
-        f"**{repairs['outcome_linked']}** reliées à un résultat final.",
+        f"**{repairs['outcome_linked']}** reliées à un résultat final et "
+        f"**{repairs.get('ready_linked', 0)}** terminées par un livrable prêt.",
         f"- Télémétrie de livraison : **{delivery['builds']}** builds "
         f"({delivery['ready']} prêts, {delivery['drafts']} brouillons).",
         f"- Observations holdout déjà présentes : **{snapshot['holdout_observations']}**.",
