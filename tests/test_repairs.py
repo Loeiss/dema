@@ -968,6 +968,22 @@ def test_reheal_converts_sheet_merge_added_in_same_cycle():
     assert canonical["type"] == "n8n-nodes-base.code"
 
 
+def test_generated_repair_wrappers_preserve_their_class_name():
+    """Repair outcome telemetry must never collapse generated fixes into ``_w``."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("test_server_names", HERE / "site" / "server.py")
+    server = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(server)
+
+    assert server._fix_dg("fix_schedule_interval").__name__ == "fix_schedule_interval"
+    assert (
+        server._fix_dataflow("fix_canonical_field_refs").__name__
+        == "fix_canonical_field_refs"
+    )
+
+
 def test_sheet_read_on_document_resource_is_linted_then_repaired():
     """Google Sheets read is a sheet operation, not a document operation."""
     from prod_lint import lint

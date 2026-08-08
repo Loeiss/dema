@@ -5007,6 +5007,11 @@ def _fix_dg(name):
             return getattr(_m, name)(wf)
         except Exception:  # noqa: BLE001
             return 0
+    # _deterministic_reheal uses __name__ as the repair class persisted in
+    # repair_pairs.jsonl.  Preserve the delegated repair name instead of
+    # collapsing every generated wrapper into the meaningless class ``_w``.
+    _w.__name__ = name
+    _w.__qualname__ = name
     return _w
 
 
@@ -5038,6 +5043,10 @@ def _fix_dataflow(name):
             return getattr(_module, name)(wf)
         except Exception:  # noqa: BLE001
             return 0
+    # Keep outcome attribution usable when this wrapper is applied from the
+    # generic deterministic repair loop.
+    _wrapped.__name__ = name
+    _wrapped.__qualname__ = name
     return _wrapped
 
 
