@@ -334,6 +334,59 @@ def test_campaign_records_measurable_draft_and_continues_next_case(
     assert rows[0]["error"].startswith("Brouillon disponible")
 
 
+def test_campaign_records_zero_node_case_failure_and_continues(
+    tmp_path, monkeypatch
+):
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(
+        '{"id":"failed","prompt":"A","split":"dev"}\n'
+        '{"id":"next","prompt":"B","split":"dev"}\n'
+    )
+    state = tmp_path / "state.json"
+    results = tmp_path / "results.jsonl"
+    builds = []
+
+    def fake_post(path, obj, timeout=60):
+        del timeout
+        if path == "/api/build":
+            builds.append(obj["ask"])
+            return {"job": f"job{len(builds)}"}
+        if path == "/api/status" and obj["job"] == "job1":
+            return {
+                "done": True,
+                "error": "génération inexploitable",
+                "costs": {"total": 80},
+                "workflow": {"nodes": [], "connections": {}},
+                "exec": [],
+            }
+        if path == "/api/status" and obj["job"] == "job2":
+            return {
+                "done": True,
+                "costs": {"total": 20},
+                "workflow": {"nodes": [], "connections": {}},
+                "exec": [],
+            }
+        raise AssertionError((path, obj))
+
+    monkeypatch.setattr(campaign, "post", fake_post)
+    monkeypatch.setattr(campaign.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(campaign, "HERE", tmp_path)
+    campaign.run(
+        2.0,
+        False,
+        corpus_path=corpus,
+        state_path=state,
+        results_path=results,
+        split="dev",
+    )
+
+    rows = [json.loads(line) for line in results.read_text().splitlines()]
+    assert builds == ["A", "B"]
+    assert json.loads(state.read_text())["done"] == ["failed", "next"]
+    assert rows[0]["case_failure"] == "server"
+    assert "aborted" not in rows[0]
+
+
 def test_campaign_family_contract_overrides_generic_false_positive():
     case = {
         "id": "strict",

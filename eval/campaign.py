@@ -362,14 +362,11 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
             d.get("draft_available")
             and (d.get("workflow") or {}).get("nodes")
         )
+        case_failure: str | None = None
         if termination is None and timed_out:
-            termination = "timeout"
-            with lock:
-                state["stop_reason"] = "failed"
+            case_failure = "timeout"
         elif termination is None and d.get("error") and not measurable_draft:
-            termination = "server"
-            with lock:
-                state["stop_reason"] = "failed"
+            case_failure = "server"
         ex = d.get("exec") or []
         cost = d.get("costs") or {}
         credits = cost.get("total") or 0
@@ -388,10 +385,14 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         }
         if termination:
             row["aborted"] = termination
+        if case_failure:
+            row["case_failure"] = case_failure
         # traçabilité : une erreur serveur (build interrompu par un redémarrage...)
         # doit être LISIBLE dans la ligne, pas seulement déduite de nodes=0 (vu p03)
         if d.get("error"):
             row["error"] = str(d["error"])[:120]
+        elif case_failure == "timeout":
+            row["error"] = "temps maximal du cas dépassé"
         # Le serveur a déjà jugé le candidat dans sa boucle de construction. Relancer
         # validate() ici doublait le coût LLM hors compteur et pouvait même produire
         # un verdict différent. La campagne ne fait qu'enregistrer ce verdict versionné.
