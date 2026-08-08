@@ -984,6 +984,83 @@ def test_generated_repair_wrappers_preserve_their_class_name():
     )
 
 
+def test_final_reheal_reapplies_resource_locator_schema_repairs():
+    """A late LLM candidate cannot reintroduce activation-blocking plain strings."""
+    import importlib.util
+
+    from validator import validate
+
+    spec = importlib.util.spec_from_file_location("test_server_final", HERE / "site" / "server.py")
+    server = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(server)
+    wf = {"nodes": [
+        _n("Slack final", "n8n-nodes-base.slack", {
+            "resource": "message", "operation": "post", "select": "channel",
+            "channelId": "C012345", "text": "Terminé",
+        }, typeVersion=2.5, position=[0, 0]),
+    ], "connections": {}}
+
+    assert any(issue["code"] == "V9-resourcelocator-string" for issue in validate(wf))
+    assert server._deterministic_reheal(wf) >= 1
+    assert not any(issue["code"] == "V9-resourcelocator-string" for issue in validate(wf))
+    assert wf["nodes"][0]["parameters"]["channelId"]["value"] == "C012345"
+
+
+def test_native_parameter_aliases_are_detected_repaired_and_idempotent():
+    """API-shaped Airtable/HubSpot parameters must become native n8n parameters."""
+    from prod_lint import lint
+
+    wf = {"nodes": [
+        _n("Doublon Airtable", "n8n-nodes-base.airtable", {
+            "resource": "record", "operation": "search",
+            "baseId": {"__rl": True, "mode": "list", "value": "appTest"},
+            "tableName": {"__rl": True, "mode": "list", "value": "Factures"},
+        }),
+        _n("Lire HubSpot", "n8n-nodes-base.hubspot", {
+            "resource": "contact", "operation": "get",
+            "contactId": "={{ $('Chercher HubSpot').item.json.results[0].id }}",
+        }),
+    ], "connections": {}}
+
+    assert len([issue for issue in lint(wf)
+                if issue["cls"] in {"config", "reference"}]) >= 2
+    assert idem_fix.fix_native_parameter_aliases(wf) == 3
+    airtable = wf["nodes"][0]["parameters"]
+    hubspot = wf["nodes"][1]["parameters"]
+    assert "baseId" not in airtable and airtable["base"]["value"] == "appTest"
+    assert "tableName" not in airtable and airtable["table"]["value"] == "Factures"
+    assert hubspot["contactId"] == "={{ $('Chercher HubSpot').first().json.id }}"
+    assert not any("baseId/tableName" in issue["msg"] or "results[0].id" in issue["msg"]
+                   for issue in lint(wf))
+    assert idem_fix.fix_native_parameter_aliases(wf) == 0
+
+
+def test_retired_gemini_models_migrate_to_stable_36():
+    """Both native and LangChain Gemini nodes avoid the retired 2.5 alias."""
+    from prod_lint import lint
+
+    wf = {"nodes": [
+        _n("Gemini natif", "@n8n/n8n-nodes-langchain.googleGemini", {
+            "modelId": {"__rl": True, "mode": "id",
+                        "value": "models/gemini-flash-latest"},
+        }),
+        _n("Gemini chat", "@n8n/n8n-nodes-langchain.lmChatGoogleGemini", {
+            "model": {"__rl": True, "mode": "id", "value": "models/gemini-2.5-flash"},
+        }, typeVersion=1),
+    ], "connections": {}}
+
+    assert len([issue for issue in lint(wf) if "modèle Gemini" in issue["msg"]]) == 2
+    assert idem_fix.fix_gemini_model_id(wf) == 2
+    direct, chat = wf["nodes"]
+    assert direct["parameters"]["modelId"]["value"] == "models/gemini-3.6-flash"
+    assert chat["parameters"]["modelName"] == "models/gemini-3.6-flash"
+    assert "model" not in chat["parameters"]
+    assert chat["typeVersion"] == 1.1
+    assert not any("modèle Gemini" in issue["msg"] for issue in lint(wf))
+    assert idem_fix.fix_gemini_model_id(wf) == 0
+
+
 def test_sheet_read_on_document_resource_is_linted_then_repaired():
     """Google Sheets read is a sheet operation, not a document operation."""
     from prod_lint import lint

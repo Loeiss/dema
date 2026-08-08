@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pathlib
 import sys
+import time
 
 
 HERE = pathlib.Path(__file__).parent.parent
@@ -45,3 +46,24 @@ def test_expensive_generation_timeout_escalates_instead_of_repeating_provider():
     assert server._generation_attempts(server.FLASH) == 2
     assert server._generation_attempts(server.GLM) == 1
     assert server._generation_attempts(server.SONNET) == 1
+
+
+def test_generation_cap_uses_remaining_build_budget():
+    cap = server._generation_cap(time.time() + 5)
+    assert 0 < cap <= 5
+    assert server._generation_cap(None) == 450
+
+
+def test_generation_timeout_keeps_parseable_partial(monkeypatch):
+    """A delayed provider footer must not erase a complete workflow already streamed."""
+    partial = ('{"nodes":[{"name":"Start",'
+               '"type":"n8n-nodes-base.manualTrigger"}],"connections":{}}')
+
+    def fake_call(_prompt, _model, **kwargs):
+        cancelled = kwargs["should_cancel"]
+        while not cancelled():
+            time.sleep(0.001)
+        return partial
+
+    monkeypatch.setattr(server, "_or_call", fake_call)
+    assert server._gen_capped("prompt", server.FLASH, cap=0.01) == partial

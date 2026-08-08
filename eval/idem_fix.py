@@ -446,7 +446,7 @@ _LLM_CHAT_FAMILY = {
     "@n8n/n8n-nodes-langchain.lmChatMistralCloud": "mistralCloudApi",
 }
 _LLM_CHAT_DEFAULTS = {
-    "@n8n/n8n-nodes-langchain.lmChatGoogleGemini": {"modelName": "models/gemini-flash-latest"},
+    "@n8n/n8n-nodes-langchain.lmChatGoogleGemini": {"modelName": "models/gemini-3.6-flash"},
     "@n8n/n8n-nodes-langchain.lmChatOpenAi": {"model": {"__rl": True, "mode": "id",
                                                         "value": "gpt-4o-mini"}},
     "@n8n/n8n-nodes-langchain.lmChatAnthropic": {"model": {"__rl": True, "mode": "id",
@@ -1154,29 +1154,94 @@ def fix_sheet_substitution(wf: dict, available: dict) -> int:
     return nfix
 
 
+CURRENT_GEMINI_MODEL = "models/gemini-3.6-flash"
+_RETIRED_GEMINI_MODELS = {
+    "gemini-flash-latest", "models/gemini-flash-latest",
+    "gemini-2.5-flash", "models/gemini-2.5-flash",
+}
+
+
 def fix_gemini_model_id(wf: dict) -> int:
-    """Slot mal rangé (vu build #19 réel) : le remplisseur met du TEXTE MÉTIER dans
-    modelId du nœud Gemini (« Prends en compte... ») au lieu d'un identifiant de
-    modèle -> « model not found » garanti à l'exécution. Un modelId valide commence
-    par 'models/' (forme API Gemini) : tout autre contenu est remplacé par le modèle
-    par défaut. Zéro faux positif par construction ; idempotent."""
+    """Replace invalid or retired Gemini IDs with a stable production model.
+
+    The former ``gemini-flash-latest`` alias resolved to the unavailable
+    ``gemini-2.5-flash`` for some n8n credentials in August 2026.  Both the regular
+    Gemini node (``modelId``) and the LangChain chat-model node (``modelName``) are
+    covered.  Older generated chat nodes also used the non-existent ``model`` field;
+    that alias is migrated instead of being left to n8n's retired default. Explicit
+    supported ``models/...`` IDs remain untouched.
+    """
     nfix = 0
     for n in wf.get("nodes") or []:
-        if not (n.get("type") or "").endswith(".googleGemini"):
+        node_type = str(n.get("type") or "")
+        if node_type.endswith(".googleGemini"):
+            field = "modelId"
+        elif node_type.endswith(".lmChatGoogleGemini"):
+            field = "modelName"
+        else:
             continue
         p = n.setdefault("parameters", {})
-        mid = p.get("modelId")
+        legacy = p.get("model") if field == "modelName" else None
+        mid = p.get(field, legacy)
         val = mid.get("value") if isinstance(mid, dict) else mid
-        if val is None:
+        s = str(val or "")
+        if s.startswith("={{"):
             continue
-        s = str(val)
-        if s.startswith("models/") or s.startswith("={{"):
+        invalid = not s.startswith("models/")
+        wrong_field = field == "modelName" and "model" in p
+        if not wrong_field and not invalid and s not in _RETIRED_GEMINI_MODELS:
             continue
-        if isinstance(mid, dict):
-            mid["value"] = "models/gemini-flash-latest"
+        model = CURRENT_GEMINI_MODEL if invalid or s in _RETIRED_GEMINI_MODELS else s
+        if field == "modelName":
+            # The live n8n schema uses a plain options value, not a resource locator.
+            p.pop("model", None)
+            p[field] = model
+            if float(n.get("typeVersion") or 0) < 1.1:
+                n["typeVersion"] = 1.1
+        elif isinstance(mid, dict):
+            mid["value"] = model
         else:
-            p["modelId"] = "models/gemini-flash-latest"
+            p[field] = {"__rl": True, "mode": "id", "value": model}
         nfix += 1
+    return nfix
+
+
+def fix_native_parameter_aliases(wf: dict) -> int:
+    """Normalize proven n8n native-node parameter aliases and output shapes."""
+    nfix = 0
+    hubspot_result = re.compile(
+        r"\$\((?P<quote>['\"])(?P<node>[^'\"]+)(?P=quote)\)"
+        r"\.(?:item|first\(\))\.json\.results\[0\]\.id"
+    )
+    for node in wf.get("nodes") or []:
+        node_type = str(node.get("type") or "").lower()
+        params = node.setdefault("parameters", {})
+        if node_type.endswith(".airtable"):
+            if "base" not in params and "baseId" in params:
+                params["base"] = params.pop("baseId")
+                nfix += 1
+            if "table" not in params and "tableName" in params:
+                params["table"] = params.pop("tableName")
+                nfix += 1
+        if (node_type.endswith(".hubspot")
+                and str(params.get("resource") or "contact") == "contact"
+                and str(params.get("operation") or "") == "get"):
+            contact_id = params.get("contactId")
+            value = contact_id.get("value") if isinstance(contact_id, dict) else contact_id
+            if not isinstance(value, str):
+                continue
+
+            def direct_item(match):
+                quote, source = match.group("quote"), match.group("node")
+                return f"$({quote}{source}{quote}).first().json.id"
+
+            fixed = hubspot_result.sub(direct_item, value)
+            if fixed != value:
+                if isinstance(contact_id, dict):
+                    contact_id["value"] = fixed
+                else:
+                    params["contactId"] = fixed
+                nfix += 1
     return nfix
 
 
@@ -1227,7 +1292,7 @@ def fix_gemini_pdf_binary_input(wf: dict) -> int:
             continue
         mid = p.get("modelId")
         mid_value = mid.get("value") if isinstance(mid, dict) else mid
-        model = str(mid_value or "models/gemini-flash-latest")
+        model = str(mid_value or CURRENT_GEMINI_MODEL)
         n["parameters"] = {
             "resource": "document",
             "operation": "analyze",

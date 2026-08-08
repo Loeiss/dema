@@ -247,6 +247,25 @@ def test_failed_client_dry_run_blocks_an_otherwise_green_delivery():
     assert decision["hard_errors"][0]["node"] == "test à blanc client"
 
 
+def test_provider_quota_is_environment_confirmation_not_a_red_workflow_node():
+    """A provider-side 429 must not pollute the workflow-error metric."""
+    srv = _server()
+    local = [{"node": "Agent", "status": "ok", "msg": "configuration valide"}]
+    live = {"ran": True, "nodes": [
+        {"node": "Gemini", "status": "error", "msg": "Quota exceeded (rate limit)"},
+    ]}
+    dry = {"ok": False, "statut": "error", "environment_blocked": True,
+           "error": "quota/rate-limit du fournisseur atteint"}
+
+    decision = srv._assess_delivery(local, live, client_dry_run=dry)
+
+    assert decision["deliverable"] is True
+    assert decision["hard_errors"] == []
+    assert {item["node"] for item in decision["confirmations"]} == {
+        "Gemini", "test à blanc client",
+    }
+
+
 def test_client_dry_run_triggers_https_webhook_with_a_valid_context(monkeypatch):
     """The self-hosted n8n certificate must not prevent the proof execution."""
     import time

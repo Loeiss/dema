@@ -109,3 +109,96 @@ def fix_unmerged_code_inputs(wf: dict) -> int:
         ids.add(merge_id)
         changed += 1
     return changed
+
+
+_ACTION_RESPONSE_FIELDS = {
+    "messageId", "threadId", "id", "ts", "labelIds", "success", "sent",
+}
+
+
+def _main_predecessors(wf: dict, target: str) -> list[str]:
+    """Return unique direct main-input predecessors in graph order."""
+    predecessors: list[str] = []
+    for source, source_connections in (wf.get("connections") or {}).items():
+        for output in source_connections.get("main") or []:
+            for link in output or []:
+                if (isinstance(link, dict) and link.get("node") == target
+                        and source not in predecessors):
+                    predecessors.append(source)
+    return predecessors
+
+
+def _is_message_side_effect(node: dict) -> bool:
+    """Mirror the post-send context detector's proven Gmail/Slack action scope."""
+    node_type = str(node.get("type") or "").lower()
+    params = node.get("parameters") or {}
+    if node_type.endswith(".gmail"):
+        return bool(params.get("sendTo") or str(params.get("operation") or "") == "send")
+    if node_type.endswith(".slack"):
+        return bool(params.get("select") or str(params.get("operation") or "") == "post")
+    return False
+
+
+def fix_post_action_context_refs(wf: dict) -> int:
+    """Read business fields from the action input, not its API response.
+
+    Gmail/Slack send nodes replace the current item with fields such as ``messageId``
+    or ``ts``.  When their direct successor still reads ``$json.customer`` (or spreads
+    ``$json``), the only unambiguous source is the single node that fed the action.
+    Ambiguous multi-input actions are deliberately left untouched.
+    """
+    nodes = wf.get("nodes") or []
+    by_name = {str(node.get("name") or ""): node for node in nodes}
+    eligible_targets = (".code", ".googlesheets", ".gmail", ".googledrive")
+    field_pattern = re.compile(r"\$json\??\.([A-Za-z_$][\w$]*)")
+    changed = 0
+
+    for target in nodes:
+        target_name = str(target.get("name") or "")
+        if not str(target.get("type") or "").lower().endswith(eligible_targets):
+            continue
+        action_parents = [name for name in _main_predecessors(wf, target_name)
+                          if _is_message_side_effect(by_name.get(name) or {})]
+        if len(action_parents) != 1:
+            continue
+        source_parents = _main_predecessors(wf, action_parents[0])
+        if len(source_parents) != 1:
+            continue
+        source = source_parents[0]
+        params = target.get("parameters") or {}
+        fields = {
+            match.group(1)
+            for match in field_pattern.finditer(str(params))
+            if match.group(1) not in _ACTION_RESPONSE_FIELDS
+        }
+        if not fields:
+            continue
+        escaped_source = source.replace("\\", "\\\\").replace("'", "\\'")
+        source_json = f"$('" + escaped_source + "').item.json"
+
+        def rewrite(value):
+            if isinstance(value, dict):
+                return {key: rewrite(child) for key, child in value.items()}
+            if isinstance(value, list):
+                return [rewrite(child) for child in value]
+            if not isinstance(value, str):
+                return value
+            for field in sorted(fields, key=len, reverse=True):
+                value = re.sub(
+                    rf"\$json\??\.{re.escape(field)}(?!\w)",
+                    lambda _match, replacement=f"{source_json}.{field}": replacement,
+                    value,
+                )
+            # A Code node that builds its result with ``...$json`` must preserve the
+            # same business item too, otherwise the fixed field and the returned item
+            # would disagree.
+            if str(target.get("type") or "").lower().endswith(".code"):
+                value = re.sub(r"\.\.\.\$json\b",
+                               lambda _match: f"...{source_json}", value)
+            return value
+
+        rewritten = rewrite(params)
+        if rewritten != params:
+            target["parameters"] = rewritten
+            changed += 1
+    return changed

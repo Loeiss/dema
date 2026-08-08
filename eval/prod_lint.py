@@ -347,6 +347,39 @@ def lint(wf: dict) -> list[dict]:
                         "msg": "un nœud frère du même type a un compte, pas celui-ci "
                                "-> omission du générateur, échec certain à l'exécution"})
 
+        # PARAMÈTRES NATIFS MAL NOMMÉS : formes observées sur le corpus dev. Elles
+        # ressemblent à l'API distante mais ne sont pas les paramètres du nœud n8n.
+        if (t.endswith(".airtable")
+                and (("baseId" in p and "base" not in p)
+                     or ("tableName" in p and "table" not in p))):
+            out.append({"sev": "haut", "cls": "config", "node": name,
+                        "msg": "Airtable utilise baseId/tableName au lieu des paramètres "
+                               "natifs base/table -> activation n8n refusée"})
+        if (t.endswith(".hubspot") and str(p.get("operation") or "") == "get"
+                and re.search(r"\.json\.results\[0\]\.id", str(p.get("contactId") or ""))):
+            out.append({"sev": "haut", "cls": "reference", "node": name,
+                        "msg": "HubSpot search émet un contact par item : results[0].id "
+                               "n'existe pas, utiliser .first().json.id"})
+
+        # Le compte Gemini du banc résout encore l'ancien alias flash-latest vers
+        # gemini-2.5-flash, désormais refusé. Un identifiant stable évite que le même
+        # workflow devienne rouge sans modification du graphe.
+        if t.endswith((".googlegemini", ".lmchatgooglegemini")):
+            _chat = t.endswith(".lmchatgooglegemini")
+            _mf = "modelName" if _chat else "modelId"
+            _mv = p.get(_mf, p.get("model") if _chat else None)
+            _mv = _mv.get("value") if isinstance(_mv, dict) else _mv
+            if _chat and "model" in p:
+                out.append({"sev": "haut", "cls": "config", "node": name,
+                            "msg": "le modèle de chat Gemini attend modelName ; le champ "
+                                   "model est ignoré et n8n reprend son ancien défaut"})
+            if str(_mv or "") in {
+                    "gemini-flash-latest", "models/gemini-flash-latest",
+                    "gemini-2.5-flash", "models/gemini-2.5-flash"}:
+                out.append({"sev": "haut", "cls": "config", "node": name,
+                            "msg": "modèle Gemini retiré/alias obsolète -> utiliser "
+                                   "models/gemini-3.6-flash (stable)"})
+
         # 4) MERGE : chooseBranch qui recombine plusieurs entrées -> jette les autres ;
         # et combine (positionnel/combineAll) sur les 2 branches EXCLUSIVES d'un IF ->
         # mélange des items différents / produit cartésien (3e variante vue en réel).

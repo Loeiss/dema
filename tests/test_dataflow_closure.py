@@ -9,8 +9,10 @@ import sys
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "eval"))
 
-from dataflow_fix import fix_canonical_field_refs, fix_unmerged_code_inputs  # noqa: E402
+from dataflow_fix import (fix_canonical_field_refs, fix_post_action_context_refs,
+                          fix_unmerged_code_inputs)  # noqa: E402
 from dataflow_lint import canonical_field_defects, unmerged_input_defects  # noqa: E402
+from prod_lint import lint  # noqa: E402
 
 
 def _code(name: str, source: str, position=None) -> dict:
@@ -147,6 +149,63 @@ def test_multi_input_repair_does_not_guess_without_all_items_intent():
     assert wf == before
 
 
+def test_post_action_context_detector_corrector_and_idempotence():
+    wf = {
+        "nodes": [
+            _code("Préparer métier", (
+                "return [{json:{customer:'Ada', territory:'EU'}}];"
+            )),
+            {
+                "name": "Envoyer Gmail",
+                "type": "n8n-nodes-base.gmail",
+                "parameters": {"operation": "send", "sendTo": "test@example.com"},
+            },
+            _code("Journaliser", (
+                "const customer = $json.customer;\n"
+                "return [{json:{...$json, customer, territory:$json?.territory}}];"
+            )),
+        ],
+        "connections": {
+            "Préparer métier": {"main": [[{
+                "node": "Envoyer Gmail", "type": "main", "index": 0,
+            }]]},
+            "Envoyer Gmail": {"main": [[{
+                "node": "Journaliser", "type": "main", "index": 0,
+            }]]},
+        },
+    }
+
+    assert any("lit $json après l'envoi" in issue["msg"] for issue in lint(wf))
+    assert fix_post_action_context_refs(wf) == 1
+    code = wf["nodes"][2]["parameters"]["jsCode"]
+    assert "$('Préparer métier').item.json.customer" in code
+    assert "$('Préparer métier').item.json.territory" in code
+    assert "...$('Préparer métier').item.json" in code
+    assert not any("lit $json après l'envoi" in issue["msg"] for issue in lint(wf))
+    assert fix_post_action_context_refs(wf) == 0
+
+
+def test_post_action_context_repair_abstains_on_ambiguous_action_input():
+    wf = {
+        "nodes": [
+            _code("A", "return [{json:{customer:'A'}}];"),
+            _code("B", "return [{json:{customer:'B'}}];"),
+            {"name": "Slack", "type": "n8n-nodes-base.slack",
+             "parameters": {"select": "channel", "text": "ok"}},
+            _code("Après", "return [{json:{customer:$json.customer}}];"),
+        ],
+        "connections": {
+            "A": {"main": [[{"node": "Slack", "type": "main", "index": 0}]]},
+            "B": {"main": [[{"node": "Slack", "type": "main", "index": 1}]]},
+            "Slack": {"main": [[{"node": "Après", "type": "main", "index": 0}]]},
+        },
+    }
+
+    before = copy.deepcopy(wf)
+    assert fix_post_action_context_refs(wf) == 0
+    assert wf == before
+
+
 def test_new_dataflow_repairs_have_zero_false_positive_on_certified_skeletons():
     store = ROOT / "data" / "skeletons.jsonl"
     if not store.exists():
@@ -160,4 +219,5 @@ def test_new_dataflow_repairs_have_zero_false_positive_on_certified_skeletons():
         workflow = copy.deepcopy(json.loads(line).get("workflow") or {})
         touched += fix_canonical_field_refs(workflow)
         touched += fix_unmerged_code_inputs(workflow)
+        touched += fix_post_action_context_refs(workflow)
     assert touched == 0, f"{touched} retouche(s) sur squelettes certifiés"

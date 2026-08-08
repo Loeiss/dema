@@ -317,7 +317,7 @@ _BUILD_SYS = (
     "TOUT appel à un LLM (extraction, classification, rédaction) passe par le node GEMINI "
     "dédié — PATRON EXACT VÉRIFIÉ : type \"@n8n/n8n-nodes-langchain.googleGemini\", "
     "typeVersion 1, parameters={\"resource\":\"text\",\"operation\":\"message\",\"modelId\":"
-    "{\"__rl\":true,\"mode\":\"id\",\"value\":\"models/gemini-flash-latest\"},\"messages\":"
+    "{\"__rl\":true,\"mode\":\"id\",\"value\":\"models/gemini-3.6-flash\"},\"messages\":"
     "{\"values\":[{\"content\":\"=<consigne précise + données via expressions>\"}]},"
     "\"options\":{}} (credential googlePalmApi au déploiement). N'utilise PAS les nodes "
     "Agent/Chain langchain ni le node OpenAI : UNIQUEMENT ce node googleGemini. JAMAIS de "
@@ -667,7 +667,11 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
                 for line in r:                       # timeout=60 par LECTURE = inactivité
                     if should_cancel and should_cancel():
                         _report_partial_usage()
-                        return ""
+                        # A complete JSON can already be present even when the provider
+                        # delays its final [DONE]/usage frame.  Return what was received
+                        # so the caller can parse it instead of manufacturing a zero-node
+                        # failure after paying for the generation.
+                        return "".join(text)
                     if time.time() - t0 > 900:   # flux VIVANT mais lent: un mega workflow (25k car.) depasse 420s (vu en reel, 3 moteurs tronques en plein JSON)
                         raise TimeoutError("génération > 420 s (garde-fou absolu)")
                     if not line.startswith(b"data: "):
@@ -755,14 +759,15 @@ def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
     if th.is_alive():
         local_stop.set()
         # La socket a un timeout de lecture de 60 s. On attend sa fermeture pour que
-        # le coût partiel soit compté avant de rendre la main et d'autoriser un retry.
+        # le coût partiel soit compté et que le préfixe analysable soit récupéré avant
+        # d'autoriser un nouvel essai auprès d'un fournisseur indépendant.
         th.join(65.0)
         if on_error:
             try:
                 on_error("la génération OpenRouter a dépassé le délai d'attente")
             except Exception:  # noqa: BLE001
                 pass
-        return ""   # abandonné : le caller traite comme une génération vide (retente/loge)
+        return box.get("raw", "") or ""
     return box.get("raw", "") or ""
 
 # ═══════════════ Garde anti-abus (CRITIQUE avant toute mise en ligne) ═══════════════
@@ -1711,6 +1716,13 @@ def _generation_attempts(model: str) -> int:
     enough to merit its historical second formatting attempt.
     """
     return 2 if model == FLASH else 1
+
+
+def _generation_cap(deadline: float | None) -> float:
+    """Never let one provider call consume the whole adaptive build budget."""
+    if deadline is None:
+        return 450
+    return max(1.0, min(450.0, deadline - time.time()))
 
 
 def _autofill_urls(wf: dict, sources: list) -> int:
@@ -3042,10 +3054,11 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
                 _trigger_error = str(_exc)[:120]
         _t.sleep(2)
         _se, _ex = n8n_api(url, key, "GET", f"/executions?workflowId={_wid}&limit=1")
-        _run, _caps_out, _status = {}, [], "inconnu"
+        _run, _caps_out, _status, _detail = {}, [], "inconnu", {}
         if _se == 200 and (_ex.get("data") or []):
             _eid = _ex["data"][0]["id"]
             _sd, _dd = n8n_api(url, key, "GET", f"/executions/{_eid}?includeData=true")
+            _detail = _dd
             _status = _dd.get("status") or _ex["data"][0].get("status")
             _run = (((_dd.get("data") or {}).get("resultData") or {}).get("runData") or {})
             _caps_out = extraire_captures(_run)
@@ -3066,8 +3079,25 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
                              "parti, voici ce qui SERAIT arrivé, jugé comme si "
                              "c'était reçu."}
         if _status != "success":
-            result["error"] = ("le test à blanc n'a pas produit une exécution n8n "
-                               f"réussie (statut : {_status})")
+            _runtime_error = (((_detail.get("data") or {}).get("resultData") or {})
+                              .get("error") or {})
+            _runtime_text = " ".join(str(_runtime_error.get(k) or "")
+                                     for k in ("message", "description")).lower()
+            _quota_block = any(h in _runtime_text for h in (
+                "quota exceeded", "too many requests", "rate limit",
+                "resource_exhausted", "resource exhausted",
+            ))
+            if _quota_block:
+                # Le graphe n'est pas rouge : le fournisseur a refusé l'appel pour ce
+                # compte précis. C'est re-testable après réinitialisation/augmentation
+                # du quota et doit être séparé des défauts de code dans les métriques.
+                result["environment_blocked"] = True
+                result["error"] = ("quota/rate-limit du fournisseur atteint pendant "
+                                   "le test ; workflow à revalider dès le retour du quota, "
+                                   "sans erreur structurelle attribuée au graphe")
+            else:
+                result["error"] = ("le test à blanc n'a pas produit une exécution n8n "
+                                   f"réussie (statut : {_status})")
             if not _triggered and _trigger_error:
                 result["error"] += f" ; déclenchement : {_trigger_error}"
         if isinstance(_verdict, dict) and _verdict.get("verdict") == "echec":
@@ -3980,7 +4010,8 @@ def _exec_split(report: list) -> tuple[list, list]:
 
 _CONFIRM_STATUSES = ("auth", "needs_account", "to_confirm", "blocked")
 _CONFIRM_HINTS = ("captcha", "anti-bot", "antibot", "cloudflare", "robot check",
-                  "bot protection")
+                  "bot protection", "quota exceeded", "too many requests",
+                  "rate limit", "resource_exhausted", "resource exhausted")
 
 
 def _live_delivery_split(report: list) -> tuple[list, list]:
@@ -4031,7 +4062,14 @@ def _assess_delivery(report: list, live: dict | None,
         dry_ok = (client_dry_run.get("ok") is True
                   and client_dry_run.get("statut") == "success"
                   and verdict_name != "echec")
-        if not dry_ok:
+        if not dry_ok and client_dry_run.get("environment_blocked"):
+            confirmations.append({
+                "node": "test à blanc client",
+                "status": "to_confirm",
+                "msg": (client_dry_run.get("error")
+                        or "quota fournisseur à revalider")[:180],
+            })
+        elif not dry_ok:
             hard.append({"node": "test à blanc client", "status": "error",
                          "msg": (client_dry_run.get("error")
                                  or "les lectures réelles avec les comptes du client "
@@ -4379,7 +4417,7 @@ _FILL_NODE_SYS = (
     "booléen réellement produit en amont.\n"
     "- node LLM Gemini (type \"@n8n/n8n-nodes-langchain.googleGemini\") : {\"resource\":"
     "\"text\",\"operation\":\"message\",\"modelId\":{\"__rl\":true,\"mode\":\"id\","
-    "\"value\":\"models/gemini-flash-latest\"},\"messages\":{\"values\":[{\"content\":"
+    "\"value\":\"models/gemini-3.6-flash\"},\"messages\":{\"values\":[{\"content\":"
     "\"=<consigne précise + les données via {{ $('Nom amont').item.json.champ }}>\"}]},"
     "\"options\":{}} — compose une vraie consigne, jamais vide.\n"
     "- googleDocs (mettre à jour un doc) : {\"operation\":\"update\",\"documentURL\":"
@@ -5015,6 +5053,15 @@ def _fix_dg(name):
     return _w
 
 
+def _fix_validator_schema(wf: dict) -> int:
+    """Reapply validator repairs after every possible late LLM mutation."""
+    repaired, applied = repair(wf, validate(wf, _catalog()))
+    if repaired is not wf:
+        wf.clear()
+        wf.update(repaired)
+    return len(applied)
+
+
 _fix_drive_queryless_search = _fix_dg("fix_drive_queryless_search")
 _fix_idempotent_sheet_merge = _fix_dg("fix_idempotent_sheet_merge")
 _fix_hubspot_v3_props = _fix_dg("fix_hubspot_v3_props")
@@ -5031,6 +5078,7 @@ _fix_gemini_pdf_binary_input = _fix_dg("fix_gemini_pdf_binary_input")
 _fix_unprotected_code_reference = _fix_dg("fix_unprotected_code_reference")
 _fix_drive_download_binary_text = _fix_dg("fix_drive_download_binary_text")
 _fix_gemini_markdown_response_parser = _fix_dg("fix_gemini_markdown_response_parser")
+_fix_native_parameter_aliases = _fix_dg("fix_native_parameter_aliases")
 
 
 def _fix_dataflow(name):
@@ -5052,6 +5100,7 @@ def _fix_dataflow(name):
 
 _fix_canonical_field_refs = _fix_dataflow("fix_canonical_field_refs")
 _fix_unmerged_code_inputs = _fix_dataflow("fix_unmerged_code_inputs")
+_fix_post_action_context_refs = _fix_dataflow("fix_post_action_context_refs")
 
 
 def _apply_traced_fix(wf: dict, fix, cls: str) -> int:
@@ -5234,7 +5283,7 @@ def _deterministic_reheal(wf: dict) -> int:
     guérir sans IA AVANT de régénérer — les réparations sont fiables, la régénération non.
     Chaque nouvelle classe déterministe se met alors à GUÉRIR, plus seulement détecter."""
     n = 0
-    for fx in (_fix_model_agnostic_structure,
+    for fx in (_fix_validator_schema, _fix_model_agnostic_structure,
                _fix_drive_queryless_search, _fix_hubspot_v3_props,
                _fix_sheet_named_tab, _fix_slack_empty_target,
                _fix_drive_search_method, _fix_drive_folder_pdf_listing,
@@ -5243,7 +5292,8 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_structural_dedup, _fix_service_substitution,
                _fix_cred_variant, _fix_default_timezone,
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
-               _fix_gemini_model_id, _fix_gemini_pdf_binary_input,
+               _fix_gemini_model_id, _fix_native_parameter_aliases,
+               _fix_gemini_pdf_binary_input,
                _fix_drive_download_binary_text,
                _fix_gemini_markdown_response_parser,
                _fix_unprotected_code_reference,
@@ -5253,7 +5303,8 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_source_resilience,
                _fix_malformed_idem_search, _fix_idem_batch_carry,
                _fix_read_masquerade, _fix_canonical_field_refs,
-               _fix_unmerged_code_inputs, _fix_broken_aggregator,
+               _fix_unmerged_code_inputs, _fix_post_action_context_refs,
+               _fix_broken_aggregator,
                _fix_input_item_mode, _fix_return_shape, _fix_idempotent_storage,
                _fix_idempotent_sheet_merge,
                _fix_merge_recombine, _fix_sheets_append, _fix_stale_year,
@@ -5607,8 +5658,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
     for _att in (range(0) if preassembled else range(_generation_attempts(model))):
         if cancelled and cancelled():
             return {}, [], 0
-        if _att and deadline and time.time() > deadline:
-            break   # temps imparti : on ne relance pas une 2e génération
+        if deadline and time.time() >= deadline:
+            break   # aucun appel fournisseur ne démarre après le budget de cet essai
         # cap GÉNÉREUX (le streaming coupe l'inactivité, pas la longueur : un workflow
         # de 30-40 nœuds prend légitimement plusieurs minutes à écrire)
         # BATTEMENT DE CŒUR VISIBLE : un gros workflow s'écrit pendant plusieurs
@@ -5626,7 +5677,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                     "le moteur écrit toujours...")
 
         raw = _gen_capped(prompt, model,
-                          on_usage=(meter.usage("gen") if meter else None), cap=450,
+                          on_usage=(meter.usage("gen") if meter else None),
+                          cap=_generation_cap(deadline),
                           on_tick=_tick_with_heartbeat,
                           on_error=lambda message: log(f"Génération : {message}"),
                           should_cancel=cancelled)
@@ -5697,6 +5749,10 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
                          "dataflow_unmerged_inputs"):
         log("Flux multi-sources réparé : Merge append explicite ajouté avant "
             "l'agrégation pour ne perdre aucune branche.")
+    if _apply_traced_fix(wf, _fix_post_action_context_refs,
+                         "dataflow_post_action_context"):
+        log("Contexte métier préservé après un envoi : les étapes suivantes lisent "
+            "l'entrée de l'action, pas la réponse Gmail/Slack.")
     if _fix_broken_aggregator(wf):
         log("Agrégateur remplacé par le bloc prouvé (fallback vers un nœud inexistant "
             "retiré, compteurs calculés depuis les vrais items).")
@@ -6198,6 +6254,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _patch_tried = False    # un seul passage en mode patch (nœuds ciblés) sur échec réel
         _struct_regen = False   # une seule régénération pilotée par la structure invalide
         _failure_counts: dict[str, int] = {}
+        _empty_generation_models: set[str] = set()
         feedback = ""
         _MNAME = {FLASH: "rapide", MUSE: "spécialiste (Muse)",
                   SONNET: "renforcé (Sonnet)", OPUS: "maximal (Opus)",
@@ -6258,6 +6315,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _adaptive_extended = False
         for loop in range(MAX_LOOPS):
             model = ladder[loop]
+            if model in _empty_generation_models:
+                log("Le fournisseur précédent n'a livré aucun JSON exploitable : "
+                    "on change de modèle au lieu de répéter la même panne.")
+                continue
             elapsed = time.time() - t_start
             # un NOUVEL essai complet coûte 60-140s : on n'en lance un que s'il tient
             # dans le budget ; sinon on retient le meilleur pour la passe finale
@@ -6324,6 +6385,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             if j.get("cancel"):
                 break
             if not wf:
+                _empty_generation_models.add(model)
+                if not _adaptive_extended and not _camp:
+                    _adaptive_extended = True
+                    deadline = t_start + HARD_BUILD_BUDGET_S
+                    log("Aucun artefact exploitable : budget de récupération ouvert "
+                        "pour essayer un fournisseur indépendant.")
                 log("Génération incomplète, nouvelle tentative...")
                 continue
             bad, keymiss = _exec_split(report)
