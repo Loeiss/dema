@@ -145,6 +145,21 @@ def test_failed_build_exposes_and_renders_its_downloadable_draft():
     assert "Télécharger le brouillon JSON" in source
 
 
+def test_credit_topup_resyncs_the_open_builder_and_returns_to_plan():
+    """A tab opened at zero credits must see a top-up without being reloaded."""
+    app = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
+    credits = (ROOT / "site" / "credits.html").read_text(encoding="utf-8")
+
+    assert "function syncCreditsFromStorage()" in app
+    assert "window.addEventListener('focus', syncCreditsFromStorage)" in app
+    assert "async function build(){\n  syncCreditsFromStorage();" in app
+    assert "credits.html?return=app.html" in app
+    assert "saveWizard({step:step||4, done:false})" in app
+    assert "goToCredits(2)" in app
+    assert "Reprendre mon automatisation" in credits
+    assert "returnAfterCredits ? resumeFlow() : location.reload()" in credits
+
+
 def test_server_refuses_a_revoked_n8n_key_before_serving(monkeypatch):
     srv = _server()
     monkeypatch.setenv("N8N_API_KEY", "revoked-key")

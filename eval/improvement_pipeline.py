@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Read-only control plane for the Fluxo engine improvement loop.
+
+This script does not call a model and never mutates production knowledge. It turns
+the existing corpus, campaign results, lessons, repair pairs and delivery telemetry
+into one evidence snapshot before another paid campaign is launched.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import json
+import pathlib
+from typing import Any
+
+HERE = pathlib.Path(__file__).parent
+ROOT = HERE.parent
+DEFAULT_DEV_RESULTS = HERE / "results" / "families_dev.jsonl"
+
+
+def load_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
+    """Load valid JSON objects from an append-only JSONL file."""
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def latest_by_id(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the latest campaign result per case id."""
+    latest: dict[str, dict[str, Any]] = {}
+    for index, row in enumerate(rows):
+        case_id = str(row.get("id") or f"row-{index}")
+        latest[case_id] = row
+    return list(latest.values())
+
+
+def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str, Any]:
+    """Assemble the current evidence without spending API credits."""
+    from coverage import analyze
+    from family_benchmark import load_cases
+
+    cases = load_cases()
+    dev_cases = [case for case in cases if case["split"] == "dev"]
+    holdout_cases = [case for case in cases if case["split"] == "holdout"]
+    dev_rows = latest_by_id(load_jsonl(dev_results))
+    outcomes = Counter(str(row.get("client") or "inconnu") for row in dev_rows)
+    evaluated = {str(row.get("id")) for row in dev_rows if row.get("id")}
+
+    failure_map = analyze()
+    top_failures = failure_map.get("classes") or []
+    repair_rows = load_jsonl(ROOT / "data" / "repair_pairs.jsonl")
+    linked_repairs = sum(
+        bool(row.get("build_id") and row.get("final_outcome")) for row in repair_rows
+    )
+    delivery_rows = load_jsonl(ROOT / "data" / "delivery_quality.jsonl")
+    holdout_rows: list[dict[str, Any]] = []
+    for path in (HERE / "results").glob("*holdout*.jsonl"):
+        holdout_rows.extend(load_jsonl(path))
+
+    return {
+        "corpus": {
+            "dev": len(dev_cases),
+            "holdout": len(holdout_cases),
+            "families": sorted({case["family"] for case in cases}),
+        },
+        "dev": {
+            "evaluated": len(evaluated),
+            "missing": sorted({case["id"] for case in dev_cases} - evaluated),
+            "outcomes": dict(outcomes),
+            "client_ready_rate": round(
+                outcomes.get("client_pret", 0) / max(len(dev_rows), 1), 4
+            ),
+        },
+        "failures": {
+            "lessons": failure_map.get("total_lessons", 0),
+            "issues": failure_map.get("total_issues", 0),
+            "top": top_failures[:6],
+        },
+        "repairs": {
+            "pairs": len(repair_rows),
+            "outcome_linked": linked_repairs,
+        },
+        "delivery": {
+            "builds": len(delivery_rows),
+            "ready": sum(row.get("deliverable") is True for row in delivery_rows),
+            "drafts": sum(row.get("deliverable") is False for row in delivery_rows),
+        },
+        "holdout_observations": len(latest_by_id(holdout_rows)),
+    }
+
+
+def render_markdown(snapshot: dict[str, Any]) -> str:
+    """Render an actionable report with explicit promotion gates."""
+    corpus = snapshot["corpus"]
+    dev = snapshot["dev"]
+    repairs = snapshot["repairs"]
+    delivery = snapshot["delivery"]
+    lines = [
+        "# État de la pipeline d’amélioration Fluxo",
+        "",
+        "Rapport déterministe : aucun appel LLM, aucune mutation du moteur.",
+        "",
+        "## Preuves disponibles",
+        "",
+        f"- Corpus familles : **{corpus['dev']} dev / {corpus['holdout']} holdout** "
+        f"sur {len(corpus['families'])} familles.",
+        f"- Dev exécuté : **{dev['evaluated']}/{corpus['dev']}** ; "
+        f"client-prêt : **{dev['client_ready_rate']:.0%}**.",
+        f"- Réparations capturées : **{repairs['pairs']}**, dont "
+        f"**{repairs['outcome_linked']}** reliées à un résultat final.",
+        f"- Télémétrie de livraison : **{delivery['builds']}** builds "
+        f"({delivery['ready']} prêts, {delivery['drafts']} brouillons).",
+        f"- Observations holdout déjà présentes : **{snapshot['holdout_observations']}**.",
+    ]
+    if dev["missing"]:
+        lines.append("- Cas dev manquants : " + ", ".join(f"`{x}`" for x in dev["missing"]) + ".")
+    lines += ["", "## Classes d’échec dominantes", ""]
+    for row in snapshot["failures"]["top"]:
+        lines.append(
+            f"- **{row['count']}** ({row['pct']} %) — {row['label']}"
+            + (" — marquée lacune" if row.get("gap") else "")
+        )
+    lines += [
+        "",
+        "## Portes de promotion",
+        "",
+        "1. **Instrumentation** — chaque réparation porte `build_id`, classe, nœud, "
+        "défaut avant/après et résultat final. Tant que ce lien manque, une réparation "
+        "existante n’est pas considérée comme une classe fermée.",
+        "2. **Dev** — 100 % des cas exécutés, au moins 30 cas représentatifs par "
+        "archétype, puis ≥90 % client-prêt sur trois répétitions avant tout holdout.",
+        "3. **Modèle par rôle** — au moins trois tâches et trois répétitions par rôle ; "
+        "parse, lint et exécution déterministes. Une erreur fournisseur ne vaut jamais 0.",
+        "4. **Cascade complète** — comparaison appariée sur les mêmes cas : qualité "
+        "client-prêt d’abord, puis coût médian et latence p95. Aucun modèle n’est promu "
+        "sur un seul score de plan ou de code.",
+        "5. **Holdout** — un seul passage sur une version gelée. Tout échec devient le "
+        "dev de la version suivante et impose un nouveau holdout.",
+        "6. **Canary produit** — 10 % des builds, avec retour automatique à la cascade "
+        "courante si le taux client-prêt baisse ou si le coût p95 augmente.",
+        "",
+        "## Prochaine action recommandée",
+        "",
+        "Fermer réellement la classe **flux de données** avant d’acheter davantage de "
+        "tokens : contrat de champs par nœud, fixtures par branche, détecteur, correcteur "
+        "et tests. Sa récurrence après réparation doit tomber sur le dev gelé ; la simple "
+        "présence d’un lint ne suffit pas.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def atomic_write(path: pathlib.Path, content: str) -> None:
+    """Write a report atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(path)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dev-results", type=pathlib.Path, default=DEFAULT_DEV_RESULTS)
+    parser.add_argument("--report", type=pathlib.Path)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    snapshot = build_snapshot(args.dev_results)
+    output = json.dumps(snapshot, ensure_ascii=False, indent=2) if args.json else render_markdown(snapshot)
+    if args.report:
+        atomic_write(args.report, output + ("\n" if args.json else ""))
+    print(output)
+
+
+if __name__ == "__main__":
+    main()

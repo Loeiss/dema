@@ -1,0 +1,65 @@
+"""Tests for the read-only engine improvement control plane."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import pathlib
+
+
+ROOT = pathlib.Path(__file__).parent.parent
+
+
+def _pipeline():
+    spec = importlib.util.spec_from_file_location(
+        "improvement_pipeline", ROOT / "eval" / "improvement_pipeline.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_jsonl_loader_skips_malformed_rows(tmp_path):
+    pipeline = _pipeline()
+    path = tmp_path / "rows.jsonl"
+    path.write_text('{"id":"a"}\nnot-json\n[1,2]\n{"id":"b"}\n')
+
+    assert [row["id"] for row in pipeline.load_jsonl(path)] == ["a", "b"]
+
+
+def test_latest_campaign_result_wins():
+    pipeline = _pipeline()
+    rows = [
+        {"id": "doc", "client": "echec"},
+        {"id": "rev", "client": "conditionnel"},
+        {"id": "doc", "client": "client_pret"},
+    ]
+
+    latest = {row["id"]: row for row in pipeline.latest_by_id(rows)}
+
+    assert latest["doc"]["client"] == "client_pret"
+    assert latest["rev"]["client"] == "conditionnel"
+
+
+def test_report_makes_evidence_gates_explicit():
+    pipeline = _pipeline()
+    snapshot = {
+        "corpus": {"dev": 6, "holdout": 6, "families": ["a", "b", "c"]},
+        "dev": {"evaluated": 5, "missing": ["eco"],
+                "outcomes": {"client_pret": 1}, "client_ready_rate": 0.2},
+        "failures": {"lessons": 10, "issues": 20, "top": [
+            {"count": 12, "pct": 60, "label": "flux de données", "gap": False}
+        ]},
+        "repairs": {"pairs": 9, "outcome_linked": 0},
+        "delivery": {"builds": 4, "ready": 1, "drafts": 3},
+        "holdout_observations": 1,
+    }
+
+    report = pipeline.render_markdown(snapshot)
+
+    assert "5/6" in report
+    assert "20%" in report
+    assert "flux de données" in report
+    assert "Modèle par rôle" in report
+    assert "Holdout" in report
+    assert "Canary produit" in report

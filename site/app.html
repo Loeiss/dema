@@ -366,6 +366,23 @@ function tgChatIdSave(){
 }
 function refreshCredits(){ $('credits').textContent = fmt(credits); localStorage.credits = credits; }
 function spend(n){ credits = Math.max(0, credits - n); refreshCredits(); }
+function syncCreditsFromStorage(){
+  const raw=localStorage.getItem('credits'), stored=raw===null?credits:Number(raw);
+  if(Number.isFinite(stored) && stored>=0) credits=stored;
+  if($('credits')) $('credits').textContent=fmt(credits);
+  return credits;
+}
+function goToCredits(step){
+  // Le plan reste dans fluxo_wizard. Le paramètre de retour permet à la page de
+  // recharge de reprendre exactement ce parcours au lieu de laisser l'utilisateur
+  // sur un écran sans issue.
+  saveWizard({step:step||4, done:false});
+  location.href='credits.html?return=app.html';
+}
+window.addEventListener('focus', syncCreditsFromStorage);
+window.addEventListener('pageshow', syncCreditsFromStorage);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) syncCreditsFromStorage(); });
+window.addEventListener('storage', e=>{ if(e.key==='credits') syncCreditsFromStorage(); });
 refreshCredits();
 
 function show(n){
@@ -720,7 +737,8 @@ async function askQuestions(){
     saveWizard({step:3, done:false});
     return;
   }
-  if(credits<20){ toast('Crédits épuisés : rechargez pour créer une nouvelle automatisation.'); location.href='credits.html'; return; }
+  syncCreditsFromStorage();
+  if(credits<20){ toast('Crédits épuisés : rechargez pour créer une nouvelle automatisation.'); goToCredits(2); return; }
   show(3);
   $('qActions').hidden=true;   // « Voir le plan » n'apparaît que quand les questions sont là
   $('questions').innerHTML='<span class="spin"></span>Préparation des questions...';
@@ -1610,12 +1628,13 @@ function cutForNoCredits(job){
   if($('buildlog')) $('buildlog').innerHTML='<div class="notice" style="background:hsl(38 95% 92%)">'
     +'<b>⚡ Vous n\'avez plus de crédits.</b>'
     +'<div class="small" style="margin-top:4px">La construction s\'est arrêtée en cours de route. Rechargez pour la relancer et continuer à créer vos automatisations.</div>'
-    +'<button class="primary" style="margin-top:10px" onclick="location.href=\'credits.html\'">Mettre à niveau pour continuer</button></div>';
+    +'<button class="primary" style="margin-top:10px" onclick="goToCredits()">Mettre à niveau pour continuer</button></div>';
   addBubble('ai','Vos crédits sont épuisés, j\'ai dû arrêter la construction. Rechargez, puis relancez-la depuis le plan.');
 }
 
 async function build(){
-  if(credits<=0){ toast('Crédits épuisés : rechargez pour construire une nouvelle automatisation.'); location.href='credits.html'; return; }
+  syncCreditsFromStorage();
+  if(credits<=0){ toast('Crédits épuisés : rechargez pour construire une nouvelle automatisation.'); goToCredits(); return; }
   if(!window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
   // une AUTRE construction tourne encore ? On ne peut en suivre qu'une : on propose
   // d'annuler la première (vrai stop serveur) avant de lancer celle-ci

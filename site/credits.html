@@ -60,6 +60,7 @@
   <div style="text-align:center;margin-top:20px">
     <button onclick="topup()">Recharger des crédits</button>
     <button class="secondary" onclick="reset()">Réinitialiser (démo)</button>
+    <button class="secondary" id="resumeAfterCredits" onclick="resumeFlow()" hidden>Reprendre mon automatisation</button>
   </div>
 </div>
 
@@ -78,13 +79,17 @@
 if(!localStorage.fluxo_user){ location.href='connexion.html'; }
 const TOTAL = 8000;
 const bal = Math.max(0, +(localStorage.credits || TOTAL));
+const requestedReturn = new URLSearchParams(location.search).get('return') || '';
+const returnAfterCredits = /^app\.html(?:\?.*)?$/.test(requestedReturn) ? requestedReturn : '';
 const fmt = n => n.toLocaleString('fr-FR');
 document.getElementById('balance').textContent = fmt(bal);
 document.getElementById('navCredits').textContent = fmt(bal) + ' crédits';
 document.getElementById('fill').style.width = Math.round(100*bal/TOTAL) + '%';
 document.getElementById('ofTotal').textContent = fmt(bal) + ' sur ' + fmt(TOTAL) + ' crédits ce mois';
+if(returnAfterCredits) document.getElementById('resumeAfterCredits').hidden=false;
 function topup(){ toast('Le paiement sera disponible au lancement. En attente de la mise en ligne.'); }
-function reset(){ localStorage.credits = TOTAL; location.reload(); }
+function resumeFlow(){ location.href=returnAfterCredits || 'app.html'; }
+function reset(){ localStorage.credits = TOTAL; returnAfterCredits ? resumeFlow() : location.reload(); }
 </script>
 
 <script src="layout.js"></script>
