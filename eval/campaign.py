@@ -355,11 +355,18 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 job in cancelled_jobs and state["stop_reason"] == "budget_exhausted"
             )
         termination: str | None = "budget" if budget_cancelled else None
+        # Un brouillon quarantiné est un RÉSULTAT de benchmark (échec mesuré), pas une
+        # panne du serveur. Il doit être enregistré puis la campagne doit continuer.
+        # Seules les erreurs sans artefact téléchargeable arrêtent tout le lot.
+        measurable_draft = bool(
+            d.get("draft_available")
+            and (d.get("workflow") or {}).get("nodes")
+        )
         if termination is None and timed_out:
             termination = "timeout"
             with lock:
                 state["stop_reason"] = "failed"
-        elif termination is None and d.get("error"):
+        elif termination is None and d.get("error") and not measurable_draft:
             termination = "server"
             with lock:
                 state["stop_reason"] = "failed"
@@ -509,8 +516,10 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 verdict = "VERT"
             else:
                 verdict = f"{row['cfg']}cfg/{row['bad']}err/{row.get('prod', 0)}prod"
-            if row.get("aborted"):
+            if row.get("aborted") == "budget":
                 verdict = "ANNULÉ-BUDGET"
+            elif row.get("aborted"):
+                verdict = "ABANDONNÉ-" + str(row["aborted"]).upper()
             print(f"[{c['id']}] {row['secs']}s {credits}cr {row['nodes']}n -> "
                   f"{verdict} (cumul {state['spent']:.2f} €)", flush=True)
             _progress(status=("budget_exhausted" if row.get("aborted") else "case_done"),

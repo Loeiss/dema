@@ -275,6 +275,65 @@ def test_campaign_replaces_cost_snapshots_instead_of_adding_them(
     assert json.loads(results.read_text())["credits"] == 700
 
 
+def test_campaign_records_measurable_draft_and_continues_next_case(
+    tmp_path, monkeypatch
+):
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(
+        '{"id":"draft","prompt":"A","split":"dev"}\n'
+        '{"id":"ready","prompt":"B","split":"dev"}\n'
+    )
+    state = tmp_path / "state.json"
+    results = tmp_path / "results.jsonl"
+    builds = []
+    workflow = {
+        "nodes": [{"name": "Départ", "type": "n8n-nodes-base.manualTrigger",
+                   "parameters": {}}],
+        "connections": {},
+    }
+
+    def fake_post(path, obj, timeout=60):
+        del timeout
+        if path == "/api/build":
+            builds.append(obj["ask"])
+            return {"job": f"job{len(builds)}"}
+        if path == "/api/status" and obj["job"] == "job1":
+            return {
+                "done": True,
+                "error": "Brouillon disponible : une erreur reste.",
+                "draft_available": True,
+                "costs": {"total": 100},
+                "workflow": workflow,
+                "exec": [{"node": "Départ", "status": "error", "msg": "rouge"}],
+            }
+        if path == "/api/status" and obj["job"] == "job2":
+            return {
+                "done": True,
+                "costs": {"total": 100},
+                "workflow": workflow,
+                "exec": [{"node": "Départ", "status": "ok", "msg": "ok"}],
+            }
+        raise AssertionError((path, obj))
+
+    monkeypatch.setattr(campaign, "post", fake_post)
+    monkeypatch.setattr(campaign.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(campaign, "HERE", tmp_path)
+    campaign.run(
+        2.0,
+        False,
+        corpus_path=corpus,
+        state_path=state,
+        results_path=results,
+        split="dev",
+    )
+
+    rows = [json.loads(line) for line in results.read_text().splitlines()]
+    assert builds == ["A", "B"]
+    assert json.loads(state.read_text())["done"] == ["draft", "ready"]
+    assert "aborted" not in rows[0]
+    assert rows[0]["error"].startswith("Brouillon disponible")
+
+
 def test_campaign_family_contract_overrides_generic_false_positive():
     case = {
         "id": "strict",
