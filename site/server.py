@@ -5522,11 +5522,16 @@ _SERVICE_HINTS = {
     "agenda google": (".googlecalendar", "googleapis.com/calendar"),
     "google calendar": (".googlecalendar", "googleapis.com/calendar"),
     "calendly": ("calendly",),
+    # Les signatures préfixées par un point exigent le TYPE n8n natif. Un nœud
+    # HTTP simplement renommé « QuickBooks » ne couvre pas le contrat client.
     "quickbooks": (".quickbooks",),
     "shopify": (".shopify", "myshopify.com"),
     "woocommerce": ("woocommerce", "wc-api", "wc/v3"),
     "mailchimp": (".mailchimp", "api.mailchimp.com"),
+    "openai": (".openai", ".lmchatopenai", ".lmopenai"),
 }
+
+_NATIVE_REQUIRED_SERVICES = {"quickbooks", "quickbooksonline", "openai"}
 
 
 def _uncovered_services(ask_text: str, wf: dict) -> list:
@@ -5589,6 +5594,16 @@ def _generation_requirement_lines(checklist: dict) -> list[str]:
         lines.append("Intégrations explicitement demandées : " + ", ".join(services)
                      + ". Elles doivent avoir des nœuds réels, câblés et utiles ; "
                        "un outil générique ne les remplace pas.")
+        native = [
+            value for value in services
+            if re.sub(r"[^a-z0-9]", "", value.lower()) in _NATIVE_REQUIRED_SERVICES
+        ]
+        if native:
+            lines.append(
+                "Nœuds n8n NATIFS obligatoires pour : " + ", ".join(native)
+                + ". Interdit de les remplacer par HTTP Request ou par un autre "
+                  "fournisseur ; rattacher leurs credentials natifs."
+            )
     for shape in checklist.get("forme") or []:
         lines.append("Forme du contenu : " + str(shape))
     return lines

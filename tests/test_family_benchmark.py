@@ -205,6 +205,50 @@ def test_client_validator_rejects_named_service_replaced_by_generic_storage(
     assert all(row["verdict"] != "echec" for row in accepted["exigences"])
 
 
+def test_native_service_cannot_be_replaced_by_http_or_another_llm():
+    http_quickbooks = {"nodes": [
+        _node("Créer reçu QuickBooks", "n8n-nodes-base.httpRequest"),
+    ]}
+    verdict, proof = validator_client._service_ok(
+        "QuickBooks Online", http_quickbooks, []
+    )
+    assert verdict == "echec"
+    assert "non natif" in proof
+
+    native_quickbooks = {"nodes": [
+        _node("Créer reçu QuickBooks", "n8n-nodes-base.quickBooks"),
+    ]}
+    assert validator_client._service_ok(
+        "QuickBooks Online", native_quickbooks, []
+    )[0] == "conditionnel"
+
+    gemini = {"nodes": [
+        _node("Gemini - Générer", "@n8n/n8n-nodes-langchain.googleGemini"),
+    ]}
+    assert validator_client._service_ok("OpenAI", gemini, [])[0] == "echec"
+
+    openai = {"nodes": [
+        _node("OpenAI - Générer", "@n8n/n8n-nodes-langchain.openAi"),
+    ]}
+    assert validator_client._service_ok("OpenAI", openai, [])[0] == "conditionnel"
+
+
+def test_atomic_output_field_is_checked_deterministically(monkeypatch):
+    monkeypatch.setattr(
+        validator_client,
+        "gen_openrouter",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("le juge LLM ne doit pas être appelé")
+        ),
+    )
+    assert validator_client._forme_ok(
+        "Inclure le nom", "nom", "Nom: Jean Dupont | Budget: 2000 €"
+    ) == ("client_pret", "champ nom présent dans l'output réel")
+    assert validator_client._forme_ok(
+        "Inclure l'email", "email", "Nom: Jean Dupont"
+    )[0] == "echec"
+
+
 def test_campaign_cancels_at_observed_budget_and_stops_next_case(
     tmp_path, monkeypatch
 ):

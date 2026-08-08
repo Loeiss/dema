@@ -416,6 +416,22 @@ def test_named_integrations_are_required_before_first_generation():
     assert srv._uncovered_services(
         "Lis Gmail puis envoie le bilan à client@gmail.com", generic_crm
     ) == ["gmail"]
+    generic_http = {"nodes": [
+        {"name": "QuickBooks Online", "type": "n8n-nodes-base.httpRequest"},
+        {"name": "Gemini à la place d'OpenAI",
+         "type": "@n8n/n8n-nodes-langchain.googleGemini"},
+    ], "connections": {}}
+    assert srv._uncovered_services(
+        "Créer le reçu dans QuickBooks Online puis rédiger avec OpenAI", generic_http
+    ) == ["quickbooks", "openai"]
+
+    native = {"nodes": [
+        {"name": "QuickBooks", "type": "n8n-nodes-base.quickBooks"},
+        {"name": "OpenAI", "type": "@n8n/n8n-nodes-langchain.openAi"},
+    ], "connections": {}}
+    assert srv._uncovered_services(
+        "Créer le reçu dans QuickBooks Online puis rédiger avec OpenAI", native
+    ) == []
 
     requirements = srv._generation_requirement_lines({
         "canaux_sortie": ["email"],

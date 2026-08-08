@@ -110,10 +110,18 @@ _CANAL_NODES = {
 _SERVICE_ALIASES = {
     "salesforce": ("salesforce",), "hubspot": ("hubspot",),
     "pipedrive": ("pipedrive",), "quickbooks": ("quickbooks",),
+    "quickbooks online": ("quickbooks",),
     "xero": ("xero",), "calendly": ("calendly",),
     "shopify": ("shopify",), "woocommerce": ("woocommerce",),
     "zendesk": ("zendesk",), "airtable": ("airtable",),
     "google drive": ("googledrive",), "google sheets": ("googlesheets",),
+    "openai": ("openai", "lmchatopenai", "lmopenai"),
+}
+
+_NATIVE_SERVICE_SUFFIXES = {
+    "quickbooks": (".quickbooks",),
+    "quickbooks online": (".quickbooks",),
+    "openai": (".openai", ".lmchatopenai", ".lmopenai"),
 }
 
 
@@ -134,6 +142,14 @@ def _service_ok(service: str, wf: dict, exec_report: list) -> tuple[str, str]:
     ]
     if not nodes:
         return "echec", f"service demandé {service} absent du workflow livré"
+    native_suffixes = _NATIVE_SERVICE_SUFFIXES.get(service.lower())
+    if native_suffixes and not any(
+        (node.get("type") or "").lower().endswith(native_suffixes) for node in nodes
+    ):
+        return (
+            "echec",
+            f"service demandé {service} remplacé par un nœud générique/non natif",
+        )
     names = {node.get("name") for node in nodes}
     statuses = {entry.get("status") for entry in exec_report if entry.get("node") in names}
     if "error" in statuses or "crash" in statuses:
@@ -190,6 +206,18 @@ def _forme_ok(ask: str, exigence: str, output_reel: str,
               on_usage=None) -> tuple[str, str]:
     if not output_reel.strip():
         return "conditionnel", "output réel non collecté (canal hors fetchers)"
+    # Les noms de champs atomiques sont vérifiables sans LLM. Le juge sémantique a
+    # déjà déclaré « nom » absent alors que l'output contenait « Nom: Jean Dupont ».
+    # Fermer cette classe économise un appel et supprime ce faux négatif aléatoire.
+    atomic = _normalise_service(exigence)
+    if atomic in {
+        "nom", "email", "budget", "date", "message", "montant", "statut",
+        "telephone", "adresse",
+    }:
+        visible = _normalise_service(output_reel)
+        if atomic in visible:
+            return "client_pret", f"champ {exigence} présent dans l'output réel"
+        return "echec", f"champ {exigence} absent de l'output réel"
     try:
         raw, _ = gen_openrouter(
             _FORME_PROMPT.format(
