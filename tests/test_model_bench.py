@@ -46,15 +46,15 @@ def test_efficiency_profile_uses_paid_recent_candidates_with_price_fallbacks():
                for model in role)
 
 
-def test_muse_profile_compares_contributor_with_deepseek_0731_and_sonnet():
+def test_muse_profile_compares_openrouter_muse_with_deepseek_and_sonnet():
     expected = [
         "deepseek/deepseek-v4-flash-0731",
-        "muse-spark-1.2-contributor",
+        "meta/muse-spark-1.2",
         "anthropic/claude-sonnet-5",
     ]
     assert all(models == expected for models in model_bench.MUSE_CANDIDATES.values())
     assert model_bench.PRICES["deepseek/deepseek-v4-flash-0731"] == (0.09, 0.18)
-    assert model_bench.PRICES["muse-spark-1.2-contributor"] == (0.10, 0.20)
+    assert model_bench.PRICES["meta/muse-spark-1.2"] == (1.25, 4.25)
 
 
 def test_benchmark_calls_muse_on_direct_meta_contributor_route(monkeypatch):
@@ -93,6 +93,40 @@ def test_benchmark_calls_muse_on_direct_meta_contributor_route(monkeypatch):
     assert captured["body"]["max_completion_tokens"] == 16000
     assert "max_tokens" not in captured["body"]
     assert usages == [("muse-spark-1.2-contributor", 12, 3)]
+
+
+def test_gpt56_profile_covers_all_tiers_and_reasoning_efforts(monkeypatch, tmp_path):
+    expected = [
+        "openai/gpt-5.6-luna",
+        "openai/gpt-5.6-terra",
+        "openai/gpt-5.6-sol",
+    ]
+    assert all(models == expected for models in model_bench.GPT56_CANDIDATES.values())
+    calls: list[tuple[str, str | None]] = []
+
+    def fake_gen(_prompt, model, **kwargs):
+        calls.append((model, kwargs.get("reasoning_effort")))
+        usage = kwargs.get("on_usage")
+        if usage:
+            usage(model, 10, 2)
+        return '[{"q":"Quel fichier ?","opts":[]}]', 0.01
+
+    monkeypatch.setattr(model_bench, "gen_openrouter", fake_gen)
+    out = tmp_path / "gpt56.json"
+    model_bench.run(
+        ["questions"], str(out), models={"openai/gpt-5.6-luna"},
+        tasks_per_role=1, live_prices=False, profile="gpt56",
+        reasoning_efforts=["high", "max"],
+    )
+    rows = json.loads(out.read_text())
+    assert calls == [
+        ("openai/gpt-5.6-luna", "high"),
+        ("openai/gpt-5.6-luna", "max"),
+    ]
+    assert [row["reasoning_effort"] for row in rows] == ["high", "max"]
+    assert all(row["tokens"] == {
+        "input": 10, "output": 2, "reasoning": 0,
+    } for row in rows)
 
 
 def test_generation_scorer_rejects_malformed_connections_without_crashing():

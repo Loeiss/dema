@@ -1,0 +1,875 @@
+[
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 85,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 102,
+   "output": 2054,
+   "reasoning": 1034
+  },
+  "usd": 0.001243,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 15.9,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 15.9
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 85,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 102,
+   "output": 6901,
+   "reasoning": 5696
+  },
+  "usd": 0.004151,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 50.2,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 50.2
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 63.5,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 63.5,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 85,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 102,
+   "output": 3665,
+   "reasoning": 2157
+  },
+  "usd": 0.022092,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 32.0,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 32.0
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 85,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 102,
+   "output": 6630,
+   "reasoning": 5455
+  },
+  "usd": 0.039882,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 61.6,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 61.6
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 74.7,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 74.7,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 85,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 102,
+   "output": 3613,
+   "reasoning": 2070
+  },
+  "usd": 0.1089,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 58.3,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 58.3
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 85,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 102,
+   "output": 6719,
+   "reasoning": 5650
+  },
+  "usd": 0.20208,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 90.8,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 90.8
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 146.5,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 146.5,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 98,
+   "output": 947,
+   "reasoning": 516
+  },
+  "usd": 0.000578,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 7.1,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 7.1
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 98,
+   "output": 1716,
+   "reasoning": 1304
+  },
+  "usd": 0.001039,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 12.9,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 12.9
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 98,
+   "output": 4932,
+   "reasoning": 4509
+  },
+  "usd": 0.002969,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 30.7,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 30.7
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 98,
+   "output": 651,
+   "reasoning": 309
+  },
+  "usd": 0.004004,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 6.1,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 6.1
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 98,
+   "output": 923,
+   "reasoning": 510
+  },
+  "usd": 0.005636,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 11.1,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 11.1
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 98,
+   "output": 3008,
+   "reasoning": 2588
+  },
+  "usd": 0.018146,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 28.3,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 28.3
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 98,
+   "output": 650,
+   "reasoning": 267
+  },
+  "usd": 0.01999,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 8.4,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 8.4
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 98,
+   "output": 593,
+   "reasoning": 262
+  },
+  "usd": 0.01828,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 9.5,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 9.5
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 98,
+   "output": 2243,
+   "reasoning": 1846
+  },
+  "usd": 0.06778,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 44.1,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 44.1
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 94,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 175,
+   "output": 4752,
+   "reasoning": 2273
+  },
+  "usd": 0.002869,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 36.2,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 94,
+    "note": "36 lignes de contrat",
+    "secs": 36.2
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 65.8,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 65.8,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 64.4,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 64.4,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 94,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 175,
+   "output": 7413,
+   "reasoning": 4245
+  },
+  "usd": 0.044653,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 74.4,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 94,
+    "note": "36 lignes de contrat",
+    "secs": 74.4
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 87.4,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 87.4,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 83.9,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 83.9,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 175,
+   "output": 7130,
+   "reasoning": 4107
+  },
+  "usd": 0.214775,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 139.0,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 100,
+    "note": "56 lignes de contrat",
+    "secs": 139.0
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 155.7,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 155.7,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 0,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 0,
+   "output": 0,
+   "reasoning": 0
+  },
+  "usd": 0.0,
+  "price_source": "openrouter-live",
+  "cost_source": "catalog-estimate",
+  "secs": 144.9,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 0,
+    "note": "infrastructure: réponse vide ou timeout",
+    "secs": 144.9,
+    "unavailable": true
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 79,
+   "output": 59,
+   "reasoning": 41
+  },
+  "usd": 4.3e-05,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 8.5,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR ",
+    "secs": 8.5
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 79,
+   "output": 82,
+   "reasoning": 65
+  },
+  "usd": 5.7e-05,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 2.2,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR,",
+    "secs": 2.2
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 79,
+   "output": 141,
+   "reasoning": 120
+  },
+  "usd": 9.2e-05,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 2.9,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR ",
+    "secs": 2.9
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 79,
+   "output": 21,
+   "reasoning": 0
+  },
+  "usd": 0.000205,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 1.2,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR ",
+    "secs": 1.2
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 79,
+   "output": 57,
+   "reasoning": 36
+  },
+  "usd": 0.000421,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 2.1,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR ",
+    "secs": 2.1
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 79,
+   "output": 109,
+   "reasoning": 92
+  },
+  "usd": 0.000733,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 1.8,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR,",
+    "secs": 1.8
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 79,
+   "output": 19,
+   "reasoning": 0
+  },
+  "usd": 0.000965,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 1.4,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR ",
+    "secs": 1.4
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 79,
+   "output": 19,
+   "reasoning": 0
+  },
+  "usd": 0.000965,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 3.8,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR ",
+    "secs": 3.8
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 79,
+   "output": 19,
+   "reasoning": 0
+  },
+  "usd": 0.000965,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 1.2,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: NUMÉRO DE COMMANDE, TRANSPORTEUR ",
+    "secs": 1.2
+   }
+  ]
+ }
+]

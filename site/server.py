@@ -514,10 +514,10 @@ JOBS: dict[str, dict] = {}
 # secours Sonnet/Opus.
 FLASH = "deepseek/deepseek-v4-flash-0731"
 SONNET = "anthropic/claude-sonnet-5"
-# Muse est appelé directement chez Meta : la variante Contributor utilise le même
-# checkpoint 1.2, à tarif réduit, en échange de l'autorisation d'améliorer le modèle
-# avec les requêtes. Ne jamais lui transmettre de secret ou de donnée client brute.
-MUSE = "muse-spark-1.2-contributor"
+# Muse reste routé par OpenRouter tant que la variante Contributor n'a pas passé le
+# banc complet. Le modèle direct reste implémenté séparément pour un futur A/B explicite.
+MUSE = "meta/muse-spark-1.2"
+MUSE_CONTRIBUTOR = "muse-spark-1.2-contributor"
 # Kimi (Moonshot, 16/07/2026) : K2.7-Code = classe Sonnet en codage (~80 % SWE)
 # a 1/4 du prix ; K3 = quasi-Fable au prix de Sonnet, raisonnement natif.
 K27_CODE = "moonshotai/kimi-k2.7-code"
@@ -594,6 +594,7 @@ def _cheap_first_allowed(checklist: dict) -> bool:
 _OR_MAX_OUT = {
     FLASH: 16000,
     MUSE: 16000,
+    MUSE_CONTRIBUTOR: 16000,
     LAGUNA_S: 8000,  # un workflow de 28 nœuds validé tient en ~3 600 tokens
     SONNET: 32000,
     OPUS: 32000,
@@ -644,7 +645,7 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
     les jetons arriver -> progression réelle côté client. `on_tick(n_chars)` optionnel."""
     import ssl
     import urllib.request
-    is_meta = model == MUSE
+    is_meta = model == MUSE_CONTRIBUTOR
     key_name = "MODEL_API_KEY" if is_meta else "OPENROUTER_API_KEY"
     key = os.environ.get(key_name, "")
     if not key:
@@ -3750,7 +3751,8 @@ COST = {"gen": 240, "verif": 90, "fix": 70}  # par unité (ancien barème fixe, 
 # budget de campagne peut surestimer, jamais les compter au tarif Flash par accident.
 CR_PER_1K_OUT = {
     FLASH: 8,
-    MUSE: 9,
+    MUSE: 20,
+    MUSE_CONTRIBUTOR: 9,
     SONNET: 34,
     OPUS: 70,
     K27_CODE: 34,
@@ -3764,7 +3766,8 @@ CR_PER_NODE_VERIF = 3                               # exécution réelle d'un n�
 CR_BASE_PLAN = 20                                   # analyse + plan (forfait d'entrée)
 _MODEL_LABEL = {
     FLASH: "Rapide",
-    MUSE: "Spécialiste (Muse Contributor)",
+    MUSE: "Spécialiste (Muse via OpenRouter)",
+    MUSE_CONTRIBUTOR: "Spécialiste (Muse Contributor)",
     SONNET: "Renforcé (Sonnet)",
     OPUS: "Maximal (Opus)",
     K27_CODE: "Renforcé (Kimi Code)",
@@ -3779,7 +3782,8 @@ _MODEL_LABEL = {
 # de leurs fournisseurs ; les autres valeurs sont le snapshot du banc versionné.
 _USD_PER_M = {
     FLASH: (0.09, 0.18),
-    MUSE: (0.10, 0.20),
+    MUSE: (1.25, 4.25),
+    MUSE_CONTRIBUTOR: (0.10, 0.20),
     SONNET: (2.00, 10.00),
     OPUS: (5.00, 25.00),
     K27_CODE: (0.72, 3.50),
@@ -3796,7 +3800,7 @@ _USD_PER_M = {
 
 def _provider_for(model: str) -> str:
     """Return the billable provider route used by a model."""
-    return "meta-direct" if model == MUSE else "openrouter"
+    return "meta-direct" if model == MUSE_CONTRIBUTOR else "openrouter"
 
 
 def _provider_usd(model: str, pin: int, pout: int) -> float | None:
@@ -6214,14 +6218,6 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
     essai. Rigueur > rapidité (l'utilisateur préfère une boucle un peu plus longue mais sûre)."""
     j = JOBS[job]
     _begin_job_trace(job, "build", policy=policy)
-    if policy == "muse_roles_v1" and not os.environ.get("MODEL_API_KEY"):
-        j["costs"] = {"plan": 0, "gen": 0, "verif": 0, "fix": 0, "total": 0,
-                      "model_trace": [], "provider_usd_estimate": 0}
-        j["error"] = ("politique Muse indisponible : ajoutez MODEL_API_KEY dans "
-                      "le fichier .env puis redémarrez Fluxo")
-        j["done"] = True
-        _finish_job_trace(job, j, "build")
-        return
     _client_proof = None
     def log(m): j["log"] += m + "\n"
     try:

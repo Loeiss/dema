@@ -1,0 +1,110 @@
+[
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 75,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 351,
+   "output": 15334,
+   "reasoning": 5751
+  },
+  "usd": 0.009236,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 99.5,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 16.9
+   },
+   {
+    "task": "moyen",
+    "score": 85,
+    "note": "propre",
+    "secs": 45.7
+   },
+   {
+    "task": "gros",
+    "score": 54,
+    "note": "1 défaut(s) prod haut",
+    "secs": 36.9
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 85,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 351,
+   "output": 17397,
+   "reasoning": 7359
+  },
+  "usd": 0.104733,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 148.1,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 23.6
+   },
+   {
+    "task": "moyen",
+    "score": 85,
+    "note": "propre",
+    "secs": 46.0
+   },
+   {
+    "task": "gros",
+    "score": 85,
+    "note": "propre",
+    "secs": 78.5
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 85,
+  "reasoning_effort": "medium",
+  "tokens": {
+   "input": 351,
+   "output": 18120,
+   "reasoning": 6108
+  },
+  "usd": 0.545355,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 284.2,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 34.6
+   },
+   {
+    "task": "moyen",
+    "score": 85,
+    "note": "propre",
+    "secs": 112.3
+   },
+   {
+    "task": "gros",
+    "score": 85,
+    "note": "propre",
+    "secs": 137.3
+   }
+  ]
+ }
+]

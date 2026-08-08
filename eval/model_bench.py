@@ -62,7 +62,11 @@ def _write_results(out_path: str, results: list[dict]) -> None:
 # Snapshot refreshed from https://openrouter.ai/api/v1/models on 26/07/2026.
 PRICES = {
     "deepseek/deepseek-v4-flash-0731": (0.09, 0.18),
+    "meta/muse-spark-1.2": (1.25, 4.25),
     "muse-spark-1.2-contributor": (0.10, 0.20),
+    "openai/gpt-5.6-luna": (0.10, 0.60),
+    "openai/gpt-5.6-terra": (1.00, 6.00),
+    "openai/gpt-5.6-sol": (5.00, 30.00),
     "moonshotai/kimi-k2.5": (0.57, 2.85),
     "moonshotai/kimi-k2.7-code": (0.72, 3.50),
     "minimax/minimax-m3": (0.30, 1.20),
@@ -186,16 +190,28 @@ EFFICIENCY_CANDIDATES = {
 MUSE_CANDIDATES = {
     role: [
         "deepseek/deepseek-v4-flash-0731",
-        "muse-spark-1.2-contributor",
+        "meta/muse-spark-1.2",
         "anthropic/claude-sonnet-5",
     ]
     for role in ("generation", "code", "plan", "judge", "questions")
 }
 
+GPT56_CANDIDATES = {
+    role: [
+        "openai/gpt-5.6-luna",
+        "openai/gpt-5.6-terra",
+        "openai/gpt-5.6-sol",
+    ]
+    for role in ("generation", "code", "plan", "judge", "questions")
+}
+
+REASONING_EFFORTS = {"none", "low", "medium", "high", "xhigh", "max"}
+
 MODEL_PROFILES = {
     "current": CANDIDATES,
     "efficiency": EFFICIENCY_CANDIDATES,
     "muse": MUSE_CANDIDATES,
+    "gpt56": GPT56_CANDIDATES,
 }
 
 _GEN_SYS = (
@@ -401,7 +417,12 @@ def score_questions(raw: str) -> tuple[int, str]:
 def run(roles: list, out_path: str, models: set[str] | None = None,
         tasks_per_role: int = 0, live_prices: bool = True,
         timeout_s: int = 90, max_tokens: int = 12000,
-        profile: str = "current") -> None:
+        profile: str = "current",
+        reasoning_efforts: list[str] | None = None) -> None:
+    invalid_efforts = set(reasoning_efforts or []) - REASONING_EFFORTS
+    if invalid_efforts:
+        raise ValueError("niveaux de raisonnement inconnus : "
+                         + ", ".join(sorted(invalid_efforts)))
     prices, price_source = load_live_prices() if live_prices else (dict(PRICES), "snapshot-2026-07-26")
     candidate_map = MODEL_PROFILES[profile]
     results = []
@@ -410,68 +431,86 @@ def run(roles: list, out_path: str, models: set[str] | None = None,
         if models is not None:
             candidates = [model for model in candidates if model in models]
         for model in candidates:
-            cells = []
-            usage = {"pt": 0, "ct": 0}
+            efforts: list[str | None] = (
+                list(reasoning_efforts or ["medium"])
+                if model.startswith("openai/gpt-5.6-") else [None]
+            )
+            for effort in efforts:
+                cells = []
+                usage = {"pt": 0, "ct": 0, "rt": 0, "cost": 0.0}
 
-            def _on_usage(_m, pt, ct):
-                usage["pt"] += pt or 0
-                usage["ct"] += ct or 0
+                def _on_usage(_m, pt, ct):
+                    usage["pt"] += pt or 0
+                    usage["ct"] += ct or 0
 
-            tasks = {"generation": [(n, _GEN_SYS + "\n\n=== DEMANDE ===\n" + a, a)
+                def _on_usage_details(details):
+                    completion = details.get("completion_tokens_details") or {}
+                    usage["rt"] += int(completion.get("reasoning_tokens", 0) or 0)
+                    usage["cost"] += float(details.get("cost", 0) or 0)
+
+                tasks = {"generation": [(n, _GEN_SYS + "\n\n=== DEMANDE ===\n" + a, a)
                                     for n, a in GEN_TASKS],
                      "code": [(n, p, "") for n, p in CODE_TASKS],
                      "plan": [("mega", PLAN_TASK, "")],
                      "judge": [(n, _JUDGE_PROMPT.format(d=d), exp)
                                for n, d, exp in JUDGE_TASKS],
                      "questions": [("factures", QUESTIONS_TASK, "")]}[role]
-            if tasks_per_role:
-                tasks = tasks[:tasks_per_role]
-            for name, prompt, extra in tasks:
-                t0 = time.time()
-                try:
-                    raw, _ = gen_openrouter(
-                        prompt, model, on_usage=_on_usage, timeout_s=timeout_s,
-                        max_tokens=max_tokens, max_attempts=1,
-                    )
-                except Exception as e:  # noqa: BLE001
-                    cells.append({"task": name, "score": 0,
-                                  "note": f"API: {str(e)[:60]}", "secs": 0})
-                    continue
-                secs = round(time.time() - t0, 1)
-                if not raw.strip():
-                    cells.append({"task": name, "score": 0,
-                                  "note": "infrastructure: réponse vide ou timeout",
-                                  "secs": secs, "unavailable": True})
-                    continue
-                if role == "generation":
-                    sc, note = score_generation(raw, extra)
-                elif role == "code":
-                    sc, note = score_code(raw)
-                elif role == "plan":
-                    sc, note = score_plan(raw)
-                elif role == "judge":
-                    sc, note = score_judge(raw, extra)
-                else:
-                    sc, note = score_questions(raw)
-                cells.append({"task": name, "score": sc, "note": note[:90],
-                              "secs": secs})
-            pin, pout = prices.get(model, (1, 4))
-            usd = (usage["pt"] * pin + usage["ct"] * pout) / 1e6
-            avg = round(sum(c["score"] for c in cells) / max(1, len(cells)))
-            model_price_source = (
-                "meta-direct-contributor-2026-08-08"
-                if model == "muse-spark-1.2-contributor" else price_source
-            )
-            row = {"role": role, "model": model, "profile": profile, "avg": avg,
-                   "usd": round(usd, 6), "price_source": model_price_source,
-                   "secs": round(sum(c["secs"] for c in cells), 1), "cells": cells}
-            results.append(row)
-            _write_results(out_path, results)
-            print(f"[{role:>10}] {model:<32} score {avg:>3} | "
-                  f"{row['secs']:>5}s | ${usd:.4f}", flush=True)
-            for c in cells:
-                print(f"      - {c['task']:<10} {c['score']:>3}  {c['note']}",
-                      flush=True)
+                if tasks_per_role:
+                    tasks = tasks[:tasks_per_role]
+                for name, prompt, extra in tasks:
+                    t0 = time.time()
+                    try:
+                        raw, _ = gen_openrouter(
+                            prompt, model, on_usage=_on_usage, timeout_s=timeout_s,
+                            max_tokens=max_tokens, max_attempts=1,
+                            reasoning_effort=effort,
+                            on_usage_details=_on_usage_details,
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        cells.append({"task": name, "score": 0,
+                                      "note": f"API: {str(e)[:60]}", "secs": 0})
+                        continue
+                    secs = round(time.time() - t0, 1)
+                    if not raw.strip():
+                        cells.append({"task": name, "score": 0,
+                                      "note": "infrastructure: réponse vide ou timeout",
+                                      "secs": secs, "unavailable": True})
+                        continue
+                    if role == "generation":
+                        sc, note = score_generation(raw, extra)
+                    elif role == "code":
+                        sc, note = score_code(raw)
+                    elif role == "plan":
+                        sc, note = score_plan(raw)
+                    elif role == "judge":
+                        sc, note = score_judge(raw, extra)
+                    else:
+                        sc, note = score_questions(raw)
+                    cells.append({"task": name, "score": sc, "note": note[:90],
+                                  "secs": secs})
+                pin, pout = prices.get(model, (1, 4))
+                estimated_usd = (usage["pt"] * pin + usage["ct"] * pout) / 1e6
+                usd = usage["cost"] or estimated_usd
+                avg = round(sum(c["score"] for c in cells) / max(1, len(cells)))
+                model_price_source = (
+                    "meta-direct-contributor-2026-08-08"
+                    if model == "muse-spark-1.2-contributor" else price_source
+                )
+                row = {"role": role, "model": model, "profile": profile, "avg": avg,
+                       "reasoning_effort": effort,
+                       "tokens": {"input": usage["pt"], "output": usage["ct"],
+                                  "reasoning": usage["rt"]},
+                       "usd": round(usd, 6), "price_source": model_price_source,
+                       "cost_source": ("provider-usage" if usage["cost"] else
+                                       "catalog-estimate"),
+                       "secs": round(sum(c["secs"] for c in cells), 1), "cells": cells}
+                results.append(row)
+                _write_results(out_path, results)
+                print(f"[{role:>10}] {model:<28} {str(effort):<6} score {avg:>3} | "
+                      f"{row['secs']:>5}s | ${usd:.4f}", flush=True)
+                for c in cells:
+                    print(f"      - {c['task']:<10} {c['score']:>3}  {c['note']}",
+                          flush=True)
     _write_results(out_path, results)
     print(f"\nrésultats -> {out_path}")
 
@@ -484,7 +523,10 @@ if __name__ == "__main__":
                     help="liste limitée de modèles séparés par des virgules")
     ap.add_argument("--profile", choices=sorted(MODEL_PROFILES), default="current",
                     help=("current=candidats historiques, efficiency=modèles low-cost, "
-                          "muse=DeepSeek 0731 vs Muse Contributor vs Sonnet"))
+                          "muse=DeepSeek 0731 vs Muse OpenRouter vs Sonnet, "
+                          "gpt56=Luna vs Terra vs Sol"))
+    ap.add_argument("--reasoning-efforts", default="medium",
+                    help="niveaux GPT-5.6 séparés par des virgules (ex: medium,high,max)")
     ap.add_argument("--tasks-per-role", type=int, default=0,
                     help="0=toutes les épreuves, sinon plafond par rôle")
     ap.add_argument("--offline-prices", action="store_true",
@@ -495,7 +537,9 @@ if __name__ == "__main__":
                     help="plafond de sortie par appel (défaut: 12000)")
     a = ap.parse_args()
     selected = {m.strip() for m in a.models.split(",") if m.strip()} or None
+    efforts = [e.strip() for e in a.reasoning_efforts.split(",") if e.strip()]
     run([r.strip() for r in a.roles.split(",") if r.strip()], a.out,
         models=selected, tasks_per_role=max(0, a.tasks_per_role),
         live_prices=not a.offline_prices, timeout_s=max(1, a.timeout),
-        max_tokens=max(1, a.max_tokens), profile=a.profile)
+        max_tokens=max(1, a.max_tokens), profile=a.profile,
+        reasoning_efforts=efforts)

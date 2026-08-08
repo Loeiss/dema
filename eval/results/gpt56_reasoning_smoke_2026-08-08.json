@@ -1,0 +1,146 @@
+[
+ {
+  "role": "questions",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 77,
+   "output": 490,
+   "reasoning": 146
+  },
+  "usd": 0.000302,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 5.5,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "6 questions propres",
+    "secs": 5.5
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "openai/gpt-5.6-luna",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 77,
+   "output": 2571,
+   "reasoning": 2214
+  },
+  "usd": 0.00155,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 19.5,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "6 questions propres",
+    "secs": 19.5
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 77,
+   "output": 363,
+   "reasoning": 0
+  },
+  "usd": 0.002255,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 4.9,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "6 questions propres",
+    "secs": 4.9
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "openai/gpt-5.6-terra",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 77,
+   "output": 490,
+   "reasoning": 142
+  },
+  "usd": 0.003017,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 8.0,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "6 questions propres",
+    "secs": 8.0
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "high",
+  "tokens": {
+   "input": 77,
+   "output": 379,
+   "reasoning": 70
+  },
+  "usd": 0.011755,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 8.0,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "5 questions propres",
+    "secs": 8.0
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "openai/gpt-5.6-sol",
+  "profile": "gpt56",
+  "avg": 100,
+  "reasoning_effort": "max",
+  "tokens": {
+   "input": 77,
+   "output": 847,
+   "reasoning": 516
+  },
+  "usd": 0.025795,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 14.5,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "6 questions propres",
+    "secs": 14.5
+   }
+  ]
+ }
+]

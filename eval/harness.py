@@ -69,7 +69,9 @@ def gen_claude(prompt: str, model: str) -> str:
 
 def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None,
                    timeout_s: int = 120, max_tokens: int = 16000,
-                   max_attempts: int = 4) -> tuple[str, float]:
+                   max_attempts: int = 4,
+                   reasoning_effort: str | None = None,
+                   on_usage_details=None) -> tuple[str, float]:
     """OpenAI-compatible generation via OpenRouter or Meta Model API.
 
     Returns (text, latency_seconds) — latency matters: the speed thesis is that
@@ -86,7 +88,9 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None,
     body = json.dumps({
         "model": model,
         ("max_completion_tokens" if is_meta else "max_tokens"): max(1, max_tokens),
-        **({"reasoning": {"enabled": False}} if "deepseek" in model else {}),
+        **({"reasoning": {"effort": reasoning_effort}}
+           if reasoning_effort else
+           ({"reasoning": {"enabled": False}} if "deepseek" in model else {})),
         # le flag anti-thinking n'existe QUE pour DeepSeek (mesuré : Moonshot
         # renvoie 400 dessus — K3 = raisonnement toujours actif, K2.7 = sans)
         "messages": ([{"role": "system", "content": system}] if system else [])
@@ -122,6 +126,11 @@ def gen_openrouter(prompt: str, model: str, system: str = "", on_usage=None,
                 try:
                     on_usage(model, int(u.get("prompt_tokens", 0) or 0),
                              int(u.get("completion_tokens", 0) or 0))
+                except Exception:  # noqa: BLE001
+                    pass
+            if on_usage_details:
+                try:
+                    on_usage_details(d.get("usage") or {})
                 except Exception:  # noqa: BLE001
                     pass
             return text, time.time() - t0
