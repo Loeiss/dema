@@ -1,27 +1,110 @@
-{
-  "benchmark": "routing_generation_incumbents",
-  "date": "2026-08-08",
-  "model_policy": "same three generation prompts; no global averaging",
-  "results": [
-    {
-      "model": "deepseek/deepseek-v4-flash-0731",
-      "scores": {"simple": 54, "medium": 85, "hard": 54},
-      "elapsed_seconds": 71.4,
-      "estimated_usd": 0.001942
-    },
-    {
-      "model": "meta/muse-spark-1.2",
-      "scores": {"simple": 85, "medium": 0, "hard": 85},
-      "elapsed_seconds": 76.3,
-      "estimated_usd": 0.066943,
-      "notes": {"medium": "JSON illisible"}
-    },
-    {
-      "model": "anthropic/claude-sonnet-5",
-      "scores": {"simple": 85, "medium": 85, "hard": 0},
-      "elapsed_seconds": 178.7,
-      "estimated_usd": 0.20102,
-      "notes": {"hard": "JSON illisible"}
-    }
+[
+ {
+  "role": "generation",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "muse",
+  "avg": 64,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 379,
+   "output": 6748,
+   "reasoning": 0
+  },
+  "usd": 0.001942,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 71.4,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 54,
+    "note": "1 défaut(s) prod haut",
+    "secs": 5.4
+   },
+   {
+    "task": "moyen",
+    "score": 85,
+    "note": "propre",
+    "secs": 18.9
+   },
+   {
+    "task": "gros",
+    "score": 54,
+    "note": "1 défaut(s) prod haut",
+    "secs": 47.1
+   }
   ]
-}
+ },
+ {
+  "role": "generation",
+  "model": "meta/muse-spark-1.2",
+  "profile": "muse",
+  "avg": 57,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 348,
+   "output": 15658,
+   "reasoning": 8681
+  },
+  "usd": 0.066943,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 76.3,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 17.0
+   },
+   {
+    "task": "moyen",
+    "score": 0,
+    "note": "JSON de workflow illisible",
+    "secs": 26.1
+   },
+   {
+    "task": "gros",
+    "score": 85,
+    "note": "propre",
+    "secs": 33.2
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "anthropic/claude-sonnet-5",
+  "profile": "muse",
+  "avg": 57,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 590,
+   "output": 19984,
+   "reasoning": 1335
+  },
+  "usd": 0.20102,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 178.7,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 14.7
+   },
+   {
+    "task": "moyen",
+    "score": 85,
+    "note": "propre",
+    "secs": 54.3
+   },
+   {
+    "task": "gros",
+    "score": 0,
+    "note": "JSON de workflow illisible",
+    "secs": 109.7
+   }
+  ]
+ }
+]

@@ -138,36 +138,39 @@ def test_client_validator_reports_all_llm_usage(monkeypatch):
     assert len(usage) == 2
 
 
-def test_checklist_does_not_turn_email_address_into_gmail_requirement(monkeypatch):
+def test_checklist_does_not_turn_an_email_value_into_a_gmail_integration(
+    monkeypatch,
+):
+    def fake_gen(*_args, **_kwargs):
+        return (
+            '{"canaux_sortie":["slack"],"declencheur":"webhook",'
+            '"forme":[],"services_nommes":["Typeform","Slack",'
+            '"Google Sheets","Gmail","email"]}',
+            0.1,
+        )
+
+    monkeypatch.setattr(validator_client, "gen_openrouter", fake_gen)
+    result = validator_client.derive_checklist(
+        "À chaque réponse Typeform, prévenir Slack, écrire dans Google Sheets et "
+        "tester avec loeismaire435@gmail.com."
+    )
+    assert result["services_nommes"] == ["Typeform", "Slack", "Google Sheets"]
+
+
+def test_checklist_keeps_gmail_when_the_product_is_really_named(monkeypatch):
     monkeypatch.setattr(
         validator_client,
         "gen_openrouter",
         lambda *_args, **_kwargs: (
-            '{"canaux_sortie":["email"],"declencheur":"non_dit",'
-            '"forme":[],"services_nommes":["Gmail","email"]}',
-            0.0,
-        ),
-    )
-    checklist = validator_client.derive_checklist(
-        "Envoyer le récapitulatif à loeismaire435@gmail.com"
-    )
-    assert checklist["services_nommes"] == []
-
-
-def test_checklist_keeps_gmail_when_product_is_explicit(monkeypatch):
-    monkeypatch.setattr(
-        validator_client,
-        "gen_openrouter",
-        lambda *_args, **_kwargs: (
-            '{"canaux_sortie":["email"],"declencheur":"non_dit",'
+            '{"canaux_sortie":["email"],"declencheur":"recurrent",'
             '"forme":[],"services_nommes":["Gmail"]}',
-            0.0,
+            0.1,
         ),
     )
-    checklist = validator_client.derive_checklist(
-        "Lire les nouveaux messages dans Gmail puis envoyer un résumé"
+    result = validator_client.derive_checklist(
+        "Chaque matin, lire les nouveaux emails Gmail et envoyer un récapitulatif."
     )
-    assert checklist["services_nommes"] == ["Gmail"]
+    assert result["services_nommes"] == ["Gmail"]
 
 
 def test_client_validator_rejects_named_service_replaced_by_generic_storage(
