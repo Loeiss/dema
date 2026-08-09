@@ -34,9 +34,16 @@ FLUXO_OAUTH_TOKEN_ENCRYPTION_KEY=...
 Le premier flux était volontairement limité à **un pilote local**. Fluxo dispose
 maintenant de sessions serveur opaques (`HttpOnly`) et chaque nouvelle connexion
 Google est chiffrée puis rattachée à l'espace serveur de l'utilisateur ; aucun
-`user_id` issu de localStorage n'est accepté. Le raccordement automatique de ce
-jeton au credential n8n du bon tenant reste la prochaine étape : le bridge
-actuel ne doit pas être présenté comme du multi-tenant prêt à vendre.
+`user_id` issu de localStorage n'est accepté. Le bridge Google crée désormais
+les quatre credentials n8n natifs (Gmail, Sheets, Drive, Agenda) à partir du
+coffre du bon espace Fluxo. Chaque mapping porte un identifiant d'espace à sens
+unique, les nœuds Google sont réécrits vers ce mapping au déploiement, et un
+workflow ne peut être mis à jour que depuis son espace propriétaire.
+
+Cela protège la frontière Fluxo, mais ne transforme pas une instance n8n
+partagée en produit multi-tenant prêt à vendre : l'isolation d'infrastructure
+et la licence embedded restent à résoudre avec n8n avant d'accueillir des
+entreprises externes.
 
 ## Décision commerciale à obtenir avant implémentation
 
