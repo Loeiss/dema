@@ -2195,8 +2195,14 @@ def fix_notion_by_title(wf: dict, ask: str) -> int:
 
     Ordre : passe APRÈS fix_notion_database_page (qui a déjà remis la forme et enveloppé un
     databaseId nu en resourceLocator ; une valeur vide « » y survit et est remplie ici)."""
-    titres = _resource_titles(ask, ("notion", "page"))
-    titres = [t for t in titres if t]
+    # Une même demande peut citer un Typeform puis une base Notion. La fonction
+    # générique voit les deux titres dans la même phrase ; privilégier explicitement
+    # celui placé après « Notion » évite de chercher le formulaire dans Notion.
+    titres_notions = re.findall(
+        r"\bnotion\b[^«»]{0,80}«\s*([^»]{2,60})\s*»", ask or "", flags=re.I
+    )
+    titres = titres_notions + _resource_titles(ask, ("notion", "page"))
+    titres = list(dict.fromkeys(t.strip() for t in titres if t.strip()))
     if not titres:
         return 0
     conns = wf.setdefault("connections", {})
@@ -2283,7 +2289,9 @@ def fix_unconfigured_exception_alert(wf: dict) -> int:
         if not (node.get("type") or "").lower().endswith(".gmail"):
             continue
         p = node.get("parameters") or {}
-        if str(p.get("operation") or "").lower() != "send":
+        # Gmail v2 utilise ``send`` par défaut lorsque le champ operation est
+        # absent : les deux représentations doivent donc être réparées.
+        if str(p.get("operation") or "send").lower() != "send":
             continue
         recipient = p.get("sendTo")
         recipient_empty = recipient in (None, "") or (
@@ -2303,6 +2311,39 @@ def fix_unconfigured_exception_alert(wf: dict) -> int:
         node.pop("credentials", None)
         node["notesInFlow"] = (
             "Fluxo : alerte d'exception optionnelle neutralisée (aucun destinataire fourni)."
+        )
+        nfix += 1
+    return nfix
+
+
+def fix_safe_stop_as_noop(wf: dict) -> int:
+    """Convertit un arrêt de sûreté terminal en sortie n8n réussie.
+
+    Les workflows comptables/documents doivent refuser une donnée incomplète sans
+    exécuter l'action sensible. Un ``stopAndError`` après l'alerte satisfait la sûreté,
+    mais laisse au client une exécution rouge alors que le comportement attendu a bien eu
+    lieu. Seuls les arrêts dont le message prouve ce cas (donnée incomplète + aucune
+    écriture sensible) deviennent un passe-plat terminal.
+    """
+    nfix = 0
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".stopanderror"):
+            continue
+        p = node.get("parameters") or {}
+        text = f"{node.get('name') or ''} {p.get('errorMessage') or ''}".casefold()
+        has_incomplete = any(term in text for term in (
+            "incompl", "manquant", "incertain", "invalid", "invalide",
+        ))
+        has_safe_non_write = any(term in text for term in (
+            "aucun brouillon", "sans comptabilis", "non comptabilis", "sans écriture",
+        ))
+        if not (has_incomplete and has_safe_non_write):
+            continue
+        node["type"] = "n8n-nodes-base.noOp"
+        node["typeVersion"] = 1
+        node["parameters"] = {}
+        node["notesInFlow"] = (
+            "Fluxo : arrêt de sûreté confirmé ; aucune action sensible n'a été exécutée."
         )
         nfix += 1
     return nfix

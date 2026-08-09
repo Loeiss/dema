@@ -206,13 +206,15 @@ def test_notion_by_title():
 
     # Le titre humain parfois généré dans un sélecteur ``id`` doit être résolu,
     # comme le cas réel p06 « Requêtes », sans confondre avec un vrai identifiant.
-    ask5 = "Crée une page dans ma base Notion « Requêtes »"
+    ask5 = ("À chaque soumission de mon Typeform « Demande interne », crée une page "
+            "dans ma base Notion « Requêtes »")
     wf5 = {"nodes": [_n("Créer page", "n8n-nodes-base.notion",
         {"resource": "databasePage", "operation": "create",
          "databaseId": {"__rl": True, "mode": "id", "value": "Requêtes"}})],
         "connections": {}}
     assert idem_fix.fix_notion_by_title(wf5, ask5) == 1
     assert any(n["name"] == "Trouver Notion « Requêtes »" for n in wf5["nodes"])
+    assert not any(n["name"] == "Trouver Notion « Demande interne »" for n in wf5["nodes"])
     assert "notionId" in wf5["nodes"][0]["parameters"]["databaseId"]["value"]
 
     # 0-FP sur squelettes certifiés, MÊME avec un titre cité qui pourrait aimanter
@@ -304,6 +306,19 @@ def test_live_webhookify_retargets_removed_trigger_references():
         for row in normaliser["parameters"]["assignments"]["assignments"]
     ]
     assert any('$node["Fluxo Seed"]' in value for value in values)
+
+
+def test_live_webhookify_supplies_neutral_pdf_to_document_workflow():
+    """Le webhook de banc remplace Gmail/Drive sans perdre le binaire PDF attendu."""
+    import live_verify as lv
+
+    wf = {"nodes": [_n("Extraire PDF", "n8n-nodes-base.extractFromFile", {
+        "operation": "pdf", "binaryPropertyName": "data"})], "connections": {}}
+    lv._webhookify(wf, {"facture": "test"})
+    seed = next(n for n in wf["nodes"] if n["name"] == "Fluxo Seed")
+    code = seed["parameters"]["jsCode"]
+    assert '"mimeType": "application/pdf"' in code
+    assert '"fileName": "fluxo-banc.pdf"' in code
 
     # 0-FP sur corpus : détecté SSI httpRequest ET params mentionnant apify.com
     import glob
@@ -740,6 +755,16 @@ def test_notion_golden_fill():
     assert wf["nodes"][1]["parameters"]["databaseId"]["value"] == "abc123"  # intact
     assert "databaseId" not in wf["nodes"][2]["parameters"]          # pas inventé
 
+    named = {"nodes": [_n("Créer dans la base client", "n8n-nodes-base.notion", {
+        "resource": "databasePage", "operation": "create",
+        "databaseId": {"__rl": True, "mode": "id",
+                       "value": "={{ $('Id Notion « Requêtes »').first().json.notionId }}"},
+    })], "connections": {}}
+    named_needs = set()
+    lv._attach_golden(named, named_needs)
+    assert named["nodes"][0]["disabled"] is True
+    assert "Créer dans la base client" in named_needs
+
 
 def test_live_verify_reconciles_generic_hubspot_auth(monkeypatch):
     """A real HubSpot App Token must cover generic HubSpot HTTP nodes in the live gate."""
@@ -918,7 +943,7 @@ def test_unconfigured_exception_alert_becomes_noop_only_when_optional():
     """Une alerte d'exception sans canal ne doit pas bloquer la livraison entière."""
     wf = {"nodes": [
         _n("Alerter l'exception sûre", "n8n-nodes-base.gmail", {
-            "resource": "message", "operation": "send", "sendTo": "",
+            "resource": "message", "sendTo": "",
             "subject": "Erreur de traitement", "message": "Une exception est survenue",
         }, credentials={"gmailOAuth2": {"id": "stale"}}),
         _n("Envoyer le rapport", "n8n-nodes-base.gmail", {
@@ -931,6 +956,19 @@ def test_unconfigured_exception_alert_becomes_noop_only_when_optional():
     assert "credentials" not in wf["nodes"][0]
     assert wf["nodes"][1]["type"] == "n8n-nodes-base.gmail"
     assert idem_fix.fix_unconfigured_exception_alert(wf) == 0
+
+
+def test_safe_stop_becomes_clean_terminal_only_after_non_write_guard():
+    wf = {"nodes": [
+        _n("Stop erreur facture incomplète", "n8n-nodes-base.stopAndError", {
+            "errorMessage": "Extraction incomplète : aucun brouillon comptable créé."}),
+        _n("Stop erreur générique", "n8n-nodes-base.stopAndError", {
+            "errorMessage": "Erreur réseau inconnue"}),
+    ], "connections": {}}
+    assert idem_fix.fix_safe_stop_as_noop(wf) == 1
+    assert wf["nodes"][0]["type"] == "n8n-nodes-base.noOp"
+    assert wf["nodes"][1]["type"] == "n8n-nodes-base.stopAndError"
+    assert idem_fix.fix_safe_stop_as_noop(wf) == 0
 
 
 def test_resource_answers_reach_sheets_and_notion_without_title_cross_talk():
@@ -1558,6 +1596,11 @@ def test_runtime_substance_defects():
     rep5 = [{"node": "Analyser", "status": "ok", "sample": '{"x": "Valeur exemple"}'},
             {"node": "Envoyer", "status": "error", "sample": '{"x": "Valeur exemple"}'}]
     assert rsd(wf, rep5) == []
+
+    # Une sortie désactivée uniquement au banc (ressource client à connecter) est
+    # un passe-plat ; son item vide ne doit pas devenir un faux défaut de substance.
+    wf["nodes"][0]["disabled"] = True
+    assert rsd(wf, rep3) == []
 
 
 def test_missing_output_channel():

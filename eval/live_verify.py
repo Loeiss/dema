@@ -62,6 +62,39 @@ B = GOLDEN["n8n_url"].rstrip("/") + "/api/v1"
 _CRED_HINTS = ("credential", "authorization", "unauthorized", "no credentials",
                "credentials not set", "401", "invalid_auth", "not_authed")
 
+# PDF minimal valide, généré une fois pour le banc documentaire. Il ne contient aucune
+# donnée client et permet d'exercer réellement extractFromFile/Gemini sans envoyer de mail.
+_TEST_PDF_B64 = (
+    "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4K"
+    "ZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50"
+    "IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAv"
+    "TWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA0"
+    "IDAgUiA+PiA+PiAvQ29udGVudHMgNSAwIFI+PgpZW5kb2JqCg"
+    "NCAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9I"
+    "ZWx2ZXRpY2EgPj4KZW5kb2JqCjUgMCBvYmoKPDwgL0xlbmd0aCA1MSA+PgpzdHJlYW0K"
+    "QlQKL0YxIDI0IFRmCjEwMCA3MDAgVGQKKEZsdXhvIHRlc3QgaW52b2ljZSkgVGoKRVQK"
+    "ZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAw"
+    "MDAwMDAgMDAwMDAgbiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAw"
+    "IG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAw"
+    "MzExIDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFy"
+    "dHhyZWYKNDExCiUlRU9GCg=="
+).replace(" ", "")
+
+# Reassigné avec le flux xref correct : le bloc précédent reste lisible à côté du
+# commentaire historique, mais cette valeur est celle injectée au vrai extracteur.
+_TEST_PDF_B64 = (
+    "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIg"
+    "MCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBv"
+    "YmoKPDwgL1R5cGUgL1BhZ2UvUGFyZW50IDIgMCBSIC9NZWRpYUJveFswIDAgNjEyIDc5Ml0gL1Jlc291"
+    "cmNlcyA8PCAvRm9udCA8PCAvRjEgNCAwIFIgPj4gPj4gL0NvbnRlbnRzIDUgMCBSPj4KZW5kb2JqCjQg"
+    "MCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+"
+    "CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggNTEgPj4Kc3RyZWFtCkJUCi9GMSAyNCBUZgoxMDAgNzAw"
+    "IFRkCihGbHV4byB0ZXN0IGludm9pY2UpIFRqCkVUCmVuZHN0cmVhbQplbmRvYmoKeHJlZgowIDYKMDAw"
+    "MDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAw"
+    "MDAwMDExNSAwMDAwMCBuIAowMDAwMDAwMjQxIDAwMDAwIG4gCjAwMDAwMDAzMTEgMDAwMDAgbiAKdHJh"
+    "aWxlcgo8PCAvU2l6ZSA2IC9Sb290IDEgMCBSID4+CnN0YXJ0eHJlZgo0MTEKJSVFT0YK"
+)
+
 
 def _key() -> str:
     k = os.environ.get("N8N_API_KEY", "")
@@ -120,6 +153,16 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
         if value.startswith("=") or "{{" in value:
             return False
         return not value.startswith(prefix)
+
+    def _notion_title_resolver(v) -> bool:
+        """Whether a Notion parent is resolved from a client-named resource.
+
+        The resolver is the correct production configuration, but the golden account
+        cannot be expected to contain every customer base/page title. Running its write
+        with an empty lookup result produces a false red; it is an account boundary.
+        """
+        value = str(v.get("value") or "") if isinstance(v, dict) else str(v or "")
+        return "notionId" in value and (value.startswith("=") or "{{" in value)
 
     _test_email = res.get("testEmail", "")
     _http_services = {
@@ -330,6 +373,14 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                     and res.get("notionParentPageId"):
                 p["pageId"] = {"__rl": True, "mode": "id",
                                "value": res["notionParentPageId"]}
+            # Un id produit par « Trouver Notion « titre client » » est valide en
+            # production. Au banc, la ressource nommée n'existe généralement pas ;
+            # désactiver seulement l'écriture évite un faux rouge tout en déclarant
+            # honnêtement la connexion/base à confirmer.
+            if _notion_title_resolver(p.get("databaseId")) or _notion_title_resolver(
+                    p.get("pageId")):
+                n["disabled"] = True
+                needs_account.add(n.get("name", ""))
     return n_att
 
 
@@ -461,11 +512,29 @@ def _webhookify(wf: dict, seed: dict | None = None) -> str:
                        "responseMode": "responseNode" if _has_respond else "lastNode",
                        "options": {}}})
     seed = _seed_payload(wf) if seed is None else seed
+    # Les workflows documentaires partent normalement d'un Gmail/Drive qui fournit
+    # un PDF. Le webhook de banc remplace ce trigger : injecter un PDF neutre valide
+    # est indispensable pour tester le parseur plutôt que constater artificiellement
+    # « binary data absent ». On ne le fait que pour extractFromFile/pdf.
+    pdf_fields = {
+        str((node.get("parameters") or {}).get("binaryPropertyName") or "data")
+        for node in wf["nodes"]
+        if (node.get("type") or "").lower().endswith(".extractfromfile")
+        and str((node.get("parameters") or {}).get("operation") or "").lower() == "pdf"
+    }
+    binary_literal = ""
+    if pdf_fields:
+        binary = {
+            field: {"data": _TEST_PDF_B64, "mimeType": "application/pdf",
+                    "fileName": "fluxo-banc.pdf"}
+            for field in pdf_fields
+        }
+        binary_literal = ", binary: " + json.dumps(binary, ensure_ascii=False)
     wf["nodes"].insert(1, {
         "id": "fluxo-live-seed", "name": "Fluxo Seed",
         "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [-100, 0],
         "parameters": {"jsCode": "const seed = " + json.dumps(seed, ensure_ascii=False)
-                       + ";\nreturn [{json: {...seed, body: seed}}];"}})
+                       + ";\nreturn [{json: {...seed, body: seed}" + binary_literal + "}];"}})
     conns["Fluxo Live Webhook"] = {"main": [[{"node": "Fluxo Seed", "type": "main",
                                               "index": 0}]]}
     conns["Fluxo Seed"] = {"main": [[{"node": r, "type": "main", "index": 0}

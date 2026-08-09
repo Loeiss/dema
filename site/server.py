@@ -5362,6 +5362,7 @@ _fix_drive_download_binary_text = _fix_dg("fix_drive_download_binary_text")
 _fix_gemini_markdown_response_parser = _fix_dg("fix_gemini_markdown_response_parser")
 _fix_native_parameter_aliases = _fix_dg("fix_native_parameter_aliases")
 _fix_unconfigured_exception_alert = _fix_dg("fix_unconfigured_exception_alert")
+_fix_safe_stop_as_noop = _fix_dg("fix_safe_stop_as_noop")
 
 
 def _fix_dataflow(name):
@@ -5577,6 +5578,7 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_js_apostrophes, _fix_notion_database_page, _fix_gmail_get,
                _fix_gemini_model_id, _fix_native_parameter_aliases,
                _fix_unconfigured_exception_alert,
+               _fix_safe_stop_as_noop,
                _fix_gemini_pdf_binary_input,
                _fix_drive_download_binary_text,
                _fix_gemini_markdown_response_parser,

@@ -798,7 +798,11 @@ def runtime_substance_defects(wf: dict, nodes_report: list) -> list:
     - un jeton de placeholder dans le contenu livré ;
     - toutes les valeurs du livrable vides.
     Ne touche PAS au juge v1 (figé) : sortie = défauts prêt-pour-prod (sev haut)."""
-    types = {n.get("name"): (n.get("type") or "").lower()
+    # Les nœuds désactivés par le banc sont des frontières client (ressource ou
+    # credential absent du compte doré), pas des livraisons réellement exécutées.
+    # Leur passe-plat n8n peut produire un objet vide : ne pas le confondre avec un
+    # livrable vide du workflow de production.
+    types = {n.get("name"): "" if n.get("disabled") else (n.get("type") or "").lower()
              for n in wf.get("nodes") or []}
     out = []
     for r in nodes_report or []:
