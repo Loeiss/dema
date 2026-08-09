@@ -70,14 +70,38 @@ def _answers_for(ask: str, use_model: bool = False) -> str:
     res = _test_resources()
     slack_channel = res.get("slackChannelName") or "#general"
     if not use_model:
-        return (
-            f"Utiliser les ressources de test : canal Slack {slack_channel} ; classeur "
-            "Google Sheets « Fluxo Test » ; dossier Drive « Fluxo Test » ; email "
-            f"{res.get('testEmail', 'test@example.com')} ; toute action externe irréversible doit être contrôlée, "
-            "journalisée et routée vers une exception sûre si les données sont "
-            "insuffisantes. Si une ressource manque, créer un brouillon ou une alerte "
-            "explicite plutôt que d'inventer un identifiant."
+        # Une liste générique « Slack + Sheets + Drive » était interprétée par le
+        # moteur comme une EXIGENCE de sortie, même si le client ne les avait jamais
+        # demandés (p13 : Shopify -> Sheets s'est vu imposer Slack). Le client fictif
+        # ne fournit donc une valeur que pour les services explicitement cités ; la
+        # disponibilité des comptes est déjà injectée séparément par le serveur.
+        low = (ask or "").lower()
+        answers = [
+            "Ressources de test : n'utiliser que les services explicitement demandés "
+            "dans cette automatisation.",
+        ]
+        if "slack" in low:
+            answers.append(f"Canal Slack : {slack_channel}")
+        if "google sheet" in low or "google sheets" in low or "tableur" in low:
+            answers.append("Classeur Google Sheets : Fluxo Test")
+        if "google drive" in low or "drive" in low or "dossier" in low:
+            answers.append("Dossier Google Drive : Fluxo Test")
+        if "notion" in low:
+            name = res.get("notionDatabaseName") or "Fluxo Test"
+            answers.append(f"Base Notion : {name}")
+        if "airtable" in low:
+            base = res.get("airtableBaseName") or "Fluxo Test"
+            table = res.get("airtableTableName") or "Automatisations"
+            answers.append(f"Base Airtable : {base} ; table Airtable : {table}")
+        if any(word in low for word in ("gmail", "email", "e-mail")):
+            answers.append(f"Email de test : {res.get('testEmail', 'test@example.com')}")
+        if any(word in low for word in ("url", "site", "page", "scrape", "concurrent")):
+            answers.append("URL de test : https://72-60-88-134.sslip.io/credits.html")
+        answers.append(
+            "Ne pas inventer d'identifiant ni d'action irréversible : utiliser une "
+            "exception sûre si une valeur indispensable manque."
         )
+        return " ; ".join(answers)
     try:
         qs = post("/api/questions", {"ask": ask}).get("questions") or []
     except Exception:  # noqa: BLE001

@@ -97,7 +97,7 @@ def test_campaign_default_answers_have_no_hidden_intake_call(monkeypatch):
 
     monkeypatch.setattr(campaign, "post", unexpected_post)
     answer = campaign._answers_for("Automatise mes factures")
-    assert "ressources de test" in answer
+    assert "ressources de test" in answer.lower()
 
 
 def test_campaign_answers_use_provisioned_slack_channel(monkeypatch):
@@ -106,9 +106,18 @@ def test_campaign_answers_use_provisioned_slack_channel(monkeypatch):
         "slackChannelName": "nouveau-canal", "testEmail": "test@example.com",
     })
     answer = campaign._answers_for("Alerte Slack")
-    assert "canal Slack nouveau-canal" in answer
+    assert "Canal Slack : nouveau-canal" in answer
     assert "#general" not in answer
-    assert "routée vers une exception sûre" in answer
+    assert "exception sûre" in answer
+
+
+def test_campaign_answers_do_not_invent_a_slack_requirement(monkeypatch):
+    monkeypatch.setattr(campaign, "_test_resources", lambda: {
+        "slackChannelName": "nouveau-canal", "testEmail": "test@example.com",
+    })
+    answer = campaign._answers_for("Chaque soir, copie les commandes Shopify dans Google Sheets.")
+    assert "Slack" not in answer
+    assert "Google Sheets : Fluxo Test" in answer
 
 
 def test_client_validator_reports_all_llm_usage(monkeypatch):
