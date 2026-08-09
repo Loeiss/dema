@@ -77,6 +77,23 @@ def test_oauth_credential_types_map_to_their_consent_provider():
     assert oauth.provider_for_credential("unknown") is None
 
 
+def test_google_workspace_connection_is_bound_to_server_workspace(tmp_path, monkeypatch):
+    oauth = _oauth()
+    env = _google_env(oauth)
+    url = oauth.begin_google_workspace_connection("workspace-1", env, tmp_path)
+    from urllib.parse import parse_qs, urlparse
+    query = parse_qs(urlparse(url).query)
+    monkeypatch.setattr(oauth, "_exchange_google_code", lambda code, values: {
+        "access_token": "access", "refresh_token": "refresh", "expires_in": 3600,
+    })
+    assert oauth.complete_google_workspace_connection(
+        {"state": query["state"][0], "code": "google-code"}, env, tmp_path
+    ) == "workspace-1"
+    assert oauth.google_workspace_connected("workspace-1", tmp_path)
+    saved = (tmp_path / "oauth_google_workspace_connections.json").read_text(encoding="utf-8")
+    assert "access" not in saved and "refresh" not in saved
+
+
 def test_google_error_category_never_reflects_a_response_verbatim():
     oauth = _oauth()
     assert oauth._safe_google_error_category(b'{"error":"invalid_client"}') == "invalid_client"

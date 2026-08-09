@@ -1,9 +1,9 @@
-"""OAuth configuration plus a secure, local Google pilot connection flow.
+"""OAuth configuration plus secure Google connections for Fluxo workspaces.
 
-The Google flow is deliberately limited to one local pilot owner until Fluxo
-has real server-side user sessions and n8n's embedded tenancy is settled.  It
-never exposes a client secret or an access token to the browser, and refuses to
-persist tokens without application-level encryption.
+The legacy local-pilot helper remains for the existing managed-n8n smoke test.
+Customer connections are instead bound to a server-side workspace session. No
+client secret or access token is exposed to the browser, and token persistence
+always requires application-level encryption.
 """
 from __future__ import annotations
 
@@ -163,6 +163,22 @@ def begin_google_local_pilot(env: Mapping[str, str] | None = None,
     from localStorage before server authentication exists would permit tenant
     token mix-ups, so that feature is deferred rather than guessed.
     """
+    return _begin_google_connection("local_pilot", env, data_dir)
+
+
+def begin_google_workspace_connection(workspace_id: str,
+                                     env: Mapping[str, str] | None = None,
+                                     data_dir: pathlib.Path | None = None) -> str:
+    """Begin Google consent for an authenticated Fluxo workspace only."""
+    owner = str(workspace_id or "").strip()
+    if not owner or len(owner) > 128:
+        raise OAuthConfigurationError("Espace Fluxo invalide pour la connexion Google.")
+    return _begin_google_connection(f"workspace:{owner}", env, data_dir)
+
+
+def _begin_google_connection(owner: str, env: Mapping[str, str] | None = None,
+                             data_dir: pathlib.Path | None = None) -> str:
+    """Persist a one-time state bound to a server-owned connection owner."""
     values = _require_google_config(env)
     now = int(time.time())
     state = secrets.token_urlsafe(32)
@@ -170,7 +186,7 @@ def begin_google_local_pilot(env: Mapping[str, str] | None = None,
         pending = _load_pending_states(data_dir)
         _purge_expired_states(pending, now)
         pending[state] = {
-            "owner": "local_pilot", "expires_at": now + _STATE_TTL_SECONDS,
+            "owner": owner, "expires_at": now + _STATE_TTL_SECONDS,
         }
         _save_pending_states(pending, data_dir)
     params = {
@@ -188,6 +204,11 @@ def begin_google_local_pilot(env: Mapping[str, str] | None = None,
 
 def _vault_path(data_dir: pathlib.Path | None = None) -> pathlib.Path:
     return (data_dir or DATA) / "oauth_google_local_pilot.json"
+
+
+def _workspace_vault_path(data_dir: pathlib.Path | None = None) -> pathlib.Path:
+    """Return the encrypted, per-workspace Google connection vault path."""
+    return (data_dir or DATA) / "oauth_google_workspace_connections.json"
 
 
 def _atomic_write(path: pathlib.Path, content: str) -> None:
@@ -253,6 +274,42 @@ def complete_google_local_pilot(query: Mapping[str, str],
                                 env: Mapping[str, str] | None = None,
                                 data_dir: pathlib.Path | None = None) -> None:
     """Validate state, exchange Google code and encrypt the local pilot token."""
+    record, ciphertext = _complete_google_connection(query, env, data_dir)
+    if record["owner"] != "local_pilot":
+        raise OAuthConfigurationError("Cette autorisation Google n'appartient pas au pilote local.")
+    _atomic_write(_vault_path(data_dir), json.dumps({"v": 1, "ciphertext": ciphertext}) + "\n")
+
+
+def complete_google_workspace_connection(query: Mapping[str, str],
+                                         env: Mapping[str, str] | None = None,
+                                         data_dir: pathlib.Path | None = None) -> str:
+    """Complete consent and persist a token encrypted under its workspace owner.
+
+    The caller gets only the workspace identifier.  The token stays encrypted
+    and is never returned to HTTP handlers or browser JavaScript.
+    """
+    record, ciphertext = _complete_google_connection(query, env, data_dir)
+    owner = str(record.get("owner") or "")
+    if not owner.startswith("workspace:"):
+        raise OAuthConfigurationError("Cette autorisation Google n'appartient pas à un espace Fluxo.")
+    workspace_id = owner.split(":", 1)[1]
+    path = _workspace_vault_path(data_dir)
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        stored = {"v": 1, "connections": {}}
+    connections = stored.get("connections") if isinstance(stored, dict) else None
+    if not isinstance(connections, dict):
+        connections = {}
+    connections[workspace_id] = {"ciphertext": ciphertext}
+    _atomic_write(path, json.dumps({"v": 1, "connections": connections}, separators=(",", ":")) + "\n")
+    return workspace_id
+
+
+def _complete_google_connection(query: Mapping[str, str],
+                                env: Mapping[str, str] | None = None,
+                                data_dir: pathlib.Path | None = None) -> tuple[dict[str, Any], str]:
+    """Validate state, exchange code and encrypt a token for an opaque owner."""
     values = _require_google_config(env)
     if query.get("error"):
         raise OAuthConfigurationError("Autorisation Google refusée ou annulée.")
@@ -273,7 +330,7 @@ def complete_google_local_pilot(query: Mapping[str, str],
         "connected_at": int(time.time()), "token": token,
     }, separators=(",", ":")).encode("utf-8")
     ciphertext = _fernet(values).encrypt(plaintext).decode("ascii")
-    _atomic_write(_vault_path(data_dir), json.dumps({"v": 1, "ciphertext": ciphertext}) + "\n")
+    return record, ciphertext
 
 
 def google_local_pilot_connected(data_dir: pathlib.Path | None = None) -> bool:
@@ -281,6 +338,17 @@ def google_local_pilot_connected(data_dir: pathlib.Path | None = None) -> bool:
     path = _vault_path(data_dir)
     try:
         return bool(json.loads(path.read_text(encoding="utf-8")).get("ciphertext"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def google_workspace_connected(workspace_id: str,
+                               data_dir: pathlib.Path | None = None) -> bool:
+    """Return whether an encrypted Google connection exists for one workspace."""
+    try:
+        raw = json.loads(_workspace_vault_path(data_dir).read_text(encoding="utf-8"))
+        connection = (raw.get("connections") or {}).get(str(workspace_id))
+        return bool(isinstance(connection, dict) and connection.get("ciphertext"))
     except Exception:  # noqa: BLE001
         return False
 

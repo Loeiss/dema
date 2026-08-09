@@ -1,4 +1,8 @@
 .env
+# États locaux de sécurité : sessions, tokens OAuth chiffrés, journaux SQLite.
+# Ils ne doivent jamais entrer dans Git, même chiffrés.
+data/fluxo_identity.sqlite3*
+data/oauth_google_workspace_connections.json
 sandbox/
 # clés et identifiants de test — jamais dans le dépôt
 outputs/

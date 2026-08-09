@@ -64,7 +64,12 @@ from telemetry import config_issues  # noqa: E402
 from oauth import (OAuthConfigurationError, begin_google_local_pilot,  # noqa: E402
                    complete_google_local_pilot, provider_for_credential,
                    public_oauth_status, google_local_pilot_connected,
-                   google_local_pilot_n8n_credential_data)
+                   google_local_pilot_n8n_credential_data,
+                   begin_google_workspace_connection,
+                   complete_google_workspace_connection)
+from identity import (IdentityError, SESSION_COOKIE, current_session,  # noqa: E402
+                      expired_session_cookie, login_google, logout,
+                      session_cookie)
 
 
 # champs internes de n8n : NE JAMAIS les montrer à l'utilisateur (ce sont des rouages)
@@ -8065,6 +8070,14 @@ _JOB_STATUS_FIELDS = (
 )
 
 
+def _workspace_job(job_id: str, workspace_id: str) -> dict | None:
+    """Return a job only when it belongs to the current server workspace."""
+    job = JOBS.get(str(job_id or ""))
+    if job is None or job.get("workspace_id") != str(workspace_id):
+        return None
+    return job
+
+
 def _job_status_payload(job: dict) -> dict:
     """Return the public, serializable state consumed by the build screen.
 
@@ -8077,13 +8090,35 @@ def _job_status_payload(job: dict) -> dict:
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
-    def _send(self, obj, ctype="application/json", code=200):
+    def _send(self, obj, ctype="application/json", code=200, headers=None):
         body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(str(name), str(value))
         self.end_headers()
         self.wfile.write(body)
+
+    def _session(self):
+        """Resolve the HttpOnly Fluxo session; never read browser localStorage."""
+        from http.cookies import SimpleCookie
+        try:
+            cookies = SimpleCookie(self.headers.get("Cookie", ""))
+            session = cookies.get(SESSION_COOKIE)
+            return current_session(session.value if session else "")
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _is_local_request(self) -> bool:
+        """Allow first pilot registration only on the directly local server."""
+        host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
+        return host in {"localhost", "127.0.0.1", "::1"}
+
+    @staticmethod
+    def _auth_config() -> dict:
+        """Expose only the public Google client ID required by Google Identity."""
+        return {"google_client_id": str(os.environ.get("FLUXO_OAUTH_GOOGLE_CLIENT_ID") or "")}
 
     def _redirect(self, location: str) -> None:
         """Redirect only to the fixed Google consent endpoint created by the server."""
@@ -8108,9 +8143,21 @@ class H(BaseHTTPRequestHandler):
         import urllib.parse
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        if path == "/api/auth/config":
+            self._send(self._auth_config())
+            return
+        if path == "/api/auth/me":
+            session = self._session()
+            self._send({"authenticated": bool(session), "account": session})
+            return
         if path == "/api/oauth/google/start":
+            session = self._session()
+            if not session:
+                self._oauth_page("Connexion Fluxo requise",
+                                 "Connectez-vous à Fluxo avant de connecter Google.", 401)
+                return
             try:
-                self._redirect(begin_google_local_pilot())
+                self._redirect(begin_google_workspace_connection(session["workspace_id"]))
             except OAuthConfigurationError as exc:
                 self._oauth_page("Connexion Google indisponible", str(exc), 503)
             return
@@ -8118,11 +8165,11 @@ class H(BaseHTTPRequestHandler):
             query = {key: values[0] for key, values in
                      urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
             try:
-                complete_google_local_pilot(query)
+                complete_google_workspace_connection(query)
             except OAuthConfigurationError as exc:
                 self._oauth_page("Connexion Google non terminée", str(exc), 400)
             else:
-                self._oauth_page("Compte Google connecté", "La connexion pilote a été chiffrée côté Fluxo.")
+                self._oauth_page("Compte Google connecté", "La connexion a été chiffrée et liée à votre espace Fluxo.")
             return
         if path == "/": path = "/index.html"
         f = SITE / path.lstrip("/")
@@ -8137,6 +8184,9 @@ class H(BaseHTTPRequestHandler):
     def _handle_transcribe(self, n):
         """Dictée vocale : audio brut -> Whisper -> {"ok":true,"text":…}. Appel payant,
         protégé par _rate_check (et le basic-auth global). lang lu dans ?lang=fr."""
+        if not self._session():
+            self._send({"ok": False, "error": "connexion Fluxo requise"}, code=401)
+            return
         audio = self.rfile.read(n) if n else b""
         xff = self.headers.get("X-Forwarded-For")
         ip = (xff.split(",")[0].strip() if xff else self.client_address[0])
@@ -8169,6 +8219,15 @@ class H(BaseHTTPRequestHandler):
             return
         body = json.loads(self.rfile.read(n) or "{}")
         p = self.path
+        # Toutes les routes métier sont privées.  Avant cette garde, un simple
+        # appel HTTP public pouvait dépenser des modèles ou piloter n8n.
+        public_routes = {"/api/auth/google", "/api/auth/logout"}
+        session = None
+        if p not in public_routes:
+            session = self._session()
+            if not session:
+                self._send({"error": "connexion Fluxo requise"}, code=401)
+                return
         # GARDE ANTI-ABUS : limite les endpoints qui coûtent un appel LLM
         if p in _EXPENSIVE:
             xff = self.headers.get("X-Forwarded-For")
@@ -8178,7 +8237,20 @@ class H(BaseHTTPRequestHandler):
                 self._send({"error": msg}, code=429)
                 return
         try:
-            if p == "/api/profile":
+            if p == "/api/auth/google":
+                token, account = login_google(
+                    str(body.get("credential") or ""), local_request=self._is_local_request()
+                )
+                self._send({"ok": True, "account": account}, headers={
+                    "Set-Cookie": session_cookie(token), "Cache-Control": "no-store",
+                })
+            elif p == "/api/auth/logout":
+                from http.cookies import SimpleCookie
+                cookies = SimpleCookie(self.headers.get("Cookie", ""))
+                session = cookies.get(SESSION_COOKIE)
+                logout(session.value if session else "")
+                self._send({"ok": True}, headers={"Set-Cookie": expired_session_cookie()})
+            elif p == "/api/profile":
                 self._send({"questions": PROFILE_QUESTIONS})
             elif p == "/api/oauth/status":
                 self._send(public_oauth_status())
@@ -8248,7 +8320,8 @@ class H(BaseHTTPRequestHandler):
                 job = _new_job_id("job")
                 JOBS[job] = {"log": "Démarrage de l'usine...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
-                             "exec": [], "deliverable": False}
+                             "exec": [], "deliverable": False,
+                             "workspace_id": session["workspace_id"]}
                 _cn8n = None
                 if body.get("n8n_url") and body.get("api_key"):
                     _cn8n = {"url": body["n8n_url"], "key": body["api_key"]}
@@ -8262,7 +8335,8 @@ class H(BaseHTTPRequestHandler):
                 job = _new_job_id("repair")
                 JOBS[job] = {"log": "Analyse de l'automatisation...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
-                             "exec": [], "live": None}
+                             "exec": [], "live": None,
+                             "workspace_id": session["workspace_id"]}
                 n8n = None
                 if body.get("n8n_url") and body.get("id"):
                     n8n = {"url": body["n8n_url"], "key": body.get("api_key", ""),
@@ -8272,7 +8346,7 @@ class H(BaseHTTPRequestHandler):
                     body.get("sources") or [], n8n), daemon=True).start()
                 self._send({"job": job})
             elif p == "/api/status":
-                j = JOBS.get(body["job"])
+                j = _workspace_job(body.get("job", ""), session["workspace_id"])
                 if j is None:
                     # JOB INCONNU = le serveur a redémarré pendant la construction (les
                     # jobs vivent en mémoire). Sans ça, le front tourne À L'INFINI sur un
@@ -8292,7 +8366,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/cancel":
                 # ARRÊT RÉEL d'un build (le front n'abandonnait que le suivi — tokens
                 # gaspillés). Coopératif : la boucle vérifie le drapeau à chaque étape.
-                _jc = JOBS.get(body.get("job") or "")
+                _jc = _workspace_job(body.get("job") or "", session["workspace_id"])
                 if _jc is None:
                     self._send({"ok": False, "error": "job inconnu"})
                 else:
@@ -8476,7 +8550,8 @@ class H(BaseHTTPRequestHandler):
                 job = _new_job_id("mod")
                 JOBS[job] = {"log": "Démarrage de la modification...\n",
                              "done": False, "costs": None, "workflow": {},
-                             "modules": [], "guide": ""}
+                             "modules": [], "guide": "",
+                             "workspace_id": session["workspace_id"]}
                 _kn = body.get("known") or {}
                 _ans = body.get("answers", "")
                 if _kn.get("email") and "@" not in (_ans + body.get("instruction", "")):
@@ -8488,7 +8563,11 @@ class H(BaseHTTPRequestHandler):
                     _ans), daemon=True).start()
                 self._send({"job": job})
             elif p == "/api/deploy":
-                j = JOBS.get(body.get("job"), {})
+                j = (_workspace_job(body.get("job", ""), session["workspace_id"])
+                     if body.get("job") else {})
+                if body.get("job") and j is None:
+                    self._send({"ok": False, "error": "job introuvable dans cet espace"}, code=404)
+                    return
                 if body.get("job") and j.get("deliverable") is False:
                     self._send({"ok": False, "error":
                                 "déploiement refusé : ce build n'a pas franchi la "
@@ -8504,7 +8583,11 @@ class H(BaseHTTPRequestHandler):
                 # Same delivery gate as the normal endpoint, but the n8n authority
                 # stays server-side.  The browser cannot learn the n8n API key or its
                 # editor URL in this mode.
-                j = JOBS.get(body.get("job"), {})
+                j = (_workspace_job(body.get("job", ""), session["workspace_id"])
+                     if body.get("job") else {})
+                if body.get("job") and j is None:
+                    self._send({"ok": False, "error": "job introuvable dans cet espace"}, code=404)
+                    return
                 if body.get("job") and j.get("deliverable") is False:
                     self._send({"ok": False, "error":
                                 "déploiement refusé : ce build n'a pas franchi la "
@@ -8545,6 +8628,8 @@ class H(BaseHTTPRequestHandler):
                     self._send({key: value for key, value in deployed.items() if key != "editor"})
             else:
                 self._send({"error": "route inconnue"}, code=404)
+        except IdentityError as e:
+            self._send({"error": str(e)}, code=401)
         except Exception as e:  # noqa: BLE001
             self._send({"error": str(e)[:200]}, code=500)
 

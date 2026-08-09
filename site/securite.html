@@ -21,8 +21,8 @@
   <p class="muted" style="margin-bottom:30px">Trois garanties d'architecture. Ce ne sont pas des promesses, c'est la façon dont le système est construit.</p>
 
   <div class="card">
-    <h3>1. Vos accès ne passent jamais chez nous</h3>
-    <p class="muted">Vos mots de passe, clés et connexions (Google, Slack, votre CRM...) sont stockés chiffrés dans <b>votre</b> espace n8n, chez vous. Nous livrons la structure de l'automatisation, jamais nous ne voyons ni ne stockons vos identifiants. Quand vous cliquez « Autoriser » dans une fenêtre Google, c'est Google qui vous parle, pas nous.</p>
+    <h3>1. Vos connexions restent isolées</h3>
+    <p class="muted">Dans le mode géré Fluxo, l'autorisation OAuth est donnée directement dans la fenêtre officielle du fournisseur. Le jeton est chiffré côté serveur et le credential natif correspondant est chiffré dans l'espace n8n géré. Ni le jeton ni le secret OAuth ne sont renvoyés au navigateur. Dans le mode « votre n8n », les credentials restent uniquement dans votre instance n8n.</p>
   </div>
 
   <div class="card">
