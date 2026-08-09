@@ -72,6 +72,51 @@ def test_hard_red_blocks_delivery_but_oauth_and_antibot_are_confirmations():
     assert [x["node"] for x in blocked["hard_errors"]] == ["Transformer"]
 
 
+def test_native_delivery_contracts_run_before_the_live_import():
+    """Regression p06/p13/p67: deterministic native fixes cannot run too late."""
+    srv = _server()
+    wf = {"nodes": [
+        {"name": "Créer dans Notion", "type": "n8n-nodes-base.notion",
+         "typeVersion": 2.2, "position": [0, 0], "parameters": {
+             "resource": "databasePage", "operation": "create",
+             "databaseId": {"__rl": True, "mode": "id", "value": "Requêtes"},
+             "propertiesUi": {"propertyValues": []},
+         }},
+        {"name": "Alerter l'exception", "type": "n8n-nodes-base.gmail",
+         "parameters": {"sendTo": "", "subject": "Alerte erreur",
+                        "message": "Exception sans écriture"}},
+        {"name": "Router", "type": "n8n-nodes-base.switch", "parameters": {
+            "mode": "rules", "rules": {"values": [
+                {"value1": "={{ $json.score }}", "operation": "largerEqual", "value2": 80}
+            ]}, "options": {}}},
+    ], "connections": {}}
+
+    changed = srv._enforce_native_delivery_contracts(
+        wf, "Crée une page dans ma base Notion « Requêtes »", ""
+    )
+
+    assert changed == 3
+    notion = wf["nodes"][0]["parameters"]["databaseId"]["value"]
+    assert "Id Notion « Requêtes »" in notion
+    assert wf["nodes"][1]["type"] == "n8n-nodes-base.noOp"
+    rules = wf["nodes"][2]["parameters"]["rules"]["values"]
+    assert "conditions" in rules[0]
+    assert srv._enforce_native_delivery_contracts(
+        wf, "Crée une page dans ma base Notion « Requêtes »", ""
+    ) == 0
+
+
+def test_safe_stop_is_green_before_live_test_when_it_proves_no_sensitive_write():
+    srv = _server()
+    wf = {"nodes": [{
+        "name": "Stop - données incomplètes", "type": "n8n-nodes-base.stopAndError",
+        "parameters": {"errorMessage": "Donnée incomplète : aucun brouillon créé, sans écriture."},
+    }], "connections": {}}
+
+    assert srv._enforce_native_delivery_contracts(wf) == 1
+    assert wf["nodes"][0]["type"] == "n8n-nodes-base.noOp"
+
+
 def test_missing_or_failed_bench_is_an_incident_not_a_soft_gate(monkeypatch):
     srv = _server()
     monkeypatch.delenv("N8N_API_KEY", raising=False)

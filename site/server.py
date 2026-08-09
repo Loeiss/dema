@@ -5671,6 +5671,40 @@ def _deterministic_reheal(wf: dict) -> int:
     return n
 
 
+def _enforce_native_delivery_contracts(wf: dict, ask: str = "", answers: str = "",
+                                       log=lambda _m: None) -> int:
+    """Close native-node contracts before the first n8n import.
+
+    These corrections used to run only after an attempted live import.  That made a
+    named Notion database and an optional empty exception alert appear as a hard n8n
+    failure, even though both have deterministic, safe handling.  They must happen
+    *before* the sandbox, otherwise the live oracle cannot validate the repaired graph.
+    """
+    changed = 0
+    if _fix_notion_database_page(wf):
+        changed += 1
+        log("Contrat Notion normalisé (databasePage + resourceLocator + propriétés).")
+    try:
+        from idem_fix import (fix_notion_by_title, fix_safe_stop_as_noop,
+                              fix_unconfigured_exception_alert)
+        context = f"{ask}\n{answers}"
+        if fix_notion_by_title(wf, context):
+            changed += 1
+            log("Base/page Notion citée : résolution par titre câblée avant le banc.")
+        if fix_unconfigured_exception_alert(wf):
+            changed += 1
+            log("Alerte d'exception optionnelle sans destinataire neutralisée avant le banc.")
+        if fix_safe_stop_as_noop(wf):
+            changed += 1
+            log("Arrêt de sûreté terminal converti en sortie verte avant le banc.")
+    except Exception:  # noqa: BLE001
+        pass
+    if _fix_switch_rules_schema(wf):
+        changed += 1
+        log("Contrat Switch normalisé avant import n8n.")
+    return changed
+
+
 # service NOMMÉ dans la demande -> signatures qui prouvent sa présence dans le graphe
 _SERVICE_HINTS = {
     "stripe": (".stripe", "api.stripe.com"),
@@ -6145,6 +6179,7 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
         log("Écriture Sheets fiabilisée (auto-mapping des colonnes, lecture des en-têtes en direct).")
     if _fix_stale_year(wf):
         log("Année en dur remplacée par l'année courante dynamique (ne périme jamais).")
+    _enforce_native_delivery_contracts(wf, ask, answers, log)
     nexpr = _fix_expression_prefix(wf)
     if nexpr:
         log(f"{nexpr} expression(s) préfixée(s) '=' (sinon n8n les traiterait en texte).")
@@ -7330,13 +7365,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         "(trouvé chez vous au déploiement).")
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                from idem_fix import fix_notion_by_title
-                if fix_notion_by_title(wf, f"{ask}\n{answers}"):
-                    log("Base/page Notion citée dans la demande : recherche par titre "
-                        "câblée (databaseId/pageId résolu chez vous au déploiement).")
-            except Exception:  # noqa: BLE001
-                pass
+            _enforce_native_delivery_contracts(wf, ask, answers, log)
             # TEST À BLANC AUTOMATIQUE chez le client connecté (décision 19/07) :
             # ses comptes, ses vraies données, zéro envoi — SES conditionnels se
             # vident, pas seulement ceux couverts par notre banc doré.

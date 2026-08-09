@@ -120,6 +120,15 @@ def test_campaign_answers_do_not_invent_a_slack_requirement(monkeypatch):
     assert "Google Sheets : Fluxo Test" in answer
 
 
+def test_campaign_uses_a_tls_valid_url_fixture_for_webpage_workflows(monkeypatch):
+    monkeypatch.setattr(campaign, "_test_resources", lambda: {"testEmail": "test@example.com"})
+
+    answer = campaign._answers_for("Lis chaque jour la page tarifs de mon concurrent.")
+
+    assert "https://example.com/" in answer
+    assert "sslip.io" not in answer
+
+
 def test_campaign_answers_preserve_named_client_destinations(monkeypatch):
     monkeypatch.setattr(campaign, "_test_resources", lambda: {
         "notionDatabaseName": "Fluxo Test", "testEmail": "test@example.com",

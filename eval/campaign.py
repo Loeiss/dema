@@ -121,7 +121,10 @@ def _answers_for(ask: str, use_model: bool = False) -> str:
         if any(word in low for word in ("gmail", "email", "e-mail")):
             answers.append(f"Email de test : {res.get('testEmail', 'test@example.com')}")
         if any(word in low for word in ("url", "site", "page", "scrape", "concurrent")):
-            answers.append("URL de test : https://72-60-88-134.sslip.io/credits.html")
+            # Fixture publique à certificat TLS valide. Elle prouve la chaîne HTTP →
+            # traitement → sortie sans apprendre au moteur à contourner un certificat
+            # invalide ; l'URL réelle du client reste demandée au déploiement.
+            answers.append("URL de test : https://example.com/")
         answers.append(
             "Ne pas inventer d'identifiant ni d'action irréversible : utiliser une "
             "exception sûre si une valeur indispensable manque."
@@ -141,7 +144,7 @@ def _answers_for(ask: str, use_model: bool = False) -> str:
         persona = (
             "Tu es le CLIENT (PME française). Réponds à chaque question en UNE ligne "
             "concrète, avec ces ressources réelles de test quand c'est pertinent :\n"
-            f"- URL de mon site / page tarifs : https://72-60-88-134.sslip.io/credits.html\n"
+            "- URL de mon site / page tarifs : https://example.com/\n"
             f"- mon email : {res.get('testEmail', 'test@example.com')}\n"
             f"- canal Slack : {slack_channel} ; classeur Google Sheets : « Fluxo Test » ; "
             "dossier Drive : « Fluxo Test »\n"
