@@ -106,6 +106,21 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             return (v.get("value") or "") == ""
         return v in (None, "")
 
+    def _airtable_resource_unresolved(v, prefix: str) -> bool:
+        """True for an empty or human-named Airtable selector in the test sandbox.
+
+        The generated workflow can legitimately retain a customer's labels such as
+        ``Sales CRM`` / ``Opportunities`` until deployment. They are not API ids, though,
+        and n8n refuses to activate a v2 Airtable node with them. Only canonical Airtable
+        ids (``app…`` and ``tbl…``) or dynamic expressions may reach the live verifier.
+        """
+        if _rl_empty(v):
+            return True
+        value = str(v.get("value") or "").strip() if isinstance(v, dict) else str(v).strip()
+        if value.startswith("=") or "{{" in value:
+            return False
+        return not value.startswith(prefix)
+
     _test_email = res.get("testEmail", "")
     _http_services = {
         "api.hubapi.com": ("hubspotAppToken", "hubspotApi", "hubspotOAuth2Api"),
@@ -167,7 +182,10 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
         p = n["parameters"]
         _missing_airtable_resource = (
             (t.endswith(".airtable") or t.endswith(".airtabletrigger"))
-            and (_rl_empty(p.get("base")) or _rl_empty(p.get("table")))
+            and (
+                _airtable_resource_unresolved(p.get("base"), "app")
+                or _airtable_resource_unresolved(p.get("table"), "tbl")
+            )
         )
         # Même réconciliation que le déploiement produit pour les rares appels HTTP
         # non couverts par un node natif. Couvre auth générique ET prédéfinie, tout en
@@ -288,9 +306,9 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                 p["sheetName"] = {"__rl": True, "mode": "id", "value": "gid=0"}
         if t.endswith(".airtable") or t.endswith(".airtabletrigger"):
             p["authentication"] = "airtableTokenApi"
-            if _rl_empty(p.get("base")) and res.get("airtableBaseId"):
+            if _airtable_resource_unresolved(p.get("base"), "app") and res.get("airtableBaseId"):
                 p["base"] = {"__rl": True, "mode": "id", "value": res["airtableBaseId"]}
-            if _rl_empty(p.get("table")) and res.get("airtableTableId"):
+            if _airtable_resource_unresolved(p.get("table"), "tbl") and res.get("airtableTableId"):
                 p["table"] = {"__rl": True, "mode": "id", "value": res["airtableTableId"]}
             # A golden table cannot emulate arbitrary client field names safely.
             # Running search/create/update against it produces false red errors or,

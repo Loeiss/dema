@@ -204,6 +204,17 @@ def test_notion_by_title():
          "databaseId": {"__rl": True, "mode": "id", "value": "abc123"}})], "connections": {}}
     assert idem_fix.fix_notion_by_title(wf4, ask) == 0
 
+    # Le titre humain parfois généré dans un sélecteur ``id`` doit être résolu,
+    # comme le cas réel p06 « Requêtes », sans confondre avec un vrai identifiant.
+    ask5 = "Crée une page dans ma base Notion « Requêtes »"
+    wf5 = {"nodes": [_n("Créer page", "n8n-nodes-base.notion",
+        {"resource": "databasePage", "operation": "create",
+         "databaseId": {"__rl": True, "mode": "id", "value": "Requêtes"}})],
+        "connections": {}}
+    assert idem_fix.fix_notion_by_title(wf5, ask5) == 1
+    assert any(n["name"] == "Trouver Notion « Requêtes »" for n in wf5["nodes"])
+    assert "notionId" in wf5["nodes"][0]["parameters"]["databaseId"]["value"]
+
     # 0-FP sur squelettes certifiés, MÊME avec un titre cité qui pourrait aimanter
     store = HERE / "data" / "skeletons.jsonl"
     if store.exists():
@@ -885,6 +896,41 @@ def test_live_gate_disables_unresolved_airtable_destination(monkeypatch):
     lv._attach_golden(wf, needs)
     assert wf["nodes"][0]["disabled"] is True
     assert "Créer Airtable" in needs
+
+    # Les noms de base/table du client ne sont pas des identifiants Airtable. Ils
+    # doivent recevoir les ressources dorées avant d'être neutralisés au banc, afin
+    # que l'import/activation ne casse pas le reste du workflow.
+    named = {"nodes": [_n("Journal Airtable", "n8n-nodes-base.airtable", {
+        "resource": "record", "operation": "create",
+        "base": {"__rl": True, "mode": "list", "value": "Sales CRM"},
+        "table": {"__rl": True, "mode": "list", "value": "Opportunities"},
+        "columns": {"mappingMode": "defineBelow", "value": {"score": 10}},
+    }, typeVersion=2.1)], "connections": {}}
+    lv._attach_golden(named, needs)
+    params = named["nodes"][0]["parameters"]
+    assert params["base"]["value"] == lv.GOLDEN["resources"]["airtableBaseId"]
+    assert params["table"]["value"] == lv.GOLDEN["resources"]["airtableTableId"]
+    assert named["nodes"][0]["disabled"] is True
+    assert "Journal Airtable" in needs
+
+
+def test_unconfigured_exception_alert_becomes_noop_only_when_optional():
+    """Une alerte d'exception sans canal ne doit pas bloquer la livraison entière."""
+    wf = {"nodes": [
+        _n("Alerter l'exception sûre", "n8n-nodes-base.gmail", {
+            "resource": "message", "operation": "send", "sendTo": "",
+            "subject": "Erreur de traitement", "message": "Une exception est survenue",
+        }, credentials={"gmailOAuth2": {"id": "stale"}}),
+        _n("Envoyer le rapport", "n8n-nodes-base.gmail", {
+            "resource": "message", "operation": "send", "sendTo": "",
+            "subject": "Votre rapport", "message": "Bonjour",
+        }),
+    ], "connections": {}}
+    assert idem_fix.fix_unconfigured_exception_alert(wf) == 1
+    assert wf["nodes"][0]["type"] == "n8n-nodes-base.noOp"
+    assert "credentials" not in wf["nodes"][0]
+    assert wf["nodes"][1]["type"] == "n8n-nodes-base.gmail"
+    assert idem_fix.fix_unconfigured_exception_alert(wf) == 0
 
 
 def test_resource_answers_reach_sheets_and_notion_without_title_cross_talk():

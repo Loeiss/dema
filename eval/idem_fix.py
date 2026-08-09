@@ -2181,11 +2181,13 @@ def fix_sheet_by_title(wf: dict, ask: str) -> int:
 
 def fix_notion_by_title(wf: dict, ask: str) -> int:
     """La demande NOMME une base/page Notion (« Tâches », « CRM ») mais le nœud Notion
-    part avec databaseId/pageId VIDE -> n8n refuse à l'activation (« champ requis vide :
-    pageId »). C'est la classe n°1 des agents (ag014 « Créer tâche Notion », ag008
+    part avec databaseId/pageId VIDE, ou avec le TITRE humain de la ressource placé dans
+    un sélecteur ``id`` -> n8n refuse à l'activation (« champ requis vide : pageId » ou
+    id inexistant). C'est la classe n°1 des agents (ag014 « Créer tâche Notion », ag008
     « Envoyer vers Notion » : pageId/databaseId vides, 40 % client-prêt). Jumeau exact de
     fix_sheet_by_title, côté Notion : recherche par TITRE CITÉ (database:search si le champ
-    vide est databaseId, page:search s'il est pageId) -> résolution d'id -> le nœud écrit
+    vide, ou rempli par erreur avec le titre, est databaseId ; page:search s'il est pageId)
+    -> résolution d'id -> le nœud écrit
     dans CETTE base/page. Au banc, ressource introuvable => id vide => déclassé « à
     connecter » (comme le twin quand le classeur est absent) ; chez le client, SA base est
     trouvée au déploiement. Ne se déclenche QUE sur un champ présent-et-vide avec un titre
@@ -2207,14 +2209,25 @@ def fix_notion_by_title(wf: dict, ask: str) -> int:
         p = n.setdefault("parameters", {})
         if str(p.get("operation") or "") == "search":   # une recherche n'a pas de parent
             continue
-        field = search_res = None                        # champ parent requis, vide ?
+        field = search_res = None
         for _f, _sr in (("databaseId", "database"), ("pageId", "page")):
             if _f not in p:
                 continue
             d = p.get(_f)
             vide = (d in (None, "") or (isinstance(d, dict)
                     and not str(d.get("value") or "").strip()))
-            if vide:
+            # Le modèle pose parfois ``value: "Requêtes"`` sous ``mode: id``.
+            # Ce n'est pas un identifiant Notion, mais le titre de ressource déjà
+            # cité par le client. Le reconnaître uniquement lorsqu'il correspond
+            # exactement à un titre demandé évite d'écraser un id réel.
+            value = str(d.get("value") or "").strip() if isinstance(d, dict) else ""
+            title_as_id = (
+                bool(value)
+                and any(value.casefold() == titre.casefold() for titre in titres)
+                and not value.startswith("=")
+                and not re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value)
+            )
+            if vide or title_as_id:
                 field, search_res = _f, _sr
                 break
         if not field:
@@ -2252,6 +2265,45 @@ def fix_notion_by_title(wf: dict, ask: str) -> int:
         conns[s_name] = {"main": [[{"node": r_name, "type": "main", "index": 0}]]}
         conns[r_name] = {"main": [[{"node": n["name"], "type": "main", "index": 0}]]}
         p[field] = {"__rl": True, "mode": "id", "value": expr}
+        nfix += 1
+    return nfix
+
+
+def fix_unconfigured_exception_alert(wf: dict) -> int:
+    """Neutralise une alerte d'exception optionnelle sans destinataire.
+
+    Un modèle ajoute parfois une notification Gmail de sécurité alors que le client n'a
+    demandé aucun canal d'alerte. Avec ``sendTo`` vide, n8n bloque tout le workflow à
+    l'activation. On ne touche qu'à cette branche très précisément identifiable (alerte
+    d'exception + destinataire vide) et on la remplace par un passe-plat. Un e-mail métier
+    normal, même encore incomplet, reste donc disponible pour la question au client.
+    """
+    nfix = 0
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".gmail"):
+            continue
+        p = node.get("parameters") or {}
+        if str(p.get("operation") or "").lower() != "send":
+            continue
+        recipient = p.get("sendTo")
+        recipient_empty = recipient in (None, "") or (
+            isinstance(recipient, dict) and not str(recipient.get("value") or "").strip()
+        )
+        text = " ".join(str(p.get(k) or "") for k in ("subject", "message"))
+        text = f"{node.get('name') or ''} {text}".casefold()
+        is_exception_alert = (
+            any(term in text for term in ("exception", "erreur", "error"))
+            and any(term in text for term in ("alerte", "alert", "notif"))
+        )
+        if not recipient_empty or not is_exception_alert:
+            continue
+        node["type"] = "n8n-nodes-base.noOp"
+        node["typeVersion"] = 1
+        node["parameters"] = {}
+        node.pop("credentials", None)
+        node["notesInFlow"] = (
+            "Fluxo : alerte d'exception optionnelle neutralisée (aucun destinataire fourni)."
+        )
         nfix += 1
     return nfix
 
