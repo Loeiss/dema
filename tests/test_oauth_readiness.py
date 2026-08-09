@@ -44,7 +44,7 @@ def test_oauth_requires_callback_and_encryption_before_claiming_ready():
 def test_google_local_pilot_exchanges_once_and_stores_only_encrypted_token(tmp_path, monkeypatch):
     oauth = _oauth()
     env = _google_env(oauth)
-    url = oauth.begin_google_local_pilot(env)
+    url = oauth.begin_google_local_pilot(env, tmp_path)
     query = {key: values[0] for key, values in parse_qs(urlparse(url).query).items()}
     assert query["redirect_uri"] == env["FLUXO_OAUTH_GOOGLE_REDIRECT_URI"]
     assert query["state"]
@@ -52,6 +52,9 @@ def test_google_local_pilot_exchanges_once_and_stores_only_encrypted_token(tmp_p
     monkeypatch.setattr(oauth, "_exchange_google_code", lambda code, values: {
         "access_token": "secret-access-token", "refresh_token": "secret-refresh-token",
     })
+    # State is durable, so a freshly loaded callback would accept the same
+    # authorization after a normal server restart.
+    assert (tmp_path / "oauth_google_pending_states.json").exists()
     oauth.complete_google_local_pilot({"state": query["state"], "code": "google-code"},
                                       env, tmp_path)
 

@@ -31,7 +31,6 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_CALLBACK_PATH = "/api/oauth/google/callback"
 _STATE_TTL_SECONDS = 10 * 60
 _STATE_LOCK = threading.Lock()
-_PENDING_GOOGLE_STATES: dict[str, dict[str, Any]] = {}
 _GOOGLE_DEFAULT_SCOPES = (
     "openid", "email", "profile",
     "https://www.googleapis.com/auth/gmail.send",
@@ -127,13 +126,35 @@ def _require_google_config(env: Mapping[str, str] | None = None) -> Mapping[str,
     return values
 
 
-def _purge_expired_states(now: int) -> None:
-    for state, record in list(_PENDING_GOOGLE_STATES.items()):
+def _state_path(data_dir: pathlib.Path | None = None) -> pathlib.Path:
+    """Return the durable, token-free pending-state journal path."""
+    return (data_dir or DATA) / "oauth_google_pending_states.json"
+
+
+def _load_pending_states(data_dir: pathlib.Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load only well-formed pending states; this file contains no token or secret."""
+    try:
+        raw = json.loads(_state_path(data_dir).read_text(encoding="utf-8"))
+        return {str(key): value for key, value in raw.items() if isinstance(value, dict)} \
+            if isinstance(raw, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_pending_states(states: Mapping[str, dict[str, Any]],
+                         data_dir: pathlib.Path | None = None) -> None:
+    """Atomically persist one-time states so a process restart cannot lose them."""
+    _atomic_write(_state_path(data_dir), json.dumps(dict(states), separators=(",", ":")) + "\n")
+
+
+def _purge_expired_states(states: dict[str, dict[str, Any]], now: int) -> None:
+    for state, record in list(states.items()):
         if int(record.get("expires_at") or 0) <= now:
-            _PENDING_GOOGLE_STATES.pop(state, None)
+            states.pop(state, None)
 
 
-def begin_google_local_pilot(env: Mapping[str, str] | None = None) -> str:
+def begin_google_local_pilot(env: Mapping[str, str] | None = None,
+                             data_dir: pathlib.Path | None = None) -> str:
     """Create a short-lived CSRF state and return the official Google consent URL.
 
     The owner is intentionally fixed to ``local_pilot``.  Accepting an owner
@@ -144,10 +165,12 @@ def begin_google_local_pilot(env: Mapping[str, str] | None = None) -> str:
     now = int(time.time())
     state = secrets.token_urlsafe(32)
     with _STATE_LOCK:
-        _purge_expired_states(now)
-        _PENDING_GOOGLE_STATES[state] = {
+        pending = _load_pending_states(data_dir)
+        _purge_expired_states(pending, now)
+        pending[state] = {
             "owner": "local_pilot", "expires_at": now + _STATE_TTL_SECONDS,
         }
+        _save_pending_states(pending, data_dir)
     params = {
         "client_id": str(values["FLUXO_OAUTH_GOOGLE_CLIENT_ID"]),
         "redirect_uri": _google_redirect_uri(values),
@@ -207,8 +230,10 @@ def complete_google_local_pilot(query: Mapping[str, str],
     if not state or not code:
         raise OAuthConfigurationError("Retour OAuth Google incomplet.")
     with _STATE_LOCK:
-        _purge_expired_states(int(time.time()))
-        record = _PENDING_GOOGLE_STATES.pop(state, None)
+        pending = _load_pending_states(data_dir)
+        _purge_expired_states(pending, int(time.time()))
+        record = pending.pop(state, None)
+        _save_pending_states(pending, data_dir)
     if not record:
         raise OAuthConfigurationError("État OAuth expiré ou invalide : recommencez la connexion.")
     token = _exchange_google_code(code, values)
