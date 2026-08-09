@@ -162,7 +162,13 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
         with an empty lookup result produces a false red; it is an account boundary.
         """
         value = str(v.get("value") or "") if isinstance(v, dict) else str(v or "")
-        return "notionId" in value and (value.startswith("=") or "{{" in value)
+        # Le résolveur déterministe porte ``notionId``. Certains modèles écrivent
+        # eux-mêmes la recherche + Code et portent ensuite ``$json.databaseId``.
+        # Les deux variantes dépendent d'une base CLIENT nommée, que le banc doré
+        # ne possède pas nécessairement. Les lancer contre une autre base invente
+        # un faux résultat ; on les classe donc « à connecter / mapping à confirmer ».
+        dynamic = value.startswith("=") or "{{" in value
+        return dynamic and ("notionId" in value or "databaseId" in value or "pageId" in value)
 
     _test_email = res.get("testEmail", "")
     _http_services = {

@@ -892,9 +892,13 @@ def test_intake_requires_unnamed_sheets_and_notion_destinations():
     assert all("api" not in q["q"].lower() for q in qs)
     assert all(q["opts"] == [] for q in qs)
 
-    # Une destination nommée ou déjà demandée n'est jamais redemandée.
+    # Une destination nommée n'est pas redemandée, mais ses colonnes sont
+    # indispensables : le moteur ne les invente plus.
     named = "Écris dans le Google Sheet « Factures » et la base Notion « Dépenses »."
-    assert intake.ensure_resource_questions(named, []) == []
+    named_qs = intake.ensure_resource_questions(named, [])
+    assert len(named_qs) == 1
+    assert "colonnes" in named_qs[0]["q"].lower()
+    assert named_qs[0]["opts"] == []
     existing = [{"q": "Quel tableau existant veux-tu utiliser ?", "opts": []}]
     assert len(intake.ensure_resource_questions(ask, existing)) == 2
 

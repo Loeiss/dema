@@ -447,6 +447,22 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
             "opts": [],
             "multi": False,
         })
+    # Une base nommée résout sa DESTINATION, pas son schéma. Sans les vrais noms
+    # de colonnes, le générateur invente par exemple ``demandeur|title`` : n8n ne
+    # peut pas le raccorder à la base réelle du client. C'est bien une information
+    # métier que le client peut lire dans Notion, donc une question ouverte — jamais
+    # un détail OAuth/API. On ne redemande rien si le modèle l'a déjà demandé.
+    asks_notion_columns = any(word in asked for word in (
+        "colonne", "propriété", "propriete", "champ", "titre de la base",
+    ))
+    if uses_notion and named_notion and not asks_notion_columns:
+        out.append({
+            "q": ("Dans votre base Notion, quels sont les noms exacts des colonnes où "
+                  "enregistrer les informations ? Vous pouvez les copier depuis l'en-tête "
+                  "de la base (par exemple : Titre, Statut, Urgence)."),
+            "opts": [],
+            "multi": False,
+        })
     uses_airtable = "airtable" in text
     named_airtable = bool(re.search(
         r"(?:base|table|tableau)\s+airtable\s*[«\"']", text

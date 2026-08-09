@@ -106,6 +106,15 @@ def test_native_delivery_contracts_run_before_the_live_import():
     ) == 0
 
 
+def test_named_notion_database_always_requests_business_column_mapping():
+    questions = intake.ensure_resource_questions(
+        "À chaque formulaire, crée une ligne dans ma base Notion « Requêtes ».", []
+    )
+    mapping = [q for q in questions if "colonnes" in q["q"].lower()]
+    assert len(mapping) == 1
+    assert mapping[0]["opts"] == []
+
+
 def test_safe_stop_is_green_before_live_test_when_it_proves_no_sensitive_write():
     srv = _server()
     wf = {"nodes": [{
