@@ -3,6 +3,7 @@
 # Ils ne doivent jamais entrer dans Git, même chiffrés.
 data/fluxo_identity.sqlite3*
 data/oauth_google_workspace_connections.json
+data/managed_google_n8n_credentials.json
 sandbox/
 # clés et identifiants de test — jamais dans le dépôt
 outputs/
