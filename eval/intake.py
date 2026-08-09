@@ -437,6 +437,17 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
             "opts": [],
             "multi": False,
         })
+    asks_sheet_columns = any(word in asked for word in (
+        "colonne", "en-tête", "entête", "champ du tableau",
+    ))
+    if uses_sheets and named_sheet and not asks_sheet_columns:
+        out.append({
+            "q": ("Dans votre tableau Google Sheets existant, quels sont les noms "
+                  "exacts des colonnes à remplir ? Vous pouvez les copier depuis la "
+                  "première ligne (par exemple : Email, Statut, Date)."),
+            "opts": [],
+            "multi": False,
+        })
 
     uses_notion = "notion" in text
     named_notion = bool(re.search(r"(?:base|database|tableau)\s+notion\s*[«\"']", text))
@@ -465,12 +476,24 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
         })
     uses_airtable = "airtable" in text
     named_airtable = bool(re.search(
-        r"(?:base|table|tableau)\s+airtable\s*[«\"']", text
+        r"(?:base|table|tableau)\s+airtable\s*[«\"']|airtable[^\n]{0,100}[«\"']",
+        text,
     ))
     asks_airtable = "airtable" in asked
     if uses_airtable and not named_airtable and not asks_airtable:
         out.append({
             "q": "Quels sont les noms de la base et de la table Airtable à utiliser ?",
+            "opts": [],
+            "multi": False,
+        })
+    asks_airtable_columns = any(word in asked for word in (
+        "colonne", "champ", "propriété", "propriete", "field",
+    ))
+    if uses_airtable and named_airtable and not asks_airtable_columns:
+        out.append({
+            "q": ("Dans votre table Airtable existante, quels sont les noms exacts des "
+                  "colonnes à remplir ? Vous pouvez les copier depuis les en-têtes "
+                  "(par exemple : Email, Statut, Date)."),
             "opts": [],
             "multi": False,
         })

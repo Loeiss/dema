@@ -896,9 +896,8 @@ def test_intake_requires_unnamed_sheets_and_notion_destinations():
     # indispensables : le moteur ne les invente plus.
     named = "Écris dans le Google Sheet « Factures » et la base Notion « Dépenses »."
     named_qs = intake.ensure_resource_questions(named, [])
-    assert len(named_qs) == 1
-    assert "colonnes" in named_qs[0]["q"].lower()
-    assert named_qs[0]["opts"] == []
+    assert len(named_qs) == 2
+    assert all("colonnes" in q["q"].lower() and q["opts"] == [] for q in named_qs)
     existing = [{"q": "Quel tableau existant veux-tu utiliser ?", "opts": []}]
     assert len(intake.ensure_resource_questions(ask, existing)) == 2
 
@@ -908,6 +907,13 @@ def test_intake_requires_unnamed_sheets_and_notion_destinations():
     assert len(airtable) == 1
     assert "base" in airtable[0]["q"].lower() and "table" in airtable[0]["q"].lower()
     assert airtable[0]["opts"] == []
+
+    named_airtable = intake.ensure_resource_questions(
+        "Ajoute chaque prospect dans ma table Airtable « Prospects ».", []
+    )
+    assert len(named_airtable) == 1
+    assert "colonnes" in named_airtable[0]["q"].lower()
+    assert named_airtable[0]["opts"] == []
 
 
 def test_live_gate_disables_unresolved_airtable_destination(monkeypatch):
@@ -941,6 +947,26 @@ def test_live_gate_disables_unresolved_airtable_destination(monkeypatch):
     assert params["table"]["value"] == lv.GOLDEN["resources"]["airtableTableId"]
     assert named["nodes"][0]["disabled"] is True
     assert "Journal Airtable" in needs
+
+    dynamic = {"nodes": [_n("Journal Airtable dynamique", "n8n-nodes-base.airtable", {
+        "resource": "record", "operation": "create",
+        "base": {"__rl": True, "mode": "id", "value": "={{ $json.airtableBaseId }}"},
+        "table": {"__rl": True, "mode": "id", "value": "={{ $json.airtableTableId }}"},
+        "columns": {"mappingMode": "autoMapInputData"},
+    }, typeVersion=2.1)], "connections": {}}
+    lv._attach_golden(dynamic, needs)
+    assert dynamic["nodes"][0]["disabled"] is True
+    assert "Journal Airtable dynamique" in needs
+
+    sheet = {"nodes": [_n("Journal Sheet dynamique", "n8n-nodes-base.googleSheets", {
+        "resource": "sheet", "operation": "append",
+        "documentId": {"__rl": True, "mode": "id", "value": "={{ $json.spreadsheetId }}"},
+        "sheetName": {"__rl": True, "mode": "id", "value": "gid=0"},
+        "columns": {"mappingMode": "autoMapInputData"},
+    })], "connections": {}}
+    lv._attach_golden(sheet, needs)
+    assert sheet["nodes"][0]["disabled"] is True
+    assert "Journal Sheet dynamique" in needs
 
 
 def test_unconfigured_exception_alert_becomes_noop_only_when_optional():

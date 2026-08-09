@@ -154,6 +154,20 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             return False
         return not value.startswith(prefix)
 
+    def _dynamic_client_selector(v, *markers: str) -> bool:
+        """Whether a selector is resolved from a customer-owned resource at runtime.
+
+        A golden account cannot prove a write into the client's named Sheet/Airtable
+        table.  Running it against an unrelated golden resource would validate the
+        wrong schema, while attempting the original one creates a false red.  Keep
+        the graph importable, mark this exact boundary, and let the product collect
+        the real column mapping before production delivery.
+        """
+        value = str(v.get("value") or "") if isinstance(v, dict) else str(v or "")
+        dynamic = value.startswith("=") or "{{" in value
+        low = value.lower()
+        return dynamic and any(marker.lower() in low for marker in markers)
+
     def _notion_title_resolver(v) -> bool:
         """Whether a Notion parent is resolved from a client-named resource.
 
@@ -234,6 +248,13 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             and (
                 _airtable_resource_unresolved(p.get("base"), "app")
                 or _airtable_resource_unresolved(p.get("table"), "tbl")
+            )
+        )
+        _airtable_client_mapping = (
+            (t.endswith(".airtable") or t.endswith(".airtabletrigger"))
+            and (
+                _dynamic_client_selector(p.get("base"), "baseId", "airtableBase")
+                or _dynamic_client_selector(p.get("table"), "tableId", "airtableTable")
             )
         )
         # Même réconciliation que le déploiement produit pour les rares appels HTTP
@@ -363,9 +384,13 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
             # Running search/create/update against it produces false red errors or,
             # worse, writes meaningless rows. Keep activation coverage, pass data
             # through, and report the missing destination as client configuration.
-            if _missing_airtable_resource:
+            if _missing_airtable_resource or _airtable_client_mapping:
                 n["disabled"] = True
                 needs_account.add(n.get("name", ""))
+        if t.endswith(".googlesheets") and _dynamic_client_selector(
+                p.get("documentId"), "spreadsheetId", "documentId"):
+            n["disabled"] = True
+            needs_account.add(n.get("name", ""))
         # NOTION (S2.2) : databaseId/pageId vides remplis avec la base dorée « Fluxo
         # Banc — Tâches » — même logique que Sheets/Slack. Convertit les conditionnels
         # « Sortie notion, databaseId à connecter » (7 au run agents4) en exécutions
