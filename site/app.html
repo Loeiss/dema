@@ -438,6 +438,25 @@ async function api(path, body){
   return r.json();
 }
 
+// Infrastructure n8n gérée par Fluxo : l'URL et la clé restent uniquement côté
+// serveur. Ce statut public ne contient ni host, ni credential ID, ni secret.
+window._managedN8n=window._managedN8n||{loaded:false,enabled:false};
+async function managedN8n(){
+  if(window._managedN8n.loaded) return window._managedN8n;
+  try{ Object.assign(window._managedN8n,await api('managed-n8n-status',{})); }catch(e){}
+  window._managedN8n.loaded=true;
+  return window._managedN8n;
+}
+function applyManagedN8nUI(){
+  const m=window._managedN8n||{}; if(!m.enabled) return;
+  if($('n8nGate')) $('n8nGate').hidden=true;
+  if($('connFields')) $('connFields').hidden=true;
+  if($('connStatus')){ $('connStatus').hidden=false;
+    $('connStatus').textContent='✓ Infrastructure d’automatisation gérée par Fluxo'; }
+  if($('deployTitle')) $('deployTitle').textContent='Installer et activer';
+  if($('deployDesc')) $('deployDesc').textContent='Fluxo installe et suit cette automatisation dans votre espace géré. Vous n’avez aucune clé n8n à fournir.';
+}
+
 // options cliquables (profil + questions)
 function optionBlock(q, i, withOther){
   const hasOpts = q.opts && q.opts.length;
@@ -1476,6 +1495,12 @@ window._chatKeys = window._chatKeys || {};
 async function n8nHaveTypes(){
   if(window._n8nTypes!==undefined) return window._n8nTypes;
   let have=[];
+  const managed=await managedN8n();
+  if(managed.enabled){
+    have=managed.credential_types||[];
+    window._n8nTypes=have;
+    return have;
+  }
   const u=localStorage.fluxo_n8n_url, k=localStorage.fluxo_n8n_key;
   if(u && k){
     try{ const r=await api('n8n-creds',{n8n_url:u, api_key:k});
@@ -1538,6 +1563,9 @@ function addBubbleHTML(kind, html){
 // comptes déjà branchés dans le n8n du client et adapte le workflow). Passable d'un
 // clic discret : personne n'est bloqué s'il n'a pas encore de n8n.
 function showN8nGate(){
+  if(window._managedN8n&&window._managedN8n.enabled){
+    window._n8nGateOk=true; build(); return;
+  }
   const g=$('n8nGate'); g.hidden=false;
   if(localStorage.fluxo_n8n_url && $('gateUrl') && !$('gateUrl').value) $('gateUrl').value=localStorage.fluxo_n8n_url;
   g.scrollIntoView({behavior:'smooth'});
@@ -1635,7 +1663,9 @@ function cutForNoCredits(job){
 async function build(){
   syncCreditsFromStorage();
   if(credits<=0){ toast('Crédits épuisés : rechargez pour construire une nouvelle automatisation.'); goToCredits(); return; }
-  if(!window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
+  const managed=await managedN8n();
+  if(managed.enabled) applyManagedN8nUI();
+  if(!managed.enabled && !window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
   // une AUTRE construction tourne encore ? On ne peut en suivre qu'une : on propose
   // d'annuler la première (vrai stop serveur) avant de lancer celle-ci
   try{ const ab=JSON.parse(localStorage.fluxo_activeBuild||'null');
@@ -1661,8 +1691,8 @@ async function build(){
   if(localStorage.fluxo_telegram_chat && /telegram/i.test($('ask').value+' '+answers))
     answers += ' | chat ID Telegram à utiliser: '+localStorage.fluxo_telegram_chat;
   const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, usage:usageType(), sources:window._sources||[],
-    n8n_url:localStorage.fluxo_n8n_url||'', api_key:localStorage.fluxo_n8n_key||'',
-    client_n8n:(localStorage.fluxo_n8n_url&&localStorage.fluxo_n8n_key)?{url:localStorage.fluxo_n8n_url, key:localStorage.fluxo_n8n_key}:null});
+    n8n_url:managed.enabled?'':(localStorage.fluxo_n8n_url||''), api_key:managed.enabled?'':(localStorage.fluxo_n8n_key||''),
+    client_n8n:(!managed.enabled&&localStorage.fluxo_n8n_url&&localStorage.fluxo_n8n_key)?{url:localStorage.fluxo_n8n_url, key:localStorage.fluxo_n8n_key}:null});
     // ^ client_n8n : format attendu par le moteur (BRIEF_LEO.md tâche 3) pour lire
     //   l'inventaire des comptes du client et déclencher le dry-run automatique
   if(seq !== window._buildSeq) return;   // un build plus récent a démarré pendant l'attente -> on abandonne celui-ci
@@ -1761,6 +1791,7 @@ async function deploy(){
     toast('Ce brouillon contient encore des erreurs connues. Téléchargez-le ou relancez une réparation avant de l’activer.');
     return;
   }
+  if((await managedN8n()).enabled){ return deployManaged(); }
   const url=$('n8nUrl').value.trim(), key=$('n8nKey').value.trim();
   if(!url.startsWith('http')||!key){ toast('Renseignez l\'adresse de votre n8n et votre clé API.'); return; }
   localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
@@ -1828,6 +1859,29 @@ async function deploy(){
       : 'Vérifiez l\'adresse et la clé API n8n (Réglages → API).';
     box.innerHTML='<b>Impossible d'+"'"+'installer :</b> '+(d.error||'erreur')+'<div class="small" style="margin-top:6px">'+hint+'</div>';
   }
+}
+
+async function deployManaged(){
+  const box=$('deployResult'); box.hidden=false;
+  const wf=(window._result && window._result.workflow) || null;
+  if(!wf){ box.innerHTML='<b>Aucune automatisation à installer.</b>'; return; }
+  box.innerHTML='<span class="spin"></span>Installation sécurisée...';
+  const src=window._source;
+  let d;
+  try{ d=await api('deploy-managed',{job:window._job,workflow:wf,
+                                     id:(src&&src.managed&&src.id)||''}); }
+  catch(e){ box.innerHTML='Installation indisponible.'; return; }
+  if(!d.ok){ box.innerHTML='<b>Installation impossible.</b><div class="small" style="margin-top:6px">'+esc(d.error||'Réessayez dans un instant.')+'</div>'; return; }
+  window._source={managed:true,id:d.id}; window._deployedOnce=true;
+  if(window._result){ window._result.source=window._source; window._result.deployed=true; }
+  try{ const list=allRuns(), rid=window._result&&window._result.id, i=list.findIndex(r=>r.id===rid);
+       if(i>=0){ list[i].source=window._source; list[i].deployed=true; localStorage.fluxo_runs=JSON.stringify(list); } }catch(e){}
+  $('deployTitle').textContent='Mise à jour'; $('deployBtn').textContent='Mettre à jour';
+  $('deployDesc').textContent='Cette automatisation est gérée dans Fluxo. Une mise à jour conserve le même workflow.';
+  setDeployTop(true);
+  if($('deployTop')){ $('deployTop').textContent='✓ Déployée'; $('deployTop').onclick=()=>document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'}); }
+  box.innerHTML='<b class="ok">✓ '+((src&&src.id)?'Mise à jour effectuée':'Automatisation installée et activée')+'.</b>'
+    +'<div class="ok small" style="margin-top:6px">Les autorisations Google sont utilisées via Fluxo. Vous n’avez pas besoin d’ouvrir n8n.</div>';
 }
 let _pollFails=0;
 async function poll(job, seq){
@@ -2339,14 +2393,15 @@ function showResult(d, opts){
   }
   const src = window._source;
   // préremplir la connexion n8n
-  if(src){ $('n8nUrl').value=src.n8n_url; $('n8nKey').value=src.api_key; }
+  if(src && !src.managed){ $('n8nUrl').value=src.n8n_url; $('n8nKey').value=src.api_key; }
   else { if(localStorage.fluxo_n8n_url) $('n8nUrl').value=localStorage.fluxo_n8n_url;
          if(localStorage.fluxo_n8n_key) $('n8nKey').value=localStorage.fluxo_n8n_key; }
-  updateConnUI();   // connexion connue -> « Connecté à ... », la clé n'apparaît plus en clair
+  if(window._managedN8n&&window._managedN8n.enabled) applyManagedN8nUI();
+  else updateConnUI();   // connexion connue -> « Connecté à ... », la clé n'apparaît plus en clair
   if(d && d.editor) window._editorUrl=d.editor;
   setDeployTop(!!(d && d.deployed));   // run déjà déployé -> « ✓ Déployée » au lieu du bouton bleu
   // mode "mise à jour en place" si le workflow vient de n8n
-  if(src && src.id){
+  if(src && src.id && !src.managed){
     $('deployTitle').textContent='Mettre à jour dans votre n8n';
     $('deployDesc').innerHTML='On met à jour <b>le même workflow</b> dans votre n8n (pas de nouvelle version).';
     $('deployBtn').textContent='Mettre à jour dans n8n';
@@ -2761,6 +2816,9 @@ loadProfile().then(()=>{
     else show(1);
   }
 });
+
+// Chargé tôt pour que le parcours géré retire la porte n8n avant le premier build.
+managedN8n().then(applyManagedN8nUI);
 </script>
 
 <script src="layout.js"></script>

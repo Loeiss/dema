@@ -285,6 +285,56 @@ def google_local_pilot_connected(data_dir: pathlib.Path | None = None) -> bool:
         return False
 
 
+def google_local_pilot_n8n_credential_data(
+        env: Mapping[str, str] | None = None,
+        data_dir: pathlib.Path | None = None) -> dict[str, Any]:
+    """Build native n8n OAuth credential data from the encrypted pilot vault.
+
+    This is deliberately a server-only bridge.  It never returns data to an HTTP
+    caller and the caller must pass the result directly to n8n's credential API,
+    where n8n encrypts it with its own instance key.  Keeping the conversion here
+    prevents the browser from ever seeing either Google token or client secret.
+    """
+    values = _require_google_config(env)
+    try:
+        sealed = json.loads(_vault_path(data_dir).read_text(encoding="utf-8"))
+        plaintext = _fernet(values).decrypt(str(sealed["ciphertext"]).encode("ascii"))
+        record = json.loads(plaintext.decode("utf-8"))
+        token = record.get("token") if isinstance(record, dict) else None
+    except Exception as exc:  # noqa: BLE001
+        raise OAuthConfigurationError("Connexion Google chiffrée introuvable ou illisible.") from exc
+    if not isinstance(token, dict) or not token.get("access_token") or not token.get("refresh_token"):
+        raise OAuthConfigurationError(
+            "Google n'a pas fourni de jeton de renouvellement durable : reconnectez le compte."
+        )
+
+    # n8n stores OAuth responses under oauthTokenData and adds this expiry marker
+    # after its own callback.  We reproduce that documented internal shape so n8n
+    # will refresh the token itself before a later workflow execution.
+    oauth_token = {
+        key: token[key] for key in ("access_token", "refresh_token", "token_type", "scope")
+        if isinstance(token.get(key), str) and token.get(key)
+    }
+    try:
+        expires = int(token.get("expires_in") or 0)
+    except (TypeError, ValueError):
+        expires = 0
+    if expires > 0:
+        connected_at = int(record.get("connected_at") or time.time())
+        oauth_token["n8n_expires_at"] = str((connected_at + expires) * 1000)
+    # The public n8n API validates against its exported credential schema.  The
+    # UI-only ``customScopes`` fields are intentionally absent from that schema;
+    # the refresh token already carries the exact scopes granted by Google.
+    return {
+        "serverUrl": "",
+        "clientId": str(values["FLUXO_OAUTH_GOOGLE_CLIENT_ID"]),
+        "clientSecret": str(values["FLUXO_OAUTH_GOOGLE_CLIENT_SECRET"]),
+        "sendAdditionalBodyProperties": False,
+        "additionalBodyProperties": "",
+        "oauthTokenData": oauth_token,
+    }
+
+
 def public_oauth_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Return public readiness only; no secret, id or redirect value is exposed.
 

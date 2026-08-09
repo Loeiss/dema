@@ -28,6 +28,7 @@ SITE = pathlib.Path(__file__).parent
 EVAL = SITE.parent / "eval"
 DATA = SITE.parent / "data"
 sys.path.insert(0, str(EVAL))
+sys.path.insert(0, str(SITE))
 
 
 def _load_dotenv(path: pathlib.Path) -> None:
@@ -62,7 +63,8 @@ from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
 from oauth import (OAuthConfigurationError, begin_google_local_pilot,  # noqa: E402
                    complete_google_local_pilot, provider_for_credential,
-                   public_oauth_status)
+                   public_oauth_status, google_local_pilot_connected,
+                   google_local_pilot_n8n_credential_data)
 
 
 # champs internes de n8n : NE JAMAIS les montrer à l'utilisateur (ce sont des rouages)
@@ -2925,6 +2927,108 @@ def n8n_api(url: str, key: str, method: str, path: str, body=None):
             return e.code, {"message": raw[:300]}
     except Exception as e:  # noqa: BLE001
         return 0, {"message": str(e)[:200]}
+
+
+_MANAGED_GOOGLE_CREDENTIALS = (
+    ("gmailOAuth2", "Gmail"),
+    ("googleSheetsOAuth2Api", "Google Sheets"),
+    ("googleDriveOAuth2Api", "Google Drive"),
+    ("googleCalendarOAuth2Api", "Google Agenda"),
+)
+
+
+def managed_n8n_config(env: dict | None = None) -> dict | None:
+    """Return Fluxo's server-managed n8n config, or ``None`` when disabled.
+
+    This mode is opt-in.  A benchmark key must never silently become a customer
+    deployment target merely because it exists in the environment.
+    """
+    values = os.environ if env is None else env
+    if str(values.get("FLUXO_MANAGED_N8N_ENABLED") or "").lower() not in ("1", "true", "yes"):
+        return None
+    url = str(values.get("FLUXO_MANAGED_N8N_URL") or "").strip()
+    key = str(values.get("FLUXO_MANAGED_N8N_API_KEY") or values.get("N8N_API_KEY") or "").strip()
+    if not url.startswith(("https://", "http://")) or not key:
+        return None
+    return {"url": n8n_base(url), "key": key, "managed": True}
+
+
+def _managed_google_state_path(data_dir: pathlib.Path | None = None) -> pathlib.Path:
+    """Path for n8n credential IDs only; tokens stay exclusively in encrypted vaults."""
+    return (data_dir or DATA) / "managed_google_n8n_credentials.json"
+
+
+def _load_managed_google_state(data_dir: pathlib.Path | None = None) -> dict:
+    try:
+        raw = json.loads(_managed_google_state_path(data_dir).read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_managed_google_state(state: dict, data_dir: pathlib.Path | None = None) -> None:
+    """Atomically store n8n IDs/names, never OAuth material."""
+    path = _managed_google_state_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, separators=(",", ":")) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def sync_google_pilot_to_managed_n8n(config: dict | None = None,
+                                      data_dir: pathlib.Path | None = None) -> dict:
+    """Create/update native n8n Google credentials from Fluxo's encrypted pilot.
+
+    n8n encrypts the submitted data with its own configured encryption key.  The
+    return value intentionally contains labels and IDs only, never credential data.
+    """
+    config = config or managed_n8n_config()
+    if not config:
+        return {"ok": False, "reason": "managed_n8n_not_configured"}
+    try:
+        data = google_local_pilot_n8n_credential_data(data_dir=data_dir)
+    except OAuthConfigurationError as exc:
+        return {"ok": False, "reason": "google_not_connected", "error": str(exc)[:160]}
+
+    state = _load_managed_google_state(data_dir)
+    known = state.get("credentials") if isinstance(state.get("credentials"), dict) else {}
+    created: list[dict] = []
+    for credential_type, label in _MANAGED_GOOGLE_CREDENTIALS:
+        previous = known.get(credential_type) if isinstance(known, dict) else None
+        name = f"Fluxo Google · {label}"
+        payload = {"name": name, "type": credential_type, "data": data}
+        if isinstance(previous, dict) and previous.get("id"):
+            status, response = n8n_api(config["url"], config["key"], "PUT",
+                                        f"/credentials/{previous['id']}", payload)
+        else:
+            status, response = n8n_api(config["url"], config["key"], "POST",
+                                        "/credentials", payload)
+        if status not in (200, 201):
+            # Do not reflect provider responses: an implementation must never turn
+            # an unexpected response body into a token leak through Fluxo's API.
+            return {"ok": False, "reason": "n8n_credential_write_failed",
+                    "status": status, "label": label}
+        row = response.get("data") or response
+        cid = row.get("id") if isinstance(row, dict) else None
+        if not cid:
+            return {"ok": False, "reason": "n8n_credential_id_missing", "label": label}
+        known[credential_type] = {"id": str(cid), "name": name}
+        created.append({"type": credential_type, "label": label, "id": str(cid)})
+    _save_managed_google_state({"v": 1, "credentials": known}, data_dir)
+    return {"ok": True, "credentials": created}
+
+
+def managed_n8n_public_status() -> dict:
+    """Return safe managed-mode readiness for the browser, without any secrets."""
+    config = managed_n8n_config()
+    state = _load_managed_google_state()
+    credentials = state.get("credentials") if isinstance(state.get("credentials"), dict) else {}
+    return {
+        "enabled": bool(config),
+        "google_connected": google_local_pilot_connected(),
+        "google_synced": len(credentials) == len(_MANAGED_GOOGLE_CREDENTIALS),
+        "credential_types": sorted(credentials),
+    }
 
 
 # User-Agent de navigateur : le WAF Cloudflare de Make renvoie 403 (erreur 1010,
@@ -6557,6 +6661,24 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
     _client_proof = None
     def log(m): j["log"] += m + "\n"
     try:
+        # MODE GÉRÉ FLUXO : le client ne donne ni URL ni clé n8n.  Si son compte
+        # Google vient d'être autorisé dans Fluxo, on crée d'abord les credentials
+        # natifs n8n, puis toute la chaîne existante (réconciliation + test à blanc)
+        # les emploie comme des comptes n8n ordinaires.
+        if client_n8n is None:
+            _managed = managed_n8n_config()
+            if _managed:
+                client_n8n = _managed
+                j["managed_n8n"] = True
+                if google_local_pilot_connected():
+                    _sync = sync_google_pilot_to_managed_n8n(_managed)
+                    j["managed_google_sync"] = {key: value for key, value in _sync.items()
+                                                 if key != "credentials"}
+                    if _sync.get("ok"):
+                        log("Compte Google Fluxo intégré aux credentials natifs n8n.")
+                    else:
+                        log("Connexion Google Fluxo non intégrée à n8n : "
+                            + str(_sync.get("reason") or "incident") + ".")
         # Créé avant tout appel modèle : le cahier des charges fait partie du coût du
         # build, pas d'un pré-traitement invisible au compteur de campagne.
         meter = BuildMeter(j)
@@ -8060,6 +8182,12 @@ class H(BaseHTTPRequestHandler):
                 self._send({"questions": PROFILE_QUESTIONS})
             elif p == "/api/oauth/status":
                 self._send(public_oauth_status())
+            elif p == "/api/managed-n8n-status":
+                self._send(managed_n8n_public_status())
+            elif p == "/api/oauth/google/sync-n8n":
+                # Explicit pilot action, useful before the first build.  This route
+                # returns no OAuth or n8n secret, only the safe sync outcome.
+                self._send(sync_google_pilot_to_managed_n8n())
             elif p == "/api/scoreboard":
                 # TABLEAU DE CONTRÔLE : écrit par les machines (campagne de nuit,
                 # certification), pas par personne — c'est le contrôle indépendant
@@ -8372,6 +8500,49 @@ class H(BaseHTTPRequestHandler):
                     self._send({"ok": False, "error": "aucun workflow à déployer"})
                 else:
                     self._send(deploy_to_n8n(body["n8n_url"], body["api_key"], wf))
+            elif p == "/api/deploy-managed":
+                # Same delivery gate as the normal endpoint, but the n8n authority
+                # stays server-side.  The browser cannot learn the n8n API key or its
+                # editor URL in this mode.
+                j = JOBS.get(body.get("job"), {})
+                if body.get("job") and j.get("deliverable") is False:
+                    self._send({"ok": False, "error":
+                                "déploiement refusé : ce build n'a pas franchi la "
+                                "passe finale zéro-erreur"}, code=409)
+                    return
+                config = managed_n8n_config()
+                wf = body.get("workflow") or j.get("workflow") or {}
+                if not config:
+                    self._send({"ok": False, "error": "infrastructure Fluxo non configurée"},
+                               code=503)
+                elif not wf.get("nodes"):
+                    self._send({"ok": False, "error": "aucun workflow à déployer"})
+                else:
+                    if google_local_pilot_connected():
+                        synced = sync_google_pilot_to_managed_n8n(config)
+                        if not synced.get("ok"):
+                            self._send({"ok": False, "error": "connexion Google non intégrée à n8n"},
+                                       code=503)
+                            return
+                    if body.get("id"):
+                        try:
+                            _deterministic_reheal(wf)
+                            _idx = _client_cred_index(config["url"], config["key"])
+                            _fix_service_substitution(wf, _idx)
+                            reconcile_credentials(config["url"], config["key"], wf)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        status, response = n8n_api(config["url"], config["key"], "PUT",
+                                                    f"/workflows/{body['id']}", wf)
+                        deployed = {"ok": status in (200, 201), "id": body["id"],
+                                    "active": True,
+                                    "error": "" if status in (200, 201)
+                                    else f"n8n a refusé la mise à jour (HTTP {status})"}
+                    else:
+                        deployed = deploy_to_n8n(config["url"], config["key"], wf)
+                    # ``editor`` is intentionally omitted: managed Fluxo customers do
+                    # not need to discover n8n's UI in order to run their workflow.
+                    self._send({key: value for key, value in deployed.items() if key != "editor"})
             else:
                 self._send({"error": "route inconnue"}, code=404)
         except Exception as e:  # noqa: BLE001
