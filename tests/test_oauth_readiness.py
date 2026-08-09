@@ -39,6 +39,7 @@ def test_oauth_requires_callback_and_encryption_before_claiming_ready():
     ready = oauth.public_oauth_status(_google_env(oauth))
     assert next(row for row in ready["providers"] if row["provider"] == "google")["mode"] \
         == "fluxo_direct"
+    assert ready["google_workspace_connected"] is False
 
 
 def test_google_local_pilot_exchanges_once_and_stores_only_encrypted_token(tmp_path, monkeypatch):
@@ -90,6 +91,9 @@ def test_google_workspace_connection_is_bound_to_server_workspace(tmp_path, monk
         {"state": query["state"][0], "code": "google-code"}, env, tmp_path
     ) == "workspace-1"
     assert oauth.google_workspace_connected("workspace-1", tmp_path)
+    status = oauth.public_oauth_status(env, workspace_id="workspace-1", data_dir=tmp_path)
+    assert status["google_workspace_connected"] is True
+    assert "workspace-1" not in str(status)
     saved = (tmp_path / "oauth_google_workspace_connections.json").read_text(encoding="utf-8")
     assert "access" not in saved and "refresh" not in saved
 

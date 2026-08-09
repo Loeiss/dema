@@ -66,7 +66,12 @@
       <h2>Mes informations mémorisées</h2>
       <p class="muted" style="margin-bottom:16px">Ce que Fluxo retient pour remplir vos automatisations à votre place : donné une fois, réutilisé partout. Une carte par service, tout est modifiable et supprimable, et <b>tout reste dans ce navigateur</b> — rien n'est stocké sur nos serveurs.</p>
       <div id="infosVault"></div>
-      <p class="small" style="margin-top:12px;color:var(--muted)">Les autorisations Google, Slack ou Microsoft (OAuth) ne sont pas ici : elles vivent en sécurité <b>dans votre n8n</b>, jamais chez Fluxo. La connexion n8n elle-même se gère dans <a style="cursor:pointer" onclick="document.querySelector('[data-s=platf]').click()">Plateformes</a>.</p>
+      <div class="card" style="margin-top:14px">
+        <b style="font-size:15px">Google · connexion pilote</b>
+        <p class="small" id="googleOAuthStatus" style="margin:6px 0 12px">Vérification de la connexion sécurisée…</p>
+        <button class="secondary" id="googleOAuthButton" onclick="connectGoogleOAuth()">Connecter Google</button>
+      </div>
+      <p class="small" style="margin-top:12px;color:var(--muted)">Le compte Google est autorisé dans la fenêtre officielle Google. Son jeton est chiffré et lié à votre espace Fluxo ; il n'est jamais affiché dans le navigateur. Slack, Microsoft et Notion restent provisoirement gérés dans n8n.</p>
     </section>
 
     <section data-p="orga" hidden>
@@ -230,6 +235,29 @@ function copyRef(){ navigator.clipboard.writeText($('refLink').value); toast('Li
 function saveOrg(){ localStorage.fluxo_org=$('fOrg').value.trim(); toast('Organisation enregistrée.'); }
 async function api(path,body){ const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); return r.json(); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function refreshGoogleOAuthStatus(){
+  const label=$('googleOAuthStatus'), button=$('googleOAuthButton');
+  if(!label || !button) return;
+  try{
+    const d=await api('oauth/status',{});
+    const google=(d.providers||[]).find(p=>p.provider==='google');
+    if(d.google_workspace_connected){
+      label.textContent='✓ Compte Google connecté et chiffré pour cet espace Fluxo.';
+      button.textContent='Reconnecter Google';
+    }else if(google&&google.ready){
+      label.textContent='Connectez Gmail, Drive, Sheets et Agenda dans la fenêtre officielle Google.';
+      button.textContent='Connecter Google';
+    }else{
+      label.textContent='Connexion Google indisponible : configuration serveur incomplète.';
+      button.disabled=true;
+    }
+  }catch(e){
+    label.textContent='Connectez-vous à Fluxo pour gérer Google.';
+    button.disabled=true;
+  }
+}
+function connectGoogleOAuth(){ location.assign('/api/oauth/google/start'); }
 
 // ── Membres de l'équipe : invitation réelle (persistée) + lien à envoyer ──
 function members(){ try{ return JSON.parse(localStorage.fluxo_members||'[]'); }catch(e){ return []; } }
@@ -455,6 +483,7 @@ async function vaultForget(kind, id){
   renderInfos(); toast('Oubliée.');
 }
 renderInfos();
+refreshGoogleOAuthStatus();
 
 // ── Clés API : nommées, masquées, copiables, révocables ──
 function apiKeys(){ try{ return JSON.parse(localStorage.fluxo_apikeys||'[]'); }catch(e){ return []; } }

@@ -8255,7 +8255,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/profile":
                 self._send({"questions": PROFILE_QUESTIONS})
             elif p == "/api/oauth/status":
-                self._send(public_oauth_status())
+                self._send(public_oauth_status(workspace_id=session["workspace_id"]))
             elif p == "/api/managed-n8n-status":
                 self._send(managed_n8n_public_status())
             elif p == "/api/oauth/google/sync-n8n":

@@ -403,7 +403,10 @@ def google_local_pilot_n8n_credential_data(
     }
 
 
-def public_oauth_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+def public_oauth_status(
+    env: Mapping[str, str] | None = None, *, workspace_id: str | None = None,
+    data_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
     """Return public readiness only; no secret, id or redirect value is exposed.
 
     A provider is ready only with a public HTTPS base URL plus both server-side
@@ -423,8 +426,14 @@ def public_oauth_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "ready": configured,
             "mode": "fluxo_direct" if configured else "n8n_credential",
         })
+    # This is deliberately only a boolean.  A browser must never learn a vault
+    # path, token timestamp, provider account, or any encrypted blob.
+    workspace_connected = bool(
+        workspace_id and google_workspace_connected(workspace_id, data_dir)
+    )
     return {
         "ready": any(row["ready"] for row in providers),
         "providers": providers,
-        "google_local_pilot_connected": google_local_pilot_connected(),
+        "google_local_pilot_connected": google_local_pilot_connected(data_dir),
+        "google_workspace_connected": workspace_connected,
     }
