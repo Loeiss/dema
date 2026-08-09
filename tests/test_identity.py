@@ -44,6 +44,16 @@ def test_google_login_creates_server_workspace_and_opaque_session(tmp_path):
     assert "HttpOnly" in cookie and "SameSite=Lax" in cookie and "Secure" in cookie
 
 
+def test_cookie_can_be_explicitly_insecure_for_localhost(tmp_path):
+    """The local HTTP pilot must not receive a cookie browsers will reject."""
+    identity = _identity()
+    cookie = identity.session_cookie("token", _env(tmp_path), secure=False)
+    expired = identity.expired_session_cookie(_env(tmp_path), secure=False)
+
+    assert "; Secure" not in cookie
+    assert "; Secure" not in expired
+
+
 def test_public_google_signup_is_closed_without_explicit_opt_in(tmp_path):
     identity = _identity()
     with pytest.raises(identity.IdentityError, match="inscriptions"):

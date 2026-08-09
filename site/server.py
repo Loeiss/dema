@@ -8242,14 +8242,16 @@ class H(BaseHTTPRequestHandler):
                     str(body.get("credential") or ""), local_request=self._is_local_request()
                 )
                 self._send({"ok": True, "account": account}, headers={
-                    "Set-Cookie": session_cookie(token), "Cache-Control": "no-store",
+                    "Set-Cookie": session_cookie(token, secure=not self._is_local_request()), "Cache-Control": "no-store",
                 })
             elif p == "/api/auth/logout":
                 from http.cookies import SimpleCookie
                 cookies = SimpleCookie(self.headers.get("Cookie", ""))
                 session = cookies.get(SESSION_COOKIE)
                 logout(session.value if session else "")
-                self._send({"ok": True}, headers={"Set-Cookie": expired_session_cookie()})
+                self._send({"ok": True}, headers={
+                    "Set-Cookie": expired_session_cookie(secure=not self._is_local_request())
+                })
             elif p == "/api/profile":
                 self._send({"questions": PROFILE_QUESTIONS})
             elif p == "/api/oauth/status":

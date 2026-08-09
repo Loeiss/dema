@@ -247,18 +247,23 @@ def logout(token: str, env: Mapping[str, str] | None = None) -> None:
         database.close()
 
 
-def session_cookie(token: str, env: Mapping[str, str] | None = None) -> str:
+def session_cookie(
+    token: str, env: Mapping[str, str] | None = None, *, secure: bool | None = None,
+) -> str:
     """Return a narrow, HttpOnly session cookie suitable for this deployment."""
     values = os.environ if env is None else env
     public = str(values.get("FLUXO_PUBLIC_BASE_URL") or "")
-    secure = public.startswith("https://")
-    suffix = "; Secure" if secure else ""
+    cookie_secure = public.startswith("https://") if secure is None else secure
+    suffix = "; Secure" if cookie_secure else ""
     return (f"{SESSION_COOKIE}={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; "
             f"HttpOnly; SameSite=Lax{suffix}")
 
 
-def expired_session_cookie(env: Mapping[str, str] | None = None) -> str:
+def expired_session_cookie(
+    env: Mapping[str, str] | None = None, *, secure: bool | None = None,
+) -> str:
     """Expire only the Fluxo session cookie."""
     values = os.environ if env is None else env
-    suffix = "; Secure" if str(values.get("FLUXO_PUBLIC_BASE_URL") or "").startswith("https://") else ""
+    cookie_secure = str(values.get("FLUXO_PUBLIC_BASE_URL") or "").startswith("https://") if secure is None else secure
+    suffix = "; Secure" if cookie_secure else ""
     return f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{suffix}"
