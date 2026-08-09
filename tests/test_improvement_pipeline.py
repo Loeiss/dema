@@ -86,3 +86,32 @@ def test_report_makes_evidence_gates_explicit():
     assert "Modèle par rôle" in report
     assert "Holdout" in report
     assert "Canary produit" in report
+
+
+def test_repair_router_requires_multiple_clean_final_builds():
+    router_spec = importlib.util.spec_from_file_location(
+        "repair_router", ROOT / "eval" / "repair_router.py"
+    )
+    router = importlib.util.module_from_spec(router_spec)
+    router_spec.loader.exec_module(router)
+
+    rows = [
+        {"cls": "dataflow", "build_id": "a"},
+        {"cls": "dataflow", "build_id": "b"},
+        {"cls": "dataflow", "build_id": "c"},
+        {"cls": "syntax", "build_id": "d"},
+    ]
+    outcomes = [
+        {"build_id": key, "deliverable": True, "red_nodes": 0}
+        for key in ("a", "b", "c")
+    ] + [{"build_id": "d", "deliverable": True, "red_nodes": 0}]
+
+    stats = router.repair_class_stats(rows, outcomes)
+    assert next(row for row in stats if row["cls"] == "dataflow")["validated"] is True
+    assert next(row for row in stats if row["cls"] == "syntax")["validated"] is False
+    assert router.route_repair("OAuth credential missing", "dataflow", stats)["action"] \
+        == "request_or_reconcile_client_resource"
+    assert router.route_repair("Cannot read undefined", "dataflow", stats)["action"] \
+        == "apply_validated_deterministic_repair"
+    assert router.classify_issue("HTTP 429 rate limit") == "external_dependency"
+    assert router.classify_issue("parameter required is missing") == "engine"

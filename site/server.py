@@ -2743,6 +2743,24 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
         name = bad["node"]
         total += 1
         node = next((n for n in wf["nodes"] if n.get("name") == name), None)
+        # Une clé OAuth absente et un fournisseur indisponible ne sont pas des bugs de
+        # code. Les envoyer à un LLM de réparation coûteux ne peut pas les résoudre et
+        # mélangeait auparavant problème moteur et frontière client/externe.
+        try:
+            from repair_router import history_class_stats, route_repair
+            route = route_repair(bad, "runtime_code_repair", history_class_stats())
+        except Exception:  # noqa: BLE001
+            route = {"category": "unknown", "action": "deterministic_checks_then_targeted_llm"}
+        if route["category"] == "client_resource":
+            attempts[name] = 9
+            log(f"Étape « {name} » attend un compte ou une ressource client ; "
+                "aucune régénération LLM ne sera tentée.")
+            continue
+        if route["category"] == "external_dependency":
+            attempts[name] = 9
+            log(f"Étape « {name} » dépend d'un service externe indisponible ; "
+                "le workflow reste en attente plutôt que d'être réécrit.")
+            continue
         import copy as _cp
         _before_repair = _cp.deepcopy(wf)
         repair_cls = ""
@@ -2786,7 +2804,12 @@ def _chain_verify_repair(wf: dict, log=lambda m: None, max_fix: int = 10,
         if progressed:
             try:
                 from pair_log import record as _rec
-                _rec(_before_repair, wf, repair_cls or "runtime_repair")
+                try:
+                    _rec(_before_repair, wf, repair_cls or "runtime_repair",
+                         issue=bad, node=name)
+                except TypeError:
+                    # Compatibility with older instrumentation adapters.
+                    _rec(_before_repair, wf, repair_cls or "runtime_repair")
             except Exception:  # noqa: BLE001
                 pass
         if not progressed and (not node or not node.get("type", "").lower().endswith(".code")):
@@ -4785,7 +4808,11 @@ def _repair_native_http_nodes(wf: dict, issues: list[dict], ask: str, plan: str,
         repaired.append(str(name))
         try:
             from pair_log import record as _rec
-            _rec(before, wf, "http_to_native_node")
+            try:
+                _rec(before, wf, "http_to_native_node", issue=issue, node=str(name))
+            except TypeError:
+                # Compatibility with older instrumentation adapters.
+                _rec(before, wf, "http_to_native_node")
         except Exception:  # noqa: BLE001
             pass
         log(f"Étape « {name} » : appel HTTP remplacé par le node natif "

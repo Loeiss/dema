@@ -42,14 +42,21 @@ def _append(path: pathlib.Path, row: dict[str, Any]) -> None:
         handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def record(before: dict, after: dict, cls: str) -> bool:
-    """Record one effective mutation inside the active build trace."""
+def record(before: dict, after: dict, cls: str, *, issue: dict | str | None = None,
+           node: str | None = None) -> bool:
+    """Record one effective mutation inside the active build trace.
+
+    ``issue`` and ``node`` are optional backwards-compatible context.  They let
+    the reporting loop measure a repair class against the concrete failure that
+    prompted it, without recording customer data outside the existing workflow
+    snapshots.
+    """
     try:
         trace = getattr(_LOCAL, "trace", None)
         if before == after or not trace or trace.get("finalized"):
             return False
         trace["repairs"] += 1
-        _append(STORE, {
+        row = {
             "ts": int(time.time()),
             "build_id": trace["build_id"],
             "repair_id": f"{trace['build_id']}:{trace['repairs']:04d}",
@@ -57,7 +64,19 @@ def record(before: dict, after: dict, cls: str) -> bool:
             "cls": cls,
             "before": before,
             "after": after,
-        })
+        }
+        if node:
+            row["node"] = str(node)[:160]
+        if issue:
+            if isinstance(issue, dict):
+                row["issue"] = {
+                    key: str(issue.get(key) or "")[:240]
+                    for key in ("status", "msg", "message", "error")
+                    if issue.get(key)
+                }
+            else:
+                row["issue"] = {"message": str(issue)[:240]}
+        _append(STORE, row)
         return True
     except Exception:  # noqa: BLE001
         return False

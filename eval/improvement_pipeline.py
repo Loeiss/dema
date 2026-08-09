@@ -61,6 +61,23 @@ def repair_outcome_stats(repair_rows: list[dict[str, Any]],
     }
 
 
+def repair_router_stats(repair_rows: list[dict[str, Any]],
+                        outcome_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return outcome-based evidence that can safely inform repair routing."""
+    from repair_router import classify_issue, repair_class_stats
+
+    categories = Counter(
+        classify_issue(row.get("issue") or {}) for row in repair_rows
+        if row.get("issue")
+    )
+    classes = repair_class_stats(repair_rows, outcome_rows)
+    return {
+        "categories": dict(categories),
+        "classes": classes,
+        "validated_classes": [row["cls"] for row in classes if row["validated"]],
+    }
+
+
 def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str, Any]:
     """Assemble the current evidence without spending API credits."""
     from coverage import analyze
@@ -76,9 +93,9 @@ def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str,
     failure_map = analyze()
     top_failures = failure_map.get("classes") or []
     repair_rows = load_jsonl(ROOT / "data" / "repair_pairs.jsonl")
-    repair_stats = repair_outcome_stats(
-        repair_rows, load_jsonl(ROOT / "data" / "repair_outcomes.jsonl")
-    )
+    outcome_rows = load_jsonl(ROOT / "data" / "repair_outcomes.jsonl")
+    repair_stats = repair_outcome_stats(repair_rows, outcome_rows)
+    router_stats = repair_router_stats(repair_rows, outcome_rows)
     delivery_rows = load_jsonl(ROOT / "data" / "delivery_quality.jsonl")
     holdout_rows: list[dict[str, Any]] = []
     for path in (HERE / "results").glob("*holdout*.jsonl"):
@@ -104,6 +121,7 @@ def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str,
             "top": top_failures[:6],
         },
         "repairs": repair_stats,
+        "repair_router": router_stats,
         "delivery": {
             "builds": len(delivery_rows),
             "ready": sum(row.get("deliverable") is True for row in delivery_rows),
@@ -118,6 +136,7 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
     corpus = snapshot["corpus"]
     dev = snapshot["dev"]
     repairs = snapshot["repairs"]
+    router = snapshot.get("repair_router") or {}
     delivery = snapshot["delivery"]
     lines = [
         "# État de la pipeline d’amélioration Fluxo",
@@ -137,6 +156,16 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         f"({delivery['ready']} prêts, {delivery['drafts']} brouillons).",
         f"- Observations holdout déjà présentes : **{snapshot['holdout_observations']}**.",
     ]
+    categories = router.get("categories") or {}
+    validated = router.get("validated_classes") or []
+    if categories:
+        lines.append("- Erreurs routées : " + ", ".join(
+            f"**{count}** {name}" for name, count in sorted(categories.items())
+        ) + ".")
+    lines.append("- Classes de réparation validées par résultats finaux : " + (
+        ", ".join(f"`{name}`" for name in validated) if validated
+        else "aucune : le moteur conserve le contrôle déterministe + LLM ciblé."
+    ))
     if dev["missing"]:
         lines.append("- Cas dev manquants : " + ", ".join(f"`{x}`" for x in dev["missing"]) + ".")
     lines += ["", "## Classes d’échec dominantes", ""]
@@ -153,7 +182,8 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         "défaut avant/après et résultat final. Tant que ce lien manque, une réparation "
         "existante n’est pas considérée comme une classe fermée.",
         "2. **Dev** — 100 % des cas exécutés, au moins 30 cas représentatifs par "
-        "archétype, puis ≥90 % client-prêt sur trois répétitions avant tout holdout.",
+        "archétype, puis ≥96 % client-prêt sans nœud rouge sur trois répétitions avant "
+        "tout holdout.",
         "3. **Modèle par rôle** — au moins trois tâches et trois répétitions par rôle ; "
         "parse, lint et exécution déterministes. Une erreur fournisseur ne vaut jamais 0.",
         "4. **Cascade complète** — comparaison appariée sur les mêmes cas : qualité "
