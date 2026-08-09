@@ -120,6 +120,20 @@ def test_campaign_answers_do_not_invent_a_slack_requirement(monkeypatch):
     assert "Google Sheets : Fluxo Test" in answer
 
 
+def test_campaign_answers_preserve_named_client_destinations(monkeypatch):
+    monkeypatch.setattr(campaign, "_test_resources", lambda: {
+        "notionDatabaseName": "Fluxo Test", "testEmail": "test@example.com",
+    })
+    answer = campaign._answers_for(
+        "Ajoute les commandes dans le Google Sheet « Commandes » puis crée "
+        "une page dans la base Notion « Requêtes » et archive dans le dossier "
+        "Drive « Pièces » ."
+    )
+    assert "Classeur Google Sheets : Commandes" in answer
+    assert "Base Notion : Requêtes" in answer
+    assert "Dossier Google Drive : Pièces" in answer
+
+
 def test_client_validator_reports_all_llm_usage(monkeypatch):
     usage = []
 

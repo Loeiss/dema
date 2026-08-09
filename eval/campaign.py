@@ -23,6 +23,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 import json
 import pathlib
+import re
 import time
 import urllib.request
 
@@ -75,23 +76,47 @@ def _answers_for(ask: str, use_model: bool = False) -> str:
         # demandés (p13 : Shopify -> Sheets s'est vu imposer Slack). Le client fictif
         # ne fournit donc une valeur que pour les services explicitement cités ; la
         # disponibilité des comptes est déjà injectée séparément par le serveur.
-        low = (ask or "").lower()
+        text = ask or ""
+        low = text.lower()
+
+        def named(pattern: str, fallback: str) -> str:
+            match = re.search(pattern, text, flags=re.IGNORECASE)
+            return match.group(1).strip() if match else fallback
+
         answers = [
             "Ressources de test : n'utiliser que les services explicitement demandés "
             "dans cette automatisation.",
         ]
         if "slack" in low:
-            answers.append(f"Canal Slack : {slack_channel}")
+            channel = named(r"(#[-\w]+)", slack_channel)
+            answers.append(f"Canal Slack : {channel}")
         if "google sheet" in low or "google sheets" in low or "tableur" in low:
-            answers.append("Classeur Google Sheets : Fluxo Test")
+            sheet = named(
+                r"(?:google\s+sheets?|tableur|feuille)\s*(?:nomm[ée]e?\s*)?[«\"']([^»\"']+)[»\"']",
+                "Fluxo Test",
+            )
+            answers.append(f"Classeur Google Sheets : {sheet}")
         if "google drive" in low or "drive" in low or "dossier" in low:
-            answers.append("Dossier Google Drive : Fluxo Test")
+            folder = named(
+                r"(?:google\s+drive|drive|dossier)\s*(?:nomm[ée]e?\s*)?[«\"']([^»\"']+)[»\"']",
+                "Fluxo Test",
+            )
+            answers.append(f"Dossier Google Drive : {folder}")
         if "notion" in low:
-            name = res.get("notionDatabaseName") or "Fluxo Test"
+            name = named(
+                r"(?:base|database|tableau)\s+notion\s*(?:nomm[ée]e?\s*)?[«\"']([^»\"']+)[»\"']",
+                res.get("notionDatabaseName") or "Fluxo Test",
+            )
             answers.append(f"Base Notion : {name}")
         if "airtable" in low:
-            base = res.get("airtableBaseName") or "Fluxo Test"
-            table = res.get("airtableTableName") or "Automatisations"
+            base = named(
+                r"base\s+airtable\s*(?:nomm[ée]e?\s*)?[«\"']([^»\"']+)[»\"']",
+                res.get("airtableBaseName") or "Fluxo Test",
+            )
+            table = named(
+                r"(?:table|tableau)\s*(?:airtable\s*)?(?:nomm[ée]e?\s*)?[«\"']([^»\"']+)[»\"']",
+                res.get("airtableTableName") or "Automatisations",
+            )
             answers.append(f"Base Airtable : {base} ; table Airtable : {table}")
         if any(word in low for word in ("gmail", "email", "e-mail")):
             answers.append(f"Email de test : {res.get('testEmail', 'test@example.com')}")
