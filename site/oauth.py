@@ -1,15 +1,44 @@
-"""Safe OAuth readiness metadata for the future embedded Fluxo connection flow.
+"""OAuth configuration plus a secure, local Google pilot connection flow.
 
-This module intentionally does not run an OAuth exchange and never returns a
-client secret.  It only tells the product whether a provider is properly
-configured for a future ``Connect with …`` flow.  Until then n8n's normal
-credential screen remains the truthful connection path.
+The Google flow is deliberately limited to one local pilot owner until Fluxo
+has real server-side user sessions and n8n's embedded tenancy is settled.  It
+never exposes a client secret or an access token to the browser, and refuses to
+persist tokens without application-level encryption.
 """
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
+import json
+import os
+import pathlib
+import secrets
+import threading
+import time
 from typing import Any
+from urllib.parse import urlencode, urlparse
+from urllib.request import Request, urlopen
+
+try:
+    from cryptography.fernet import Fernet
+except ImportError:  # pragma: no cover - tested through configuration failure
+    Fernet = None  # type: ignore[assignment,misc]
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_CALLBACK_PATH = "/api/oauth/google/callback"
+_STATE_TTL_SECONDS = 10 * 60
+_STATE_LOCK = threading.Lock()
+_PENDING_GOOGLE_STATES: dict[str, dict[str, Any]] = {}
+_GOOGLE_DEFAULT_SCOPES = (
+    "openid", "email", "profile",
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/calendar.events",
+)
 
 
 PROVIDERS: dict[str, dict[str, str]] = {
@@ -36,6 +65,170 @@ def provider_for_credential(credential_type: str) -> str | None:
     return _CREDENTIAL_PROVIDER.get(str(credential_type))
 
 
+class OAuthConfigurationError(RuntimeError):
+    """Raised when OAuth would be unsafe or incomplete to begin."""
+
+
+def _google_redirect_uri(values: Mapping[str, str]) -> str:
+    """Return the exact callback registered in Google Cloud for this server."""
+    explicit = str(values.get("FLUXO_OAUTH_GOOGLE_REDIRECT_URI") or "").rstrip("/")
+    if explicit:
+        return explicit
+    base = str(values.get("FLUXO_PUBLIC_BASE_URL") or "").rstrip("/")
+    return f"{base}{GOOGLE_CALLBACK_PATH}" if base else ""
+
+
+def _valid_callback_uri(uri: str) -> bool:
+    """Accept HTTPS callbacks and the one permitted local-development shape."""
+    parsed = urlparse(uri)
+    if parsed.scheme == "https" and parsed.netloc:
+        return parsed.path == GOOGLE_CALLBACK_PATH
+    return parsed.scheme == "http" and parsed.hostname == "localhost" \
+        and parsed.path == GOOGLE_CALLBACK_PATH
+
+
+def _google_scopes(values: Mapping[str, str]) -> tuple[str, ...]:
+    """Return a configurable, deduplicated set of scopes for the pilot."""
+    raw = str(values.get("FLUXO_OAUTH_GOOGLE_SCOPES") or "").split()
+    return tuple(dict.fromkeys(raw or _GOOGLE_DEFAULT_SCOPES))
+
+
+def google_is_configured(env: Mapping[str, str] | None = None) -> bool:
+    """Return whether the direct Google flow can run without unsafe fallback."""
+    values = os.environ if env is None else env
+    return bool(
+        values.get("FLUXO_OAUTH_GOOGLE_CLIENT_ID")
+        and values.get("FLUXO_OAUTH_GOOGLE_CLIENT_SECRET")
+        and values.get("FLUXO_OAUTH_TOKEN_ENCRYPTION_KEY")
+        and _valid_callback_uri(_google_redirect_uri(values))
+        and Fernet is not None
+    )
+
+
+def _fernet(values: Mapping[str, str]) -> Any:
+    """Create the vault cipher or fail closed when its key is unavailable."""
+    if Fernet is None:
+        raise OAuthConfigurationError("Le paquet cryptography est requis pour chiffrer OAuth.")
+    key = str(values.get("FLUXO_OAUTH_TOKEN_ENCRYPTION_KEY") or "")
+    try:
+        return Fernet(key.encode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise OAuthConfigurationError("Clé de chiffrement OAuth absente ou invalide.") from exc
+
+
+def _require_google_config(env: Mapping[str, str] | None = None) -> Mapping[str, str]:
+    """Validate all values needed before redirecting a user to Google."""
+    values = os.environ if env is None else env
+    if not google_is_configured(values):
+        raise OAuthConfigurationError(
+            "Google OAuth exige client_id, secret, clé de chiffrement et callback exact."
+        )
+    _fernet(values)
+    return values
+
+
+def _purge_expired_states(now: int) -> None:
+    for state, record in list(_PENDING_GOOGLE_STATES.items()):
+        if int(record.get("expires_at") or 0) <= now:
+            _PENDING_GOOGLE_STATES.pop(state, None)
+
+
+def begin_google_local_pilot(env: Mapping[str, str] | None = None) -> str:
+    """Create a short-lived CSRF state and return the official Google consent URL.
+
+    The owner is intentionally fixed to ``local_pilot``.  Accepting an owner
+    from localStorage before server authentication exists would permit tenant
+    token mix-ups, so that feature is deferred rather than guessed.
+    """
+    values = _require_google_config(env)
+    now = int(time.time())
+    state = secrets.token_urlsafe(32)
+    with _STATE_LOCK:
+        _purge_expired_states(now)
+        _PENDING_GOOGLE_STATES[state] = {
+            "owner": "local_pilot", "expires_at": now + _STATE_TTL_SECONDS,
+        }
+    params = {
+        "client_id": str(values["FLUXO_OAUTH_GOOGLE_CLIENT_ID"]),
+        "redirect_uri": _google_redirect_uri(values),
+        "response_type": "code",
+        "scope": " ".join(_google_scopes(values)),
+        "state": state,
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+    }
+    return f"{GOOGLE_AUTH_URL}?{urlencode(params)}"
+
+
+def _vault_path(data_dir: pathlib.Path | None = None) -> pathlib.Path:
+    return (data_dir or DATA) / "oauth_google_local_pilot.json"
+
+
+def _atomic_write(path: pathlib.Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(content, encoding="utf-8")
+    temporary.replace(path)
+
+
+def _exchange_google_code(code: str, values: Mapping[str, str]) -> dict[str, Any]:
+    """Exchange the one-time authorization code server-to-server."""
+    form = urlencode({
+        "code": code,
+        "client_id": str(values["FLUXO_OAUTH_GOOGLE_CLIENT_ID"]),
+        "client_secret": str(values["FLUXO_OAUTH_GOOGLE_CLIENT_SECRET"]),
+        "redirect_uri": _google_redirect_uri(values),
+        "grant_type": "authorization_code",
+    }).encode("utf-8")
+    request = Request(GOOGLE_TOKEN_URL, data=form, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+    })
+    try:
+        with urlopen(request, timeout=20) as response:  # nosec B310: fixed Google endpoint
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise OAuthConfigurationError("Google n'a pas accepté l'échange OAuth.") from exc
+    if not isinstance(payload, dict) or not payload.get("access_token"):
+        raise OAuthConfigurationError("Google n'a renvoyé aucun access token.")
+    return payload
+
+
+def complete_google_local_pilot(query: Mapping[str, str],
+                                env: Mapping[str, str] | None = None,
+                                data_dir: pathlib.Path | None = None) -> None:
+    """Validate state, exchange Google code and encrypt the local pilot token."""
+    values = _require_google_config(env)
+    if query.get("error"):
+        raise OAuthConfigurationError("Autorisation Google refusée ou annulée.")
+    state = str(query.get("state") or "")
+    code = str(query.get("code") or "")
+    if not state or not code:
+        raise OAuthConfigurationError("Retour OAuth Google incomplet.")
+    with _STATE_LOCK:
+        _purge_expired_states(int(time.time()))
+        record = _PENDING_GOOGLE_STATES.pop(state, None)
+    if not record:
+        raise OAuthConfigurationError("État OAuth expiré ou invalide : recommencez la connexion.")
+    token = _exchange_google_code(code, values)
+    plaintext = json.dumps({
+        "provider": "google", "owner": record["owner"],
+        "connected_at": int(time.time()), "token": token,
+    }, separators=(",", ":")).encode("utf-8")
+    ciphertext = _fernet(values).encrypt(plaintext).decode("ascii")
+    _atomic_write(_vault_path(data_dir), json.dumps({"v": 1, "ciphertext": ciphertext}) + "\n")
+
+
+def google_local_pilot_connected(data_dir: pathlib.Path | None = None) -> bool:
+    """Return only whether the encrypted local pilot vault exists and is non-empty."""
+    path = _vault_path(data_dir)
+    try:
+        return bool(json.loads(path.read_text(encoding="utf-8")).get("ciphertext"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def public_oauth_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Return public readiness only; no secret, id or redirect value is exposed.
 
@@ -44,13 +237,12 @@ def public_oauth_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     looking like a real customer connection flow.
     """
     values = os.environ if env is None else env
-    base_url = str(values.get("FLUXO_PUBLIC_BASE_URL") or "").rstrip("/")
-    public_url_ok = base_url.startswith("https://")
     providers = []
     for key, spec in PROVIDERS.items():
-        configured = bool(
-            public_url_ok and values.get(spec["client_id_env"]) and values.get(spec["secret_env"])
-        )
+        configured = (google_is_configured(values) if key == "google" else bool(
+            str(values.get("FLUXO_PUBLIC_BASE_URL") or "").startswith("https://")
+            and values.get(spec["client_id_env"]) and values.get(spec["secret_env"])
+        ))
         providers.append({
             "provider": key,
             "label": spec["label"],
@@ -60,4 +252,5 @@ def public_oauth_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     return {
         "ready": any(row["ready"] for row in providers),
         "providers": providers,
+        "google_local_pilot_connected": google_local_pilot_connected(),
     }

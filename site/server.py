@@ -60,7 +60,9 @@ from model_routing import assess_workflow_difficulty  # noqa: E402
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
-from oauth import provider_for_credential, public_oauth_status  # noqa: E402
+from oauth import (OAuthConfigurationError, begin_google_local_pilot,  # noqa: E402
+                   complete_google_local_pilot, provider_for_credential,
+                   public_oauth_status)
 
 
 # champs internes de n8n : NE JAMAIS les montrer à l'utilisateur (ce sont des rouages)
@@ -7961,8 +7963,45 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _redirect(self, location: str) -> None:
+        """Redirect only to the fixed Google consent endpoint created by the server."""
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _oauth_page(self, title: str, detail: str, code: int = 200) -> None:
+        """Return a token-free callback result suitable for the provider browser tab."""
+        import html
+        body = (
+            "<!doctype html><html lang='fr'><meta charset='utf-8'>"
+            f"<title>{html.escape(title)}</title>"
+            "<main style='font-family:system-ui;max-width:620px;margin:70px auto;padding:24px'>"
+            f"<h1>{html.escape(title)}</h1><p>{html.escape(detail)}</p>"
+            "<p>Vous pouvez fermer cette fenêtre et revenir dans Fluxo.</p></main></html>"
+        ).encode("utf-8")
+        self._send(body, "text/html; charset=utf-8", code)
+
     def do_GET(self):
-        path = self.path.split("?")[0]
+        import urllib.parse
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if path == "/api/oauth/google/start":
+            try:
+                self._redirect(begin_google_local_pilot())
+            except OAuthConfigurationError as exc:
+                self._oauth_page("Connexion Google indisponible", str(exc), 503)
+            return
+        if path == "/api/oauth/google/callback":
+            query = {key: values[0] for key, values in
+                     urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
+            try:
+                complete_google_local_pilot(query)
+            except OAuthConfigurationError as exc:
+                self._oauth_page("Connexion Google non terminée", str(exc), 400)
+            else:
+                self._oauth_page("Compte Google connecté", "La connexion pilote a été chiffrée côté Fluxo.")
+            return
         if path == "/": path = "/index.html"
         f = SITE / path.lstrip("/")
         if f.exists() and f.is_file():

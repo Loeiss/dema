@@ -6,15 +6,35 @@ n8n, ni éditeur n8n.
 
 ## Ce qui est déjà prêt dans le code
 
-`site/oauth.py` est le registre unique des fournisseurs et expose uniquement
-un état public de préparation. Les valeurs sensibles restent dans l'environnement
-du serveur : aucune clé ne passe dans le navigateur, le JSON d'un workflow ou Git.
+`site/oauth.py` est le registre unique des fournisseurs. Les valeurs sensibles
+restent dans l'environnement du serveur : aucune clé ne passe dans le navigateur,
+le JSON d'un workflow ou Git.
 
 Par défaut l'état est `n8n_credential`, qui est le comportement réellement
 disponible aujourd'hui. Un fournisseur ne devient `fluxo_direct` que si le
 serveur a un domaine HTTPS et ses deux variables secrètes. Ce statut seul ne
 déclenche pas encore une autorisation : il évite précisément d'afficher un faux
 bouton « Connecter ».
+
+## Pilote Google local déjà implémenté
+
+Une fois les variables ci-dessous présentes, `GET
+/api/oauth/google/start` lance la fenêtre officielle Google et le callback
+`/api/oauth/google/callback` échange le code côté serveur. Le token est chiffré
+avec Fernet puis écrit dans `data/oauth_google_local_pilot.json`; il n'est jamais
+renvoyé au navigateur.
+
+```dotenv
+FLUXO_OAUTH_GOOGLE_CLIENT_ID=...
+FLUXO_OAUTH_GOOGLE_CLIENT_SECRET=...
+FLUXO_OAUTH_GOOGLE_REDIRECT_URI=http://localhost:8800/api/oauth/google/callback
+FLUXO_OAUTH_TOKEN_ENCRYPTION_KEY=...
+```
+
+Ce flux est volontairement limité à **un pilote local**. Le produit actuel ne
+dispose pas encore de sessions utilisateur côté serveur : accepter un `user_id`
+depuis localStorage créerait un risque de mélange de tokens entre entreprises.
+Il ne rattache pas encore le token à un credential n8n natif.
 
 ## Décision commerciale à obtenir avant implémentation
 
