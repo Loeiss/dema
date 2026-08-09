@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import secrets
+import ssl
 import threading
 import time
 from typing import Any
@@ -205,6 +206,19 @@ def _safe_google_error_category(raw: bytes) -> str:
     return category if category.replace("_", "").isalnum() and len(category) <= 40 else "unknown"
 
 
+def _google_tls_context() -> ssl.SSLContext:
+    """Use certifi on macOS Python when its system trust store is not linked.
+
+    Normal Linux deployments use the system default.  The fallback deliberately
+    remains verified; OAuth must never disable certificate validation.
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
 def _exchange_google_code(code: str, values: Mapping[str, str]) -> dict[str, Any]:
     """Exchange the one-time authorization code server-to-server."""
     form = urlencode({
@@ -219,7 +233,7 @@ def _exchange_google_code(code: str, values: Mapping[str, str]) -> dict[str, Any
         "Accept": "application/json",
     })
     try:
-        with urlopen(request, timeout=20) as response:  # nosec B310: fixed Google endpoint
+        with urlopen(request, timeout=20, context=_google_tls_context()) as response:  # nosec B310: fixed Google endpoint
             payload = json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         category = _safe_google_error_category(exc.read())

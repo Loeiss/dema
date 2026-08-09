@@ -81,3 +81,8 @@ def test_google_error_category_never_reflects_a_response_verbatim():
     oauth = _oauth()
     assert oauth._safe_google_error_category(b'{"error":"invalid_client"}') == "invalid_client"
     assert oauth._safe_google_error_category(b'{"error":"secret value leaked here"}') == "unknown"
+
+
+def test_google_tls_context_keeps_certificate_verification_enabled():
+    oauth = _oauth()
+    assert oauth._google_tls_context().verify_mode.name == "CERT_REQUIRED"
