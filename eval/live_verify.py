@@ -379,6 +379,7 @@ def _webhookify(wf: dict, seed: dict | None = None) -> str:
     triggers = [n for n in nodes
                 if "trigger" in (n.get("type") or "").lower()
                 or (n.get("type") or "").endswith(".webhook")]
+    trigger_names = [str(n.get("name") or "") for n in triggers if n.get("name")]
     # enfants des déclencheurs = points d'entrée du vrai travail
     roots: list[str] = []
     for t in triggers:
@@ -387,6 +388,31 @@ def _webhookify(wf: dict, seed: dict | None = None) -> str:
                 if l.get("node"):
                     roots.append(l["node"])
     wf["nodes"] = [n for n in nodes if n not in triggers]
+    # Le banc retire le déclencheur original, mais les expressions aval peuvent le
+    # référencer explicitement (ex. $('Stripe Trigger').item.json...). Elles doivent
+    # pointer vers la donnée équivalente injectée par Fluxo Seed. Sans ce retarget,
+    # n8n renvoie « Referenced node doesn't exist » sur un workflow de production
+    # pourtant valide — faux rouge observé sur le cas dunning OpenAI.
+    def _retarget_trigger_refs(value):
+        if isinstance(value, dict):
+            return {key: _retarget_trigger_refs(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [_retarget_trigger_refs(item) for item in value]
+        if not isinstance(value, str):
+            return value
+        out = value
+        for name in trigger_names:
+            for old, new in (
+                ("$('" + name + "')", "$('Fluxo Seed')"),
+                (f'$("{name}")', "$('Fluxo Seed')"),
+                (f'$node["{name}"]', '$node["Fluxo Seed"]'),
+                (f"$node['{name}']", "$node['Fluxo Seed']"),
+            ):
+                out = out.replace(old, new)
+        return out
+
+    for node in wf["nodes"]:
+        node["parameters"] = _retarget_trigger_refs(node.get("parameters") or {})
     if not roots:   # pas de déclencheur trouvé : les nœuds sans parent deviennent racines
         with_parent = {l.get("node") for c in conns.values()
                        for arr in (c.get("main") or []) for l in (arr or [])}

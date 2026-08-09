@@ -259,6 +259,41 @@ def test_live_seed_never_injects_the_runtime_placeholder_marker():
     assert seed["inconnu"] == "Donnée de test"
     assert "Valeur exemple" not in seed.values()
 
+
+def test_live_webhookify_retargets_removed_trigger_references():
+    """The harness seed replaces trigger data without breaking explicit refs."""
+    import live_verify as lv
+
+    wf = {"nodes": [
+        _n("Stripe Trigger", "n8n-nodes-base.stripeTrigger", {}),
+        _n("Normaliser", "n8n-nodes-base.set", {
+            "assignments": {"assignments": [
+                {"name": "id", "value":
+                 "={{ $('Stripe Trigger').item.json.data.object.id }}"},
+                {"name": "email", "value":
+                 '={{ $node["Stripe Trigger"].json.customer_email }}'},
+            ]},
+        }),
+    ], "connections": {
+        "Stripe Trigger": {"main": [[{
+            "node": "Normaliser", "type": "main", "index": 0,
+        }]]},
+    }}
+    lv._webhookify(wf, {"data": {"object": {"id": "in_1"}}})
+    names = {node["name"] for node in wf["nodes"]}
+    assert "Stripe Trigger" not in names
+    assert "Fluxo Seed" in names
+    blob = json.dumps(wf, ensure_ascii=False)
+    assert "$('Stripe Trigger')" not in blob
+    assert '$node["Stripe Trigger"]' not in blob
+    assert "$('Fluxo Seed')" in blob
+    normaliser = next(node for node in wf["nodes"] if node["name"] == "Normaliser")
+    values = [
+        row["value"]
+        for row in normaliser["parameters"]["assignments"]["assignments"]
+    ]
+    assert any('$node["Fluxo Seed"]' in value for value in values)
+
     # 0-FP sur corpus : détecté SSI httpRequest ET params mentionnant apify.com
     import glob
     flagged = mism = 0

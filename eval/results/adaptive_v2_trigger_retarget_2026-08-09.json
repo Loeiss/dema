@@ -1,0 +1,18 @@
+{
+  "case": "b28_openai",
+  "purpose": "retest the exact stored workflow after sandbox trigger-reference retargeting",
+  "before": {
+    "hard_errors": 2,
+    "error": "Referenced node doesn't exist",
+    "node": "Normalisation Contexte Dunning"
+  },
+  "after": {
+    "ran": true,
+    "hard_errors": 0,
+    "ok_nodes": 3,
+    "needs_account_nodes": 5,
+    "attached_credentials": 15,
+    "production_defects": 0
+  },
+  "interpretation": "The delivered workflow was valid; the live harness removed Stripe Trigger without retargeting explicit expressions to Fluxo Seed. The deterministic harness repair closes this false-red class without another LLM call."
+}
