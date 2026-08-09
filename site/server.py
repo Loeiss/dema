@@ -4987,9 +4987,20 @@ def _fix_switch_rules_schema(wf: dict) -> int:
             continue
         params = node.setdefault("parameters", {})
         rules = params.get("rules")
-        if not isinstance(rules, dict) or not isinstance(rules.get("rules"), list):
+        if not isinstance(rules, dict):
             continue
-        old_rules = [row for row in rules["rules"] if isinstance(row, dict)]
+        # Deux variantes obsolètes sont émises par les modèles : ``rules.rules``
+        # représente un groupe composé ; ``rules.values`` avec value1/value2 est
+        # une liste de sorties. La seconde faisait planter n8n à l'activation avec
+        # ``propertyValues[itemName] is not iterable`` (RH p67).
+        compound = isinstance(rules.get("rules"), list)
+        flat_values = isinstance(rules.get("values"), list) and any(
+            isinstance(row, dict) and "value1" in row for row in rules.get("values") or []
+        )
+        if not compound and not flat_values:
+            continue
+        raw_rules = rules.get("rules") if compound else rules.get("values")
+        old_rules = [row for row in raw_rules if isinstance(row, dict)]
         if not old_rules:
             continue
         conditions = []
@@ -5026,20 +5037,36 @@ def _fix_switch_rules_schema(wf: dict) -> int:
                 "rightValue": right,
                 "operator": operator,
             })
-        params["rules"] = {"values": [{
-            "conditions": {
-                "options": {
-                    "caseSensitive": True,
-                    "leftValue": "",
-                    "typeValidation": "strict",
-                    "version": 2,
+        condition_options = {
+            "caseSensitive": True,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2,
+        }
+        if compound:
+            values = [{
+                "conditions": {
+                    "options": condition_options,
+                    "conditions": conditions,
+                    "combinator": rules.get("combinator") or "and",
                 },
-                "conditions": conditions,
-                "combinator": rules.get("combinator") or "and",
-            },
-            "renameOutput": True,
-            "outputKey": "VERT",
-        }]}
+                "renameOutput": True,
+                "outputKey": "VERT",
+            }]
+        else:
+            # Chaque ancienne ligne était une sortie distincte du Switch ; les
+            # conserver séparées évite de transformer « score >=80 / >=50 » en
+            # un AND qui rendrait la seconde branche inatteignable.
+            values = [{
+                "conditions": {
+                    "options": dict(condition_options),
+                    "conditions": [condition],
+                    "combinator": "and",
+                },
+                "renameOutput": True,
+                "outputKey": f"Règle {idx + 1}",
+            } for idx, condition in enumerate(conditions)]
+        params["rules"] = {"values": values}
         options = params.setdefault("options", {})
         options["fallbackOutput"] = "extra"
         options.pop("allMatchingOutputs", None)

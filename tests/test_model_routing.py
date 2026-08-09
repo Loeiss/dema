@@ -129,6 +129,24 @@ def test_obsolete_switch_rules_are_converted_and_idempotent():
     assert server._fix_switch_rules_schema(wf) == 0
 
 
+def test_flat_switch_values_become_one_current_rule_per_legacy_output():
+    """La forme v3 plate doit s'activer sans changer les trois branches métier."""
+    wf = {"nodes": [{
+        "name": "Routage score", "type": "n8n-nodes-base.switch", "typeVersion": 3.2,
+        "parameters": {"mode": "rules", "rules": {"values": [
+            {"value1": "={{ $json.score }}", "operation": "largerEqual", "value2": 80},
+            {"value1": "={{ $json.score }}", "operation": "largerEqual", "value2": 50},
+        ]}, "options": {"fallbackOutput": "extra", "allMatchingOutputs": False}},
+    }]}
+    assert server._fix_switch_rules_schema(wf) == 1
+    values = wf["nodes"][0]["parameters"]["rules"]["values"]
+    assert len(values) == 2
+    assert values[0]["conditions"]["conditions"][0]["operator"]["operation"] == "gte"
+    assert values[1]["conditions"]["conditions"][0]["rightValue"] == 50
+    assert wf["nodes"][0]["parameters"]["options"] == {"fallbackOutput": "extra"}
+    assert server._fix_switch_rules_schema(wf) == 0
+
+
 def test_market_corpus_never_under_routes_known_hard_cases():
     rows = [
         json.loads(line)
