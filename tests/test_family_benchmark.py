@@ -78,6 +78,15 @@ def test_campaign_filters_dev_without_touching_holdout(tmp_path):
     assert [row["id"] for row in campaign.load_corpus(corpus, "holdout")] == ["holdout"]
 
 
+def test_campaign_selects_only_explicit_validated_cases():
+    corpus = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+    assert campaign.select_cases(corpus, {"b", "c"}) == [
+        {"id": "b"}, {"id": "c"}
+    ]
+    with pytest.raises(ValueError, match="absent"):
+        campaign.select_cases(corpus, {"missing"})
+
+
 def test_campaign_creates_isolated_result_directories(tmp_path, monkeypatch):
     corpus = tmp_path / "corpus.jsonl"
     corpus.write_text('{"id":"dev","prompt":"A","split":"dev"}\n')

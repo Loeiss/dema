@@ -172,6 +172,22 @@ def load_corpus(path: pathlib.Path = CORPUS, split: str | None = None) -> list[d
     return rows
 
 
+def select_cases(corpus: list[dict], case_ids: set[str] | None = None) -> list[dict]:
+    """Return an exact, validated corpus slice for a targeted replay.
+
+    This is deliberately separate from ``split``: a regression replay must not
+    silently broaden to neighbouring prompts, nor accept a typo that turns a
+    five-case measurement into a zero-case "success".
+    """
+    if not case_ids:
+        return corpus
+    available = {str(row.get("id")) for row in corpus}
+    missing = case_ids - available
+    if missing:
+        raise ValueError("Identifiant(s) absent(s) du corpus : " + ", ".join(sorted(missing)))
+    return [row for row in corpus if str(row.get("id")) in case_ids]
+
+
 def family_contract_grade(case: dict, workflow: dict, build: dict,
                           catalog: set[str] | None = None) -> dict | None:
     """Apply the strict family contract when the corpus row defines one.
@@ -243,7 +259,8 @@ def family_contract_verdict(strict: dict, prod_high: int) -> str:
 def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         corpus_path: pathlib.Path = CORPUS, state_path: pathlib.Path = STATE,
         results_path: pathlib.Path = RESULTS, split: str | None = None,
-        ai_answers: bool = False, policy: str = "current") -> None:
+        ai_answers: bool = False, policy: str = "current",
+        case_ids: set[str] | None = None) -> None:
     if budget_eur < 0:
         raise ValueError("Le budget doit être positif ou nul.")
     # Plusieurs appels modèle en vol rendraient le dépassement proportionnel au nombre
@@ -258,7 +275,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
     # moment même où il devrait devenir une leçon persistante.
     state_path.parent.mkdir(parents=True, exist_ok=True)
     results_path.parent.mkdir(parents=True, exist_ok=True)
-    corpus = load_corpus(corpus_path, split)
+    corpus = select_cases(load_corpus(corpus_path, split), case_ids)
     progress_path = state_path.with_name(state_path.stem + "_progress.json")
     progress_lock = threading.Lock()
 
@@ -667,6 +684,8 @@ if __name__ == "__main__":
                     help="corpus JSONL, par défaut le corpus marché")
     ap.add_argument("--split", choices=("dev", "holdout"),
                     help="entraîner sur une seule partition ; holdout réservé à l'évaluation")
+    ap.add_argument("--ids",
+                    help="identifiants séparés par des virgules pour un replay ciblé")
     ap.add_argument("--state", type=pathlib.Path, default=STATE,
                     help="état de reprise isolé pour cette campagne")
     ap.add_argument("--results", type=pathlib.Path, default=RESULTS,
@@ -685,6 +704,8 @@ if __name__ == "__main__":
     if a.report:
         report(a.results)
     else:
+        case_ids = {value.strip() for value in (a.ids or "").split(",") if value.strip()}
         run(a.budget, a.resume, live=a.live, workers=a.workers,
             corpus_path=a.corpus, state_path=a.state, results_path=a.results,
-            split=a.split, ai_answers=a.ai_answers, policy=a.policy)
+            split=a.split, ai_answers=a.ai_answers, policy=a.policy,
+            case_ids=case_ids or None)
