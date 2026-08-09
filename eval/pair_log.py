@@ -13,8 +13,13 @@ import threading
 import time
 from typing import Any
 
-STORE = pathlib.Path(__file__).parent.parent / "data" / "repair_pairs.jsonl"
-OUTCOMES = pathlib.Path(__file__).parent.parent / "data" / "repair_outcomes.jsonl"
+from data_paths import telemetry_path
+
+
+# Kept as module attributes so focused tests and one-off forensic replays can
+# override them.  In normal operation both resolve from the same FLUXO_DATA_DIR.
+STORE = telemetry_path("repair_pairs.jsonl")
+OUTCOMES = telemetry_path("repair_outcomes.jsonl")
 _LOCAL = threading.local()
 _WRITE_LOCK = threading.Lock()
 

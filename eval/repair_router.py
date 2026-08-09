@@ -10,12 +10,16 @@ from __future__ import annotations
 from collections import defaultdict
 import json
 import pathlib
+import sys
 from typing import Any
 
 
 HERE = pathlib.Path(__file__).parent
 ROOT = HERE.parent
-_HISTORY_CACHE: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from data_paths import telemetry_path  # noqa: E402
+_HISTORY_CACHE: tuple[tuple[str, int, str, int], list[dict[str, Any]]] | None = None
 
 
 CLIENT_MARKERS = (
@@ -125,17 +129,18 @@ def _load_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
     return rows
 
 
-def history_class_stats() -> list[dict[str, Any]]:
+def history_class_stats(data_dir: str | pathlib.Path | None = None) -> list[dict[str, Any]]:
     """Return cached outcome-linked history for runtime routing.
 
     The cache is invalidated by file modification time, so a completed build
     becomes usable for later builds without adding a database or a model call.
     """
     global _HISTORY_CACHE
-    pairs = ROOT / "data" / "repair_pairs.jsonl"
-    outcomes = ROOT / "data" / "repair_outcomes.jsonl"
-    stamp = tuple(
-        path.stat().st_mtime_ns if path.exists() else 0 for path in (pairs, outcomes)
+    pairs = telemetry_path("repair_pairs.jsonl", data_dir)
+    outcomes = telemetry_path("repair_outcomes.jsonl", data_dir)
+    stamp = (
+        str(pairs), pairs.stat().st_mtime_ns if pairs.exists() else 0,
+        str(outcomes), outcomes.stat().st_mtime_ns if outcomes.exists() else 0,
     )
     if _HISTORY_CACHE is None or _HISTORY_CACHE[0] != stamp:
         _HISTORY_CACHE = (stamp, repair_class_stats(_load_jsonl(pairs), _load_jsonl(outcomes)))

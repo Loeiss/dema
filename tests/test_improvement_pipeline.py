@@ -64,6 +64,33 @@ def test_repair_events_are_joined_to_append_only_final_outcomes():
     }
 
 
+def test_snapshot_can_read_the_server_telemetry_directory(tmp_path):
+    """A report from a clone must see the product server's learning evidence."""
+    pipeline = _pipeline()
+    data_dir = tmp_path / "server-data"
+    data_dir.mkdir()
+    (data_dir / "repair_pairs.jsonl").write_text(
+        '{"build_id":"b1","cls":"schema"}\n', encoding="utf-8"
+    )
+    (data_dir / "repair_outcomes.jsonl").write_text(
+        '{"build_id":"b1","deliverable":true,"red_nodes":0}\n', encoding="utf-8"
+    )
+    (data_dir / "delivery_quality.jsonl").write_text(
+        '{"build_id":"b1","deliverable":true}\n', encoding="utf-8"
+    )
+    results = tmp_path / "dev.jsonl"
+    results.write_text("", encoding="utf-8")
+
+    # The corpus/coverage modules use repository fixtures; only telemetry is
+    # selected through this explicit directory.
+    snapshot = pipeline.build_snapshot(results, data_dir)
+
+    assert snapshot["telemetry"]["data_dir"] == str(data_dir.resolve())
+    assert snapshot["repairs"]["build_outcomes"] == 1
+    assert snapshot["repairs"]["ready_linked"] == 1
+    assert snapshot["delivery"] == {"builds": 1, "ready": 1, "drafts": 0}
+
+
 def test_report_makes_evidence_gates_explicit():
     pipeline = _pipeline()
     snapshot = {

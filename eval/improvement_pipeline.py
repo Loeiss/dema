@@ -11,10 +11,14 @@ import argparse
 from collections import Counter
 import json
 import pathlib
+import sys
 from typing import Any
 
 HERE = pathlib.Path(__file__).parent
 ROOT = HERE.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from data_paths import resolve_data_dir, telemetry_path  # noqa: E402
 DEFAULT_DEV_RESULTS = HERE / "results" / "families_dev.jsonl"
 
 
@@ -78,7 +82,8 @@ def repair_router_stats(repair_rows: list[dict[str, Any]],
     }
 
 
-def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str, Any]:
+def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS,
+                   data_dir: str | pathlib.Path | None = None) -> dict[str, Any]:
     """Assemble the current evidence without spending API credits."""
     from coverage import analyze
     from family_benchmark import load_cases
@@ -92,16 +97,18 @@ def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS) -> dict[str,
 
     failure_map = analyze()
     top_failures = failure_map.get("classes") or []
-    repair_rows = load_jsonl(ROOT / "data" / "repair_pairs.jsonl")
-    outcome_rows = load_jsonl(ROOT / "data" / "repair_outcomes.jsonl")
+    selected_data_dir = resolve_data_dir(data_dir)
+    repair_rows = load_jsonl(telemetry_path("repair_pairs.jsonl", selected_data_dir))
+    outcome_rows = load_jsonl(telemetry_path("repair_outcomes.jsonl", selected_data_dir))
     repair_stats = repair_outcome_stats(repair_rows, outcome_rows)
     router_stats = repair_router_stats(repair_rows, outcome_rows)
-    delivery_rows = load_jsonl(ROOT / "data" / "delivery_quality.jsonl")
+    delivery_rows = load_jsonl(telemetry_path("delivery_quality.jsonl", selected_data_dir))
     holdout_rows: list[dict[str, Any]] = []
     for path in (HERE / "results").glob("*holdout*.jsonl"):
         holdout_rows.extend(load_jsonl(path))
 
     return {
+        "telemetry": {"data_dir": str(selected_data_dir)},
         "corpus": {
             "dev": len(dev_cases),
             "holdout": len(holdout_cases),
@@ -135,6 +142,7 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
     """Render an actionable report with explicit promotion gates."""
     corpus = snapshot["corpus"]
     dev = snapshot["dev"]
+    telemetry = snapshot.get("telemetry") or {}
     repairs = snapshot["repairs"]
     router = snapshot.get("repair_router") or {}
     delivery = snapshot["delivery"]
@@ -145,6 +153,7 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         "",
         "## Preuves disponibles",
         "",
+        f"- Source d'apprentissage : `{telemetry.get('data_dir', 'data/')}`.",
         f"- Corpus familles : **{corpus['dev']} dev / {corpus['holdout']} holdout** "
         f"sur {len(corpus['families'])} familles.",
         f"- Dev exécuté : **{dev['evaluated']}/{corpus['dev']}** ; "
@@ -215,10 +224,12 @@ def atomic_write(path: pathlib.Path, content: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dev-results", type=pathlib.Path, default=DEFAULT_DEV_RESULTS)
+    parser.add_argument("--data-dir", type=pathlib.Path,
+                        help="dossier data/ du serveur Fluxo à analyser (sinon FLUXO_DATA_DIR)")
     parser.add_argument("--report", type=pathlib.Path)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
-    snapshot = build_snapshot(args.dev_results)
+    snapshot = build_snapshot(args.dev_results, args.data_dir)
     output = json.dumps(snapshot, ensure_ascii=False, indent=2) if args.json else render_markdown(snapshot)
     if args.report:
         atomic_write(args.report, output + ("\n" if args.json else ""))

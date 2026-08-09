@@ -60,6 +60,7 @@ from model_routing import assess_workflow_difficulty  # noqa: E402
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
+from oauth import provider_for_credential, public_oauth_status  # noqa: E402
 
 
 # champs internes de n8n : NE JAMAIS les montrer à l'utilisateur (ce sont des rouages)
@@ -4127,14 +4128,25 @@ def cred_plan(wf: dict) -> dict:
                 oauth.setdefault(ct, set()).add(nm)
             else:
                 other.setdefault(ct, set()).add(nm)
+    oauth_status = {
+        row["provider"]: row for row in public_oauth_status().get("providers", [])
+    }
     return {
         "apikey": [{"type": ct, "label": CRED_META[ct]["label"],
                     "link": CRED_META[ct]["link"],
                     "fields": [{"name": f[0], "label": f[1], "secret": f[2]}
                                for f in CRED_META[ct]["fields"]],
                     "nodes": sorted(v)} for ct, v in apikey.items()],
-        "oauth": [{"type": ct, "label": OAUTH_LABEL.get(ct, ct.replace("OAuth2Api", "").replace("OAuth2", "")),
-                   "nodes": sorted(v)} for ct, v in oauth.items()],
+        "oauth": [{"type": ct,
+                   "label": OAUTH_LABEL.get(ct, ct.replace("OAuth2Api", "").replace("OAuth2", "")),
+                   "nodes": sorted(v),
+                   "provider": provider_for_credential(ct),
+                   # Public readiness only.  The browser never receives an OAuth
+                   # client id/secret; the actual direct flow is added after
+                   # supplier apps and n8n embedded licensing are settled.
+                   "connection_mode": (oauth_status.get(provider_for_credential(ct)) or {}).get(
+                       "mode", "n8n_credential"),
+                   } for ct, v in oauth.items()],
         "other": [{"type": ct, "nodes": sorted(v)} for ct, v in other.items()],
     }
 
@@ -8007,6 +8019,8 @@ class H(BaseHTTPRequestHandler):
         try:
             if p == "/api/profile":
                 self._send({"questions": PROFILE_QUESTIONS})
+            elif p == "/api/oauth/status":
+                self._send(public_oauth_status())
             elif p == "/api/scoreboard":
                 # TABLEAU DE CONTRÔLE : écrit par les machines (campagne de nuit,
                 # certification), pas par personne — c'est le contrôle indépendant
