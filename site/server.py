@@ -14,6 +14,7 @@ Lancer:  python3 site/server.py   puis  http://127.0.0.1:8800
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import pathlib
 import re
@@ -66,7 +67,9 @@ from oauth import (OAuthConfigurationError, begin_google_local_pilot,  # noqa: E
                    public_oauth_status, google_local_pilot_connected,
                    google_local_pilot_n8n_credential_data,
                    begin_google_workspace_connection,
-                   complete_google_workspace_connection)
+                   complete_google_workspace_connection,
+                   google_workspace_n8n_credential_data,
+                   google_workspace_connected)
 from identity import (IdentityError, SESSION_COOKIE, current_session,  # noqa: E402
                       expired_session_cookie, login_google, logout,
                       session_cookie)
@@ -2940,6 +2943,7 @@ _MANAGED_GOOGLE_CREDENTIALS = (
     ("googleDriveOAuth2Api", "Google Drive"),
     ("googleCalendarOAuth2Api", "Google Agenda"),
 )
+_MANAGED_GOOGLE_CREDENTIALS_BY_TYPE = {credential_type for credential_type, _ in _MANAGED_GOOGLE_CREDENTIALS}
 
 
 def managed_n8n_config(env: dict | None = None) -> dict | None:
@@ -3023,14 +3027,177 @@ def sync_google_pilot_to_managed_n8n(config: dict | None = None,
     return {"ok": True, "credentials": created}
 
 
-def managed_n8n_public_status() -> dict:
+def _workspace_fingerprint(workspace_id: str) -> str:
+    """Return a stable non-reversible label for server-managed n8n records."""
+    return hashlib.sha256(str(workspace_id).encode("utf-8")).hexdigest()[:16]
+
+
+def _managed_workspace_google_credentials(workspace_id: str,
+                                          data_dir: pathlib.Path | None = None) -> dict:
+    """Read one workspace's n8n IDs only; OAuth data never enters this state."""
+    state = _load_managed_google_state(data_dir)
+    spaces = state.get("workspaces") if isinstance(state.get("workspaces"), dict) else {}
+    entry = spaces.get(_workspace_fingerprint(workspace_id)) if isinstance(spaces, dict) else None
+    credentials = entry.get("credentials") if isinstance(entry, dict) else None
+    return credentials if isinstance(credentials, dict) else {}
+
+
+def _managed_workspace_entry(workspace_id: str, data_dir: pathlib.Path | None = None) -> dict:
+    """Return the private state record for one workspace, creating no token data."""
+    state = _load_managed_google_state(data_dir)
+    spaces = state.get("workspaces") if isinstance(state.get("workspaces"), dict) else {}
+    entry = spaces.get(_workspace_fingerprint(workspace_id)) if isinstance(spaces, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def managed_workspace_owns_workflow(workspace_id: str, workflow_id: str,
+                                    data_dir: pathlib.Path | None = None) -> bool:
+    """Prevent one Fluxo session from updating another workspace's workflow."""
+    return str(workflow_id) in set(_managed_workspace_entry(workspace_id, data_dir).get("workflow_ids") or [])
+
+
+def record_managed_workspace_workflow(workspace_id: str, workflow_id: str,
+                                      data_dir: pathlib.Path | None = None) -> None:
+    """Persist an opaque n8n workflow ownership mapping for managed delivery."""
+    if not workspace_id or not workflow_id:
+        return
+    state = _load_managed_google_state(data_dir)
+    spaces = state.setdefault("workspaces", {})
+    if not isinstance(spaces, dict):
+        spaces = {}
+        state["workspaces"] = spaces
+    entry = spaces.setdefault(_workspace_fingerprint(workspace_id), {})
+    if not isinstance(entry, dict):
+        entry = {}
+        spaces[_workspace_fingerprint(workspace_id)] = entry
+    workflow_ids = entry.setdefault("workflow_ids", [])
+    if not isinstance(workflow_ids, list):
+        workflow_ids = []
+        entry["workflow_ids"] = workflow_ids
+    if str(workflow_id) not in workflow_ids:
+        workflow_ids.append(str(workflow_id))
+    state["v"] = max(int(state.get("v") or 1), 2)
+    _save_managed_google_state(state, data_dir)
+
+
+def workflow_uses_managed_google(wf: dict) -> bool:
+    """Whether a native Google credential is required by the workflow."""
+    for node in wf.get("nodes") or []:
+        schema = _SCHEMAS.get(node.get("type", "")) or {}
+        accepted = set(schema.get("credentials") or [])
+        existing = set((node.get("credentials") or {}).keys())
+        if (accepted | existing) & _MANAGED_GOOGLE_CREDENTIALS_BY_TYPE:
+            return True
+    return False
+
+
+def sync_google_workspace_to_managed_n8n(workspace_id: str, config: dict | None = None,
+                                         data_dir: pathlib.Path | None = None) -> dict:
+    """Write Google credentials for one Fluxo workspace to managed n8n.
+
+    The mapping is keyed by a one-way workspace fingerprint.  Crucially, no
+    browser-supplied workspace id reaches this function: handlers take it from
+    the verified server session.
+    """
+    config = config or managed_n8n_config()
+    if not config:
+        return {"ok": False, "reason": "managed_n8n_not_configured"}
+    try:
+        data = google_workspace_n8n_credential_data(workspace_id, data_dir=data_dir)
+    except OAuthConfigurationError as exc:
+        return {"ok": False, "reason": "google_not_connected", "error": str(exc)[:160]}
+
+    fingerprint = _workspace_fingerprint(workspace_id)
+    state = _load_managed_google_state(data_dir)
+    workspaces = state.setdefault("workspaces", {})
+    if not isinstance(workspaces, dict):
+        workspaces = {}
+        state["workspaces"] = workspaces
+    entry = workspaces.setdefault(fingerprint, {"credentials": {}})
+    if not isinstance(entry, dict):
+        entry = {"credentials": {}}
+        workspaces[fingerprint] = entry
+    known = entry.setdefault("credentials", {})
+    if not isinstance(known, dict):
+        known = {}
+        entry["credentials"] = known
+
+    created: list[dict] = []
+    for credential_type, label in _MANAGED_GOOGLE_CREDENTIALS:
+        previous = known.get(credential_type) if isinstance(known.get(credential_type), dict) else None
+        name = f"Fluxo Google · {label} · {fingerprint}"
+        payload = {"name": name, "type": credential_type, "data": data}
+        if previous and previous.get("id"):
+            status, response = n8n_api(config["url"], config["key"], "PUT",
+                                        f"/credentials/{previous['id']}", payload)
+            # A manually deleted n8n credential must not permanently block an
+            # otherwise valid workspace connection.
+            if status == 404:
+                status, response = n8n_api(config["url"], config["key"], "POST",
+                                            "/credentials", payload)
+        else:
+            status, response = n8n_api(config["url"], config["key"], "POST",
+                                        "/credentials", payload)
+        if status not in (200, 201):
+            return {"ok": False, "reason": "n8n_credential_write_failed",
+                    "status": status, "label": label}
+        row = response.get("data") or response
+        credential_id = row.get("id") if isinstance(row, dict) else None
+        if not credential_id:
+            return {"ok": False, "reason": "n8n_credential_id_missing", "label": label}
+        known[credential_type] = {"id": str(credential_id), "name": name}
+        created.append({"type": credential_type, "label": label, "id": str(credential_id)})
+    state["v"] = 2
+    _save_managed_google_state(state, data_dir)
+    return {"ok": True, "credentials": created}
+
+
+def attach_managed_workspace_google_credentials(wf: dict, workspace_id: str,
+                                                data_dir: pathlib.Path | None = None) -> list[dict]:
+    """Force native Google nodes to this workspace's own n8n credentials.
+
+    This deliberately overwrites an incoming Google credential ID, because a
+    workflow posted by a browser must never be able to select another
+    workspace's credential by ID. Non-Google credentials are left untouched.
+    """
+    credentials = _managed_workspace_google_credentials(workspace_id, data_dir)
+    if not credentials:
+        return []
+    actions: list[dict] = []
+    for node in wf.get("nodes") or []:
+        schema = _SCHEMAS.get(node.get("type", "")) or {}
+        accepted = [credential_type for credential_type in (schema.get("credentials") or [])
+                    if credential_type in credentials]
+        existing = [credential_type for credential_type in (node.get("credentials") or {})
+                    if credential_type in _MANAGED_GOOGLE_CREDENTIALS_BY_TYPE]
+        candidates = accepted or existing
+        if not candidates:
+            continue
+        credential_type = next((value for value in candidates if value in credentials), None)
+        if not credential_type:
+            continue
+        credential = credentials[credential_type]
+        if not isinstance(credential, dict) or not credential.get("id"):
+            continue
+        node["credentials"] = {credential_type: {
+            "id": str(credential["id"]), "name": str(credential.get("name") or "Google"),
+        }}
+        _align_native_auth(node, credential_type)
+        actions.append({"node": node.get("name"), "type": credential_type,
+                        "action": "compte Google de cet espace Fluxo rattaché"})
+    return actions
+
+
+def managed_n8n_public_status(workspace_id: str | None = None) -> dict:
     """Return safe managed-mode readiness for the browser, without any secrets."""
     config = managed_n8n_config()
-    state = _load_managed_google_state()
-    credentials = state.get("credentials") if isinstance(state.get("credentials"), dict) else {}
+    credentials = (_managed_workspace_google_credentials(workspace_id)
+                   if workspace_id else
+                   (_load_managed_google_state().get("credentials") or {}))
     return {
         "enabled": bool(config),
-        "google_connected": google_local_pilot_connected(),
+        "google_connected": (google_workspace_connected(workspace_id)
+                             if workspace_id else google_local_pilot_connected()),
         "google_synced": len(credentials) == len(_MANAGED_GOOGLE_CREDENTIALS),
         "credential_types": sorted(credentials),
     }
@@ -3226,7 +3393,8 @@ _SERVICE_CRED = {
 }
 
 
-def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
+def _client_dry_run(wf: dict, url: str, key: str, ask: str = "",
+                    managed_workspace_id: str | None = None) -> dict:
     """TEST À BLANC chez le client : lectures réelles avec SES comptes, envois
     capturés, jugé par le MÊME juge que le réel. Utilisé par /api/dry-run ET par
     le build automatiquement quand le n8n client est connecté (décision 19/07 :
@@ -3247,6 +3415,8 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "") -> dict:
         _idx = _client_cred_index(url, key)
         _fix_service_substitution(wf, _idx)
         reconcile_credentials(url, key, wf)
+        if managed_workspace_id:
+            attach_managed_workspace_google_credentials(wf, managed_workspace_id)
     except Exception:  # noqa: BLE001
         pass
     _wfs, _caps = sandboxifier(wf)
@@ -3507,7 +3677,8 @@ def reconcile_credentials(url: str, key: str, wf: dict) -> list:
     return actions
 
 
-def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
+def deploy_to_n8n(url: str, key: str, wf: dict,
+                  managed_workspace_id: str | None = None) -> dict:
     """Pousse le workflow vérifié dans le n8n du client, l'active, renvoie le lien."""
     # LE DÉTERMINISTE A LE DERNIER MOT — AUSSI AU DÉPLOIEMENT. L'artefact arrive du
     # NAVIGATEUR (le front garde le workflow d'un build antérieur et le poste tel quel) :
@@ -3541,6 +3712,10 @@ def deploy_to_n8n(url: str, key: str, wf: dict) -> dict:
     except Exception:  # noqa: BLE001
         pass
     reconciled = reconcile_credentials(url, key, wf)   # branche les comptes du client
+    if managed_workspace_id:
+        reconciled.extend(attach_managed_workspace_google_credentials(
+            wf, managed_workspace_id
+        ))
     # la réconciliation peut n'attacher qu'UN nœud d'un type : les frères héritent
     # (vu Pilotage : 1er Slack équipé, les 2 autres vides -> activation refusée)
     try:
@@ -6675,15 +6850,17 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             if _managed:
                 client_n8n = _managed
                 j["managed_n8n"] = True
-                if google_local_pilot_connected():
-                    _sync = sync_google_pilot_to_managed_n8n(_managed)
+                _workspace_id = str(j.get("workspace_id") or "")
+                if _workspace_id and google_workspace_connected(_workspace_id):
+                    _sync = sync_google_workspace_to_managed_n8n(_workspace_id, _managed)
                     j["managed_google_sync"] = {key: value for key, value in _sync.items()
                                                  if key != "credentials"}
                     if _sync.get("ok"):
-                        log("Compte Google Fluxo intégré aux credentials natifs n8n.")
+                        log("Compte Google de cet espace Fluxo intégré aux credentials natifs n8n.")
                     else:
                         log("Connexion Google Fluxo non intégrée à n8n : "
                             + str(_sync.get("reason") or "incident") + ".")
+                client_n8n["workspace_id"] = _workspace_id
         # Créé avant tout appel modèle : le cahier des charges fait partie du coût du
         # build, pas d'un pré-traitement invisible au compteur de campagne.
         meter = BuildMeter(j)
@@ -7520,7 +7697,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 try:
                     log("Test à blanc sur VOTRE n8n (vos comptes, aucun envoi)...")
                     _dr = _client_dry_run(json.loads(json.dumps(wf)),
-                                          client_n8n["url"], client_n8n["key"], ask)
+                                          client_n8n["url"], client_n8n["key"], ask,
+                                          managed_workspace_id=client_n8n.get("workspace_id"))
                     _client_proof = _dr
                     j["dry_run"] = _dr
                     if _dr.get("ok"):
@@ -8257,11 +8435,11 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/oauth/status":
                 self._send(public_oauth_status(workspace_id=session["workspace_id"]))
             elif p == "/api/managed-n8n-status":
-                self._send(managed_n8n_public_status())
+                self._send(managed_n8n_public_status(session["workspace_id"]))
             elif p == "/api/oauth/google/sync-n8n":
-                # Explicit pilot action, useful before the first build.  This route
-                # returns no OAuth or n8n secret, only the safe sync outcome.
-                self._send(sync_google_pilot_to_managed_n8n())
+                # Explicit action; credentials and workspace IDs never reach the browser.
+                result = sync_google_workspace_to_managed_n8n(session["workspace_id"])
+                self._send({key: value for key, value in result.items() if key != "credentials"})
             elif p == "/api/scoreboard":
                 # TABLEAU DE CONTRÔLE : écrit par les machines (campagne de nuit,
                 # certification), pas par personne — c'est le contrôle indépendant
@@ -8597,14 +8775,18 @@ class H(BaseHTTPRequestHandler):
                     return
                 config = managed_n8n_config()
                 wf = body.get("workflow") or j.get("workflow") or {}
+                workspace_id = session["workspace_id"]
                 if not config:
                     self._send({"ok": False, "error": "infrastructure Fluxo non configurée"},
                                code=503)
                 elif not wf.get("nodes"):
                     self._send({"ok": False, "error": "aucun workflow à déployer"})
                 else:
-                    if google_local_pilot_connected():
-                        synced = sync_google_pilot_to_managed_n8n(config)
+                    if body.get("id") and not managed_workspace_owns_workflow(workspace_id, body["id"]):
+                        self._send({"ok": False, "error": "workflow introuvable dans cet espace"}, code=404)
+                        return
+                    if workflow_uses_managed_google(wf):
+                        synced = sync_google_workspace_to_managed_n8n(workspace_id, config)
                         if not synced.get("ok"):
                             self._send({"ok": False, "error": "connexion Google non intégrée à n8n"},
                                        code=503)
@@ -8615,6 +8797,7 @@ class H(BaseHTTPRequestHandler):
                             _idx = _client_cred_index(config["url"], config["key"])
                             _fix_service_substitution(wf, _idx)
                             reconcile_credentials(config["url"], config["key"], wf)
+                            attach_managed_workspace_google_credentials(wf, workspace_id)
                         except Exception:  # noqa: BLE001
                             pass
                         status, response = n8n_api(config["url"], config["key"], "PUT",
@@ -8624,7 +8807,10 @@ class H(BaseHTTPRequestHandler):
                                     "error": "" if status in (200, 201)
                                     else f"n8n a refusé la mise à jour (HTTP {status})"}
                     else:
-                        deployed = deploy_to_n8n(config["url"], config["key"], wf)
+                        deployed = deploy_to_n8n(config["url"], config["key"], wf,
+                                                 managed_workspace_id=workspace_id)
+                    if deployed.get("ok") and deployed.get("id"):
+                        record_managed_workspace_workflow(workspace_id, str(deployed["id"]))
                     # ``editor`` is intentionally omitted: managed Fluxo customers do
                     # not need to discover n8n's UI in order to run their workflow.
                     self._send({key: value for key, value in deployed.items() if key != "editor"})

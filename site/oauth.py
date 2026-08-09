@@ -363,10 +363,38 @@ def google_local_pilot_n8n_credential_data(
     where n8n encrypts it with its own instance key.  Keeping the conversion here
     prevents the browser from ever seeing either Google token or client secret.
     """
-    values = _require_google_config(env)
     try:
         sealed = json.loads(_vault_path(data_dir).read_text(encoding="utf-8"))
-        plaintext = _fernet(values).decrypt(str(sealed["ciphertext"]).encode("ascii"))
+        return _google_n8n_credential_data_from_ciphertext(str(sealed["ciphertext"]), env)
+    except (KeyError, TypeError, json.JSONDecodeError, OSError) as exc:
+        raise OAuthConfigurationError("Connexion Google chiffrée introuvable ou illisible.") from exc
+
+
+def google_workspace_n8n_credential_data(
+        workspace_id: str, env: Mapping[str, str] | None = None,
+        data_dir: pathlib.Path | None = None) -> dict[str, Any]:
+    """Build native n8n data from exactly one workspace's encrypted connection.
+
+    The workspace identifier enters only at this server-side boundary.  It is
+    never accepted from the browser during a sync and it is never included in
+    the returned credential material.
+    """
+    try:
+        raw = json.loads(_workspace_vault_path(data_dir).read_text(encoding="utf-8"))
+        connection = (raw.get("connections") or {}).get(str(workspace_id))
+        if not isinstance(connection, dict):
+            raise KeyError("workspace")
+        return _google_n8n_credential_data_from_ciphertext(str(connection["ciphertext"]), env)
+    except (KeyError, TypeError, json.JSONDecodeError, OSError) as exc:
+        raise OAuthConfigurationError("Connexion Google chiffrée introuvable ou illisible.") from exc
+
+
+def _google_n8n_credential_data_from_ciphertext(
+        ciphertext: str, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Decrypt one private vault record solely to hand it to n8n's write API."""
+    values = _require_google_config(env)
+    try:
+        plaintext = _fernet(values).decrypt(ciphertext.encode("ascii"))
         record = json.loads(plaintext.decode("utf-8"))
         token = record.get("token") if isinstance(record, dict) else None
     except Exception as exc:  # noqa: BLE001
