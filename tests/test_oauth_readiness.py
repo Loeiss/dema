@@ -75,3 +75,9 @@ def test_oauth_credential_types_map_to_their_consent_provider():
     assert oauth.provider_for_credential("gmailOAuth2") == "google"
     assert oauth.provider_for_credential("notionOAuth2Api") == "notion"
     assert oauth.provider_for_credential("unknown") is None
+
+
+def test_google_error_category_never_reflects_a_response_verbatim():
+    oauth = _oauth()
+    assert oauth._safe_google_error_category(b'{"error":"invalid_client"}') == "invalid_client"
+    assert oauth._safe_google_error_category(b'{"error":"secret value leaked here"}') == "unknown"

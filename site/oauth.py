@@ -15,6 +15,7 @@ import secrets
 import threading
 import time
 from typing import Any
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
@@ -195,6 +196,15 @@ def _atomic_write(path: pathlib.Path, content: str) -> None:
     temporary.replace(path)
 
 
+def _safe_google_error_category(raw: bytes) -> str:
+    """Extract only a short provider category, never an OAuth code or secret."""
+    try:
+        category = str((json.loads(raw.decode("utf-8")) or {}).get("error") or "unknown")
+    except Exception:  # noqa: BLE001
+        category = "unknown"
+    return category if category.replace("_", "").isalnum() and len(category) <= 40 else "unknown"
+
+
 def _exchange_google_code(code: str, values: Mapping[str, str]) -> dict[str, Any]:
     """Exchange the one-time authorization code server-to-server."""
     form = urlencode({
@@ -211,6 +221,13 @@ def _exchange_google_code(code: str, values: Mapping[str, str]) -> dict[str, Any
     try:
         with urlopen(request, timeout=20) as response:  # nosec B310: fixed Google endpoint
             payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        category = _safe_google_error_category(exc.read())
+        raise OAuthConfigurationError(
+            f"Google a rejeté l'échange OAuth (HTTP {exc.code}, {category})."
+        ) from exc
+    except URLError as exc:
+        raise OAuthConfigurationError("Google est momentanément inaccessible pour l'échange OAuth.") from exc
     except Exception as exc:  # noqa: BLE001
         raise OAuthConfigurationError("Google n'a pas accepté l'échange OAuth.") from exc
     if not isinstance(payload, dict) or not payload.get("access_token"):
