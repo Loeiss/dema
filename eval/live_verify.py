@@ -165,6 +165,10 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                 n.pop("credentials", None)
         n["parameters"] = _swap_invalid(n.get("parameters") or {})
         p = n["parameters"]
+        _missing_airtable_resource = (
+            (t.endswith(".airtable") or t.endswith(".airtabletrigger"))
+            and (_rl_empty(p.get("base")) or _rl_empty(p.get("table")))
+        )
         # Même réconciliation que le déploiement produit pour les rares appels HTTP
         # non couverts par un node natif. Couvre auth générique ET prédéfinie, tout en
         # conservant les en-têtes métier comme Notion-Version.
@@ -288,6 +292,13 @@ def _attach_golden(wf: dict, needs_account: set) -> int:
                 p["base"] = {"__rl": True, "mode": "id", "value": res["airtableBaseId"]}
             if _rl_empty(p.get("table")) and res.get("airtableTableId"):
                 p["table"] = {"__rl": True, "mode": "id", "value": res["airtableTableId"]}
+            # A golden table cannot emulate arbitrary client field names safely.
+            # Running search/create/update against it produces false red errors or,
+            # worse, writes meaningless rows. Keep activation coverage, pass data
+            # through, and report the missing destination as client configuration.
+            if _missing_airtable_resource:
+                n["disabled"] = True
+                needs_account.add(n.get("name", ""))
         # NOTION (S2.2) : databaseId/pageId vides remplis avec la base dorée « Fluxo
         # Banc — Tâches » — même logique que Sheets/Slack. Convertit les conditionnels
         # « Sortie notion, databaseId à connecter » (7 au run agents4) en exécutions

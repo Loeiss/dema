@@ -195,6 +195,9 @@ def assess_workflow_difficulty(
     if joins and safety:
         score += 1
         reasons.append("jointure ambiguë avec garde-fou (+1)")
+    if agentic and safety:
+        score += 2
+        reasons.append("décision IA avec garde-fous sensibles (+2)")
 
     long_request = len(request) >= 900
     if long_request:

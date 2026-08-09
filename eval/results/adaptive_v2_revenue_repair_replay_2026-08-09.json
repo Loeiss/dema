@@ -1,0 +1,30 @@
+{
+  "date": "2026-08-09",
+  "policy": "adaptive_v2",
+  "source_workflow": "eval/campaign_wf/rev_json_repair_01.json",
+  "original_campaign": {
+    "nodes": 30,
+    "hard_errors": 1,
+    "activation_refused": true,
+    "provider_usd_estimate": 0.181591,
+    "credits": 894
+  },
+  "closed_classes": [
+    "legacy Airtable application/fields schema",
+    "ambiguous indexed .item fallback",
+    "ambiguous named .item reference in a single-event workflow",
+    "unprotected named-node lookup with an empty-object fallback",
+    "unresolved Airtable destination misclassified as an engine failure"
+  ],
+  "final_live_replay_without_llm": {
+    "ran": true,
+    "raw_status": "error",
+    "credentials_attached": 13,
+    "nodes_ok": 20,
+    "nodes_needing_client_configuration": 4,
+    "nodes_not_reached": 7,
+    "hard_errors": 0,
+    "production_defects": 0
+  },
+  "interpretation": "The graph now runs without a known red node. The raw n8n status remains error only because four Airtable operations require the client's base and table; Fluxo now asks these as open questions and reports them as client configuration rather than engine defects."
+}

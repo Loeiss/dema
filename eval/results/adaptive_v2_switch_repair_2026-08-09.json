@@ -1,0 +1,18 @@
+{
+  "date": "2026-08-09",
+  "policy": "adaptive_v2",
+  "source_workflow": "eval/campaign_wf/doc_dev_01_adaptive.json",
+  "repair": "_fix_switch_rules_schema",
+  "switch_nodes_repaired": 1,
+  "live_n8n": {
+    "ran": true,
+    "raw_status": "error",
+    "credentials_attached": 8,
+    "hard_errors": 0,
+    "production_defects": 0,
+    "nodes_ok": 2,
+    "nodes_needing_account": 5,
+    "nodes_not_reached": 16
+  },
+  "interpretation": "The previously activation-blocking Switch schema is accepted by the current n8n instance. The remaining raw error status is caused only by unavailable external accounts; no hard node error remains."
+}

@@ -4974,6 +4974,110 @@ def _fix_filter_options(wf: dict) -> int:
     return nfix
 
 
+def _fix_switch_rules_schema(wf: dict) -> int:
+    """Convert obsolete flat Switch v3 rules to the current n8n schema.
+
+    n8n accepts creation of the old ``rules.rules`` shape but refuses activation
+    with the opaque ``Could not find property option`` error. A flat list with a
+    combinator represents one compound rule; its fallback remains output two.
+    """
+    changed = 0
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".switch"):
+            continue
+        params = node.setdefault("parameters", {})
+        rules = params.get("rules")
+        if not isinstance(rules, dict) or not isinstance(rules.get("rules"), list):
+            continue
+        old_rules = [row for row in rules["rules"] if isinstance(row, dict)]
+        if not old_rules:
+            continue
+        conditions = []
+        for idx, row in enumerate(old_rules):
+            operation = str(row.get("operation") or "equal")
+            right = row.get("value2", "")
+            if operation == "equal" and isinstance(right, bool):
+                operator = {
+                    "type": "boolean",
+                    "operation": "true" if right else "false",
+                    "singleValue": True,
+                }
+                right = ""
+            elif operation in {"larger", "largerEqual", "smaller", "smallerEqual"}:
+                operator = {
+                    "type": "number",
+                    "operation": {
+                        "larger": "gt", "largerEqual": "gte",
+                        "smaller": "lt", "smallerEqual": "lte",
+                    }[operation],
+                }
+            elif operation in {"isEmpty", "isNotEmpty"}:
+                operator = {
+                    "type": "string",
+                    "operation": "empty" if operation == "isEmpty" else "notEmpty",
+                    "singleValue": True,
+                }
+                right = ""
+            else:
+                operator = {"type": "string", "operation": operation}
+            conditions.append({
+                "id": f"fluxo-switch-{idx}",
+                "leftValue": row.get("value1", ""),
+                "rightValue": right,
+                "operator": operator,
+            })
+        params["rules"] = {"values": [{
+            "conditions": {
+                "options": {
+                    "caseSensitive": True,
+                    "leftValue": "",
+                    "typeValidation": "strict",
+                    "version": 2,
+                },
+                "conditions": conditions,
+                "combinator": rules.get("combinator") or "and",
+            },
+            "renameOutput": True,
+            "outputKey": "VERT",
+        }]}
+        options = params.setdefault("options", {})
+        options["fallbackOutput"] = "extra"
+        options.pop("allMatchingOutputs", None)
+        node["typeVersion"] = max(float(node.get("typeVersion") or 0), 3.2)
+        changed += 1
+    return changed
+
+
+def _repair_invalid_workflow_json(raw: str, log, meter=None, cancelled=None) -> dict | None:
+    """Recover a structurally complete workflow whose JSON syntax is damaged.
+
+    Long graph generations occasionally contain a single missing comma or brace.  A
+    targeted syntax-only pass is safer and cheaper than asking another large model to
+    reinvent the whole graph.  Semantic validation and the normal repair pipeline still
+    run afterwards, so this function does not bypass any delivery gate.
+    """
+    if not raw or "{" not in raw:
+        return None
+    prompt = (
+        "Répare UNIQUEMENT la syntaxe JSON du document ci-dessous. Ne supprime, "
+        "n'ajoute, ne renomme et ne réordonne aucun nœud, champ, connexion ou valeur. "
+        "Réponds uniquement avec le JSON strict complet, sans markdown.\n\n" + raw
+    )
+    fixed = _gen_capped(
+        prompt,
+        FLASH,
+        on_usage=(meter.usage("repair", "json_syntax_repair") if meter else None),
+        cap=90,
+        on_error=lambda message: log(f"Réparation syntaxique JSON : {message}"),
+        should_cancel=cancelled,
+    )
+    candidate = extract_json(fixed) if fixed else None
+    if isinstance(candidate, dict) and candidate.get("nodes"):
+        log("JSON long récupéré par une réparation syntaxique ciblée (graphe conservé).")
+        return candidate
+    return None
+
+
 def _fix_stale_year(wf: dict) -> int:
     """Année EN DUR périmée dans une URL « calendrier courant » (ex : date.nager.at) ->
     expression dynamique {{ new Date().getFullYear() }} (ne périme jamais)."""
@@ -5251,6 +5355,9 @@ _fix_folder_foc = _fix_dg("fix_folder_find_or_create")
 _fix_append_data = _fix_dg("fix_append_data_source")
 _fix_gemini_pdf_binary_input = _fix_dg("fix_gemini_pdf_binary_input")
 _fix_unprotected_code_reference = _fix_dg("fix_unprotected_code_reference")
+_fix_ambiguous_item_fallback = _fix_dg("fix_ambiguous_item_fallback")
+_fix_single_event_item_references = _fix_dg("fix_single_event_item_references")
+_fix_code_reference_default_guards = _fix_dg("fix_code_reference_default_guards")
 _fix_drive_download_binary_text = _fix_dg("fix_drive_download_binary_text")
 _fix_gemini_markdown_response_parser = _fix_dg("fix_gemini_markdown_response_parser")
 _fix_native_parameter_aliases = _fix_dg("fix_native_parameter_aliases")
@@ -5472,8 +5579,12 @@ def _deterministic_reheal(wf: dict) -> int:
                _fix_drive_download_binary_text,
                _fix_gemini_markdown_response_parser,
                _fix_unprotected_code_reference,
+               _fix_ambiguous_item_fallback,
+               _fix_single_event_item_references,
+               _fix_code_reference_default_guards,
                _fix_search_always_output,
-               _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry, _fix_filter_options,
+               _fix_webhook_response_mode, _fix_agent_prompt_type, _fix_ia_retry,
+               _fix_filter_options, _fix_switch_rules_schema,
                _fix_drive_defaults, _fix_missing_sibling_credential, _fix_flaky_http_retry,
                _fix_source_resilience,
                _fix_malformed_idem_search, _fix_idem_batch_carry,
@@ -5887,6 +5998,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
         if not raw:
             log("Le moteur n'a rien produit (inactivité ou erreur), on retente.")
         wf = extract_json(raw)
+        if (not wf or not wf.get("nodes")) and raw:
+            wf = _repair_invalid_workflow_json(raw, log, meter, cancelled)
         if wf and wf.get("nodes"):
             break
         if raw:   # réponse reçue mais inexploitable : DIRE POURQUOI (fini la boîte noire)
@@ -5923,6 +6036,8 @@ def _build_once(ask: str, answers: str, plan: str, recipes: str, shape: str,
         pass
     if _fix_filter_options(wf):
         log("Options des conditions IF/Filtre complétées (requis à l'exécution n8n).")
+    if _fix_switch_rules_schema(wf):
+        log("Règles Switch converties vers le schéma n8n actuel (activation fiabilisée).")
     if _fix_drive_defaults(wf):
         log("Destination Drive par défaut posée (My Drive, reciblable en 1 clic).")
     if _fix_missing_sibling_credential(wf):
@@ -7549,6 +7664,8 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
                                 if meter else None), cap=450,
                       on_tick=(meter.live_gen if meter else None))
     wf = extract_json(raw)
+    if (not wf or not wf.get("nodes")) and raw:
+        wf = _repair_invalid_workflow_json(raw, log, meter)
     if not wf or not wf.get("nodes"):
         return {}, [], 0
     if meter:
@@ -7564,6 +7681,7 @@ def _modify_once(base_wf: dict, instruction: str, answers: str, diag_txt: str,
     _enforce_user_values(wf, instruction, answers, log)   # vos valeurs font loi
     _preserve_untouched_values(base_wf, wf, instruction, answers, log)  # delta 22/07
     _fix_filter_options(wf)
+    _fix_switch_rules_schema(wf)
     _fix_drive_defaults(wf)
     _fix_missing_sibling_credential(wf)
     _fix_flaky_http_retry(wf)

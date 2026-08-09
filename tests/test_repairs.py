@@ -854,12 +854,37 @@ def test_intake_requires_unnamed_sheets_and_notion_destinations():
     assert any("tableau" in q["q"].lower() for q in qs)
     assert any("notion" in q["q"].lower() for q in qs)
     assert all("api" not in q["q"].lower() for q in qs)
+    assert all(q["opts"] == [] for q in qs)
 
     # Une destination nommée ou déjà demandée n'est jamais redemandée.
     named = "Écris dans le Google Sheet « Factures » et la base Notion « Dépenses »."
     assert intake.ensure_resource_questions(named, []) == []
     existing = [{"q": "Quel tableau existant veux-tu utiliser ?", "opts": []}]
     assert len(intake.ensure_resource_questions(ask, existing)) == 2
+
+    airtable = intake.ensure_resource_questions(
+        "Enregistre le score et la décision dans Airtable.", []
+    )
+    assert len(airtable) == 1
+    assert "base" in airtable[0]["q"].lower() and "table" in airtable[0]["q"].lower()
+    assert airtable[0]["opts"] == []
+
+
+def test_live_gate_disables_unresolved_airtable_destination(monkeypatch):
+    """A golden table must not receive writes using arbitrary client field names."""
+    import live_verify as lv
+
+    monkeypatch.setattr(lv, "_api", lambda *_a, **_kw: ({}, 0))
+    needs = set()
+    wf = {"nodes": [_n("Créer Airtable", "n8n-nodes-base.airtable", {
+        "resource": "record", "operation": "create",
+        "base": {"__rl": True, "mode": "list", "value": ""},
+        "table": {"__rl": True, "mode": "list", "value": ""},
+        "columns": {"mappingMode": "defineBelow", "value": {"score": 10}},
+    }, typeVersion=2.1)], "connections": {}}
+    lv._attach_golden(wf, needs)
+    assert wf["nodes"][0]["disabled"] is True
+    assert "Créer Airtable" in needs
 
 
 def test_resource_answers_reach_sheets_and_notion_without_title_cross_talk():
@@ -941,6 +966,63 @@ def test_unprotected_code_reference_is_guarded():
     code = wf["nodes"][0]["parameters"]["jsCode"]
     assert "try { facture = $('Parser').item.json || {}; } catch (e) { return []; }" in code
     assert idem_fix.fix_unprotected_code_reference(wf) == 0
+
+
+def test_indexed_all_fallback_never_uses_ambiguous_item():
+    wf = {"nodes": [_n("Contexte final", "n8n-nodes-base.code", {
+        "jsCode": (
+            "const items = $input.all();\n"
+            "return items.map((x, index) => {\n"
+            "  const original = $('Identifier').all()?.[index]?.json ?? "
+            "$('Identifier').item?.json ?? {};\n"
+            "  return { json: original };\n"
+            "});"
+        ),
+    })]}
+    assert idem_fix.fix_ambiguous_item_fallback(wf) == 1
+    code = wf["nodes"][0]["parameters"]["jsCode"]
+    assert "$('Identifier').first().json" in code
+    assert "$('Identifier').item?.json" not in code
+    assert idem_fix.fix_ambiguous_item_fallback(wf) == 0
+
+
+def test_single_webhook_event_uses_unambiguous_named_references():
+    wf = {"nodes": [
+        _n("Entrée", "n8n-nodes-base.webhook", {}),
+        _n("Envoyer", "n8n-nodes-base.gmail", {
+            "message": "=Score {{ $('Parser').item.json.score }}",
+            "subject": "={{ $('Parser').item?.json.label }}",
+        }),
+    ]}
+    assert idem_fix.fix_single_event_item_references(wf) == 1
+    params = wf["nodes"][1]["parameters"]
+    assert "$('Parser').first().json.score" in params["message"]
+    assert "$('Parser').first().json.label" in params["subject"]
+    assert idem_fix.fix_single_event_item_references(wf) == 0
+
+    fanout = {"nodes": wf["nodes"] + [
+        _n("Séparer", "n8n-nodes-base.splitOut", {"fieldToSplitOut": "leads"}),
+    ]}
+    fanout["nodes"][1]["parameters"]["message"] = "={{ $('Parser').item.json.score }}"
+    assert idem_fix.fix_single_event_item_references(fanout) == 0
+
+
+def test_empty_object_fallback_also_catches_unexecuted_branch():
+    wf = {"nodes": [_n("Restaurer", "n8n-nodes-base.code", {
+        "jsCode": (
+            "const items = $input.all();\n"
+            "return items.map((x, index) => {\n"
+            "  const decision = $('Décision').all()?.[index]?.json ?? {};\n"
+            "  return { json: { ...decision } };\n"
+            "});"
+        ),
+    })]}
+    assert idem_fix.fix_code_reference_default_guards(wf) == 1
+    code = wf["nodes"][0]["parameters"]["jsCode"]
+    assert "let decision = {};" in code
+    assert "try { decision =" in code
+    assert "catch (e) { decision = {}; }" in code
+    assert idem_fix.fix_code_reference_default_guards(wf) == 0
 
 
 def test_notion_database_row_is_not_false_idempotence_failure():
@@ -1090,6 +1172,39 @@ def test_native_parameter_aliases_are_detected_repaired_and_idempotent():
     assert hubspot["contactId"] == "={{ $('Chercher HubSpot').first().json.id }}"
     assert not any("baseId/tableName" in issue["msg"] or "results[0].id" in issue["msg"]
                    for issue in lint(wf))
+    assert idem_fix.fix_native_parameter_aliases(wf) == 0
+
+
+def test_legacy_airtable_v1_fields_become_current_resource_mapper():
+    wf = {"nodes": [
+        _n("Chercher", "n8n-nodes-base.airtable", {
+            "operation": "search", "application": "", "table": "",
+            "filterByFormula": "=LOWER({email})='x'", "options": {},
+        }, typeVersion=1),
+        _n("Mettre à jour", "n8n-nodes-base.airtable", {
+            "operation": "update", "application": "appTest", "table": "Prospects",
+            "id": "={{ $json.id }}", "fields": {"score": "={{ $json.score }}"},
+            "options": {},
+        }, typeVersion=1),
+        _n("Créer", "n8n-nodes-base.airtable", {
+            "operation": "create", "application": "appTest", "table": "Prospects",
+            "fields": {"email": "={{ $json.email }}"}, "options": {},
+        }, typeVersion=1),
+    ], "connections": {}}
+
+    assert idem_fix.fix_native_parameter_aliases(wf) > 0
+    search, update, create = wf["nodes"]
+    for node in (search, update, create):
+        params = node["parameters"]
+        assert node["typeVersion"] == 2.1
+        assert params["resource"] == "record"
+        assert isinstance(params["base"], dict)
+        assert isinstance(params["table"], dict)
+        assert "application" not in params and "fields" not in params
+    assert "id" not in update["parameters"]
+    assert update["parameters"]["columns"]["value"]["id"] == "={{ $json.id }}"
+    assert update["parameters"]["columns"]["matchingColumns"] == ["id"]
+    assert create["parameters"]["columns"]["value"]["email"] == "={{ $json.email }}"
     assert idem_fix.fix_native_parameter_aliases(wf) == 0
 
 

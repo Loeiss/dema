@@ -1217,12 +1217,52 @@ def fix_native_parameter_aliases(wf: dict) -> int:
         node_type = str(node.get("type") or "").lower()
         params = node.setdefault("parameters", {})
         if node_type.endswith(".airtable"):
+            airtable_changed = False
             if "base" not in params and "baseId" in params:
                 params["base"] = params.pop("baseId")
                 nfix += 1
+                airtable_changed = True
+            if "base" not in params and "application" in params:
+                params["base"] = params.pop("application")
+                nfix += 1
+                airtable_changed = True
             if "table" not in params and "tableName" in params:
                 params["table"] = params.pop("tableName")
                 nfix += 1
+                airtable_changed = True
+            for field in ("base", "table"):
+                value = params.get(field)
+                if not isinstance(value, dict):
+                    params[field] = {"__rl": True, "mode": "list", "value": value or ""}
+                    nfix += 1
+                    airtable_changed = True
+            operation = str(params.get("operation") or "")
+            fields = params.pop("fields", None)
+            if isinstance(fields, dict) and operation in {"create", "update", "upsert"}:
+                values = dict(fields)
+                matching = []
+                if operation in {"update", "upsert"} and params.get("id"):
+                    values.setdefault("id", params.pop("id"))
+                    matching = ["id"]
+                params["columns"] = {
+                    "value": values,
+                    "schema": [],
+                    "mappingMode": "defineBelow",
+                    "matchingColumns": matching,
+                    "attemptToConvertTypes": False,
+                    "convertFieldsToString": False,
+                }
+                nfix += 1
+                airtable_changed = True
+            if "resource" not in params:
+                params["resource"] = "record"
+                nfix += 1
+                airtable_changed = True
+            current_version = float(node.get("typeVersion") or 0)
+            if current_version < 2.1:
+                node["typeVersion"] = 2.1
+                if not airtable_changed:
+                    nfix += 1
         if (node_type.endswith(".hubspot")
                 and str(params.get("resource") or "contact") == "contact"
                 and str(params.get("operation") or "") == "get"):
@@ -1354,6 +1394,108 @@ def fix_unprotected_code_reference(wf: dict) -> int:
 
         params[key] = simple.sub(guarded, code)
         nfix += 1
+    return nfix
+
+
+def fix_ambiguous_item_fallback(wf: dict) -> int:
+    """Replace an ambiguous ``.item`` fallback after an indexed ``.all()`` lookup.
+
+    n8n raises ``Multiple matches`` when ``.item`` cannot infer which upstream item
+    belongs to the current one.  In the recurring generated pattern the preferred
+    value is already selected by index; ``.first()`` is only a final fallback when
+    that index is absent, so it is deterministic and preserves the intended data.
+    """
+    nfix = 0
+    pattern = re.compile(
+        r"(?P<all>\$\((?P<q>['\"])(?P<name>[^'\"]+)(?P=q)\)\.all\(\)\?\.\[index\]"
+        r"\?\.json\s*\?\?\s*)"
+        r"\$\((?P=q)(?P=name)(?P=q)\)\.item\?\.json"
+    )
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".code"):
+            continue
+        params = node.get("parameters") or {}
+        key = "jsCode" if "jsCode" in params else "code"
+        code = str(params.get(key) or "")
+
+        def unambiguous(match):
+            quote, name = match.group("q"), match.group("name")
+            return f"{match.group('all')}$({quote}{name}{quote}).first().json"
+
+        fixed = pattern.sub(unambiguous, code)
+        if fixed != code:
+            params[key] = fixed
+            nfix += 1
+    return nfix
+
+
+def fix_single_event_item_references(wf: dict) -> int:
+    """Use ``.first()`` for named references in a proven single-event workflow.
+
+    Webhook/form executions carry one business event, but branching and Merge nodes can
+    make n8n's implicit item-linking ambiguous.  ``.item`` then raises ``Multiple
+    matches`` even though the intended event is unique.  We abstain as soon as an
+    explicit fan-out node exists. Code-node lookups are subsequently protected by the
+    control-flow-aware default guard.
+    """
+    nodes = wf.get("nodes") or []
+    types = [str(n.get("type") or "").lower() for n in nodes]
+    if not any(t.endswith((".webhook", ".formtrigger", ".typeformtrigger")) for t in types):
+        return 0
+    if any(t.endswith((".splitout", ".splitinbatches", ".loopoveritems")) for t in types):
+        return 0
+    pattern = re.compile(r"(\$\(['\"][^'\"]+['\"]\))\.item\??\.json")
+
+    def rewrite(value):
+        if isinstance(value, str):
+            return pattern.sub(r"\1.first().json", value)
+        if isinstance(value, list):
+            return [rewrite(v) for v in value]
+        if isinstance(value, dict):
+            return {k: rewrite(v) for k, v in value.items()}
+        return value
+
+    nfix = 0
+    for node in nodes:
+        params = node.get("parameters") or {}
+        fixed = rewrite(params)
+        if fixed != params:
+            node["parameters"] = fixed
+            nfix += 1
+    return nfix
+
+
+def fix_code_reference_default_guards(wf: dict) -> int:
+    """Guard named-node lookups that already declare an empty-object fallback.
+
+    ``?? {}`` does not protect against ``$('Branch')`` throwing when that branch never
+    ran.  The generated code has already specified the desired fallback, so wrapping
+    only that assignment in try/catch is semantics-preserving and deterministic.
+    """
+    nfix = 0
+    assignment = re.compile(
+        r"(?m)^(?P<indent>\s*)const\s+(?P<var>[A-Za-z_$][\w$]*)\s*=\s*"
+        r"(?P<expr>[^\n;]*\$\(['\"][^'\"]+['\"]\)[^\n;]*\?\?\s*\{\})\s*;"
+    )
+    for node in wf.get("nodes") or []:
+        if not (node.get("type") or "").lower().endswith(".code"):
+            continue
+        params = node.get("parameters") or {}
+        key = "jsCode" if "jsCode" in params else "code"
+        code = str(params.get(key) or "")
+
+        def guarded(match):
+            indent = match.group("indent")
+            var = match.group("var")
+            expr = match.group("expr")
+            return (f"{indent}let {var} = {{}};\n"
+                    f"{indent}try {{ {var} = ({expr}) || {{}}; }} "
+                    f"catch (e) {{ {var} = {{}}; }}")
+
+        fixed = assignment.sub(guarded, code)
+        if fixed != code:
+            params[key] = fixed
+            nfix += 1
     return nfix
 
 

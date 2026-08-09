@@ -416,7 +416,7 @@ def wants_deep_questions(ask: str) -> bool:
 
 
 def ensure_resource_questions(ask: str, questions: list) -> list:
-    """Add missing business questions for Sheets and Notion destinations.
+    """Add missing business questions for Sheets, Notion and Airtable destinations.
 
     The language model is asked to collect every business value, but a missing
     spreadsheet or Notion database makes an otherwise valid workflow impossible to
@@ -433,11 +433,8 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
     asks_sheet = any(word in asked for word in ("tableau", "sheet", "feuille"))
     if uses_sheets and not named_sheet and not asks_sheet:
         out.append({
-            "q": "Dans quel tableau Google Sheets veux-tu vérifier les doublons et enregistrer les résultats ?",
-            "opts": [
-                "Créer un nouveau tableau « Suivi des factures » pour moi",
-                "Utiliser un tableau existant — j'écris son nom",
-            ],
+            "q": "Quel est le nom du tableau Google Sheets à utiliser (ou le nom du nouveau tableau à créer) ?",
+            "opts": [],
             "multi": False,
         })
 
@@ -446,11 +443,19 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
     asks_notion = "notion" in asked or "base" in asked
     if uses_notion and not named_notion and not asks_notion:
         out.append({
-            "q": "Dans quelle base Notion veux-tu créer les éléments validés ?",
-            "opts": [
-                "Utiliser une base existante — j'écris son nom",
-                "Créer une nouvelle base « Dépenses fournisseurs » pour moi",
-            ],
+            "q": "Quel est le nom de la base Notion à utiliser (ou de la nouvelle base à créer) ?",
+            "opts": [],
+            "multi": False,
+        })
+    uses_airtable = "airtable" in text
+    named_airtable = bool(re.search(
+        r"(?:base|table|tableau)\s+airtable\s*[«\"']", text
+    ))
+    asks_airtable = "airtable" in asked
+    if uses_airtable and not named_airtable and not asks_airtable:
+        out.append({
+            "q": "Quels sont les noms de la base et de la table Airtable à utiliser ?",
+            "opts": [],
             "multi": False,
         })
     return out

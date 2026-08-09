@@ -73,6 +73,62 @@ def test_three_step_cross_service_transaction_is_medium():
     assert result["features"]["numbered_steps"] == 3
 
 
+def test_agentic_guarded_autonomy_is_hard_even_when_prompt_is_short():
+    result = assess_workflow_difficulty(
+        "Un agent IA prépare une réponse Shopify et choisit entre information, "
+        "geste commercial proposé ou ticket Zendesk. Aucune compensation ne doit "
+        "être exécutée automatiquement. Journaliser la décision."
+    )
+    assert result["features"]["agentic"] is True
+    assert result["features"]["safety"] is True
+    assert result["tier"] == "hard"
+
+
+def test_invalid_long_json_gets_targeted_syntax_repair(monkeypatch):
+    calls = []
+
+    def fake_gen(prompt, model, **_kwargs):
+        calls.append((prompt, model))
+        return '{"name":"réparé","nodes":[{"name":"Départ","type":"n8n-nodes-base.manualTrigger","parameters":{}}],"connections":{}}'
+
+    monkeypatch.setattr(server, "_gen_capped", fake_gen)
+    logs = []
+    repaired = server._repair_invalid_workflow_json(
+        '{"name":"cassé","nodes":[}', logs.append
+    )
+    assert repaired["name"] == "réparé"
+    assert calls[0][1] == server.FLASH
+    assert "UNIQUEMENT la syntaxe JSON" in calls[0][0]
+    assert any("graphe conservé" in line for line in logs)
+    assert server._repair_invalid_workflow_json("aucun json", logs.append) is None
+
+
+def test_obsolete_switch_rules_are_converted_and_idempotent():
+    wf = {"nodes": [{
+        "name": "Routeur VERT / ROUGE",
+        "type": "n8n-nodes-base.switch",
+        "typeVersion": 3,
+        "parameters": {
+            "rules": {"rules": [
+                {"value1": "={{ $json.isCoherent }}", "operation": "equal", "value2": True},
+                {"value1": "={{ $json.confiance }}", "operation": "largerEqual", "value2": 0.75},
+            ], "combinator": "and"},
+            "options": {"fallbackOutput": 2, "allMatchingOutputs": False},
+        },
+    }]}
+    assert server._fix_switch_rules_schema(wf) == 1
+    node = wf["nodes"][0]
+    assert node["typeVersion"] == 3.2
+    assert node["parameters"]["options"] == {"fallbackOutput": "extra"}
+    values = node["parameters"]["rules"]["values"]
+    assert len(values) == 1
+    conditions = values[0]["conditions"]
+    assert conditions["combinator"] == "and"
+    assert conditions["conditions"][0]["operator"]["type"] == "boolean"
+    assert conditions["conditions"][1]["operator"]["operation"] == "gte"
+    assert server._fix_switch_rules_schema(wf) == 0
+
+
 def test_market_corpus_never_under_routes_known_hard_cases():
     rows = [
         json.loads(line)
