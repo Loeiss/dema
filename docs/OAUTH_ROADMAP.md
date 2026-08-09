@@ -31,10 +31,12 @@ FLUXO_OAUTH_GOOGLE_REDIRECT_URI=http://localhost:8800/api/oauth/google/callback
 FLUXO_OAUTH_TOKEN_ENCRYPTION_KEY=...
 ```
 
-Ce flux est volontairement limité à **un pilote local**. Le produit actuel ne
-dispose pas encore de sessions utilisateur côté serveur : accepter un `user_id`
-depuis localStorage créerait un risque de mélange de tokens entre entreprises.
-Il ne rattache pas encore le token à un credential n8n natif.
+Le premier flux était volontairement limité à **un pilote local**. Fluxo dispose
+maintenant de sessions serveur opaques (`HttpOnly`) et chaque nouvelle connexion
+Google est chiffrée puis rattachée à l'espace serveur de l'utilisateur ; aucun
+`user_id` issu de localStorage n'est accepté. Le raccordement automatique de ce
+jeton au credential n8n du bon tenant reste la prochaine étape : le bridge
+actuel ne doit pas être présenté comme du multi-tenant prêt à vendre.
 
 ## Décision commerciale à obtenir avant implémentation
 
