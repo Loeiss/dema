@@ -71,7 +71,13 @@
         <p class="small" id="googleOAuthStatus" style="margin:6px 0 12px">Vérification de la connexion sécurisée…</p>
         <button class="secondary" id="googleOAuthButton" onclick="connectGoogleOAuth()">Connecter Google</button>
       </div>
-      <p class="small" style="margin-top:12px;color:var(--muted)">Le compte Google est autorisé dans la fenêtre officielle Google. Son jeton est chiffré et lié à votre espace Fluxo ; il n'est jamais affiché dans le navigateur. Slack, Microsoft et Notion restent provisoirement gérés dans n8n.</p>
+      <div class="card" id="integrationConnectCard" style="margin-top:14px" hidden>
+        <b style="font-size:15px">Applications connectées · pilote</b>
+        <p class="small" id="integrationConnectStatus" style="margin:6px 0 12px">Vérification du coffre d'intégrations…</p>
+        <div id="integrationAccounts"></div>
+        <button class="secondary" id="integrationConnectButton" onclick="connectIntegrationAccount()">Connecter une application</button>
+      </div>
+      <p class="small" style="margin-top:12px;color:var(--muted)">Les autorisations passent toujours par la fenêtre officielle de l’application. Fluxo ne montre jamais les jetons dans le navigateur ; les applications qui ne sont pas encore proposées ici restent provisoirement gérées dans n8n.</p>
     </section>
 
     <section data-p="orga" hidden>
@@ -258,6 +264,62 @@ async function refreshGoogleOAuthStatus(){
   }
 }
 function connectGoogleOAuth(){ location.assign('/api/oauth/google/start'); }
+
+function renderIntegrationAccounts(accounts){
+  const zone=$('integrationAccounts');
+  if(!zone) return;
+  if(!accounts.length){
+    zone.innerHTML='<p class="small muted" style="margin:0 0 12px">Aucune application connectée dans ce coffre.</p>';
+    return;
+  }
+  zone.innerHTML=accounts.map(a=>{
+    const accountId=encodeURIComponent(String(a.id||'')).replace(/'/g,'%27');
+    return '<div class="member" style="margin:0 0 10px">'
+      +'<div style="flex:1"><b>'+esc(a.app_label||a.app||'Application')+'</b>'
+      +'<div class="small">'+esc(a.name||'Compte autorisé')+(a.healthy===false?' · reconnexion nécessaire':' · connecté')+'</div></div>'
+      +'<button class="ghost" style="font-size:13px;color:#c0392b" onclick="disconnectIntegrationAccount(decodeURIComponent(\''+accountId+'\'))">Déconnecter</button>'
+      +'</div>';
+  }).join('');
+}
+async function refreshIntegrationStatus(){
+  const card=$('integrationConnectCard'), label=$('integrationConnectStatus'), button=$('integrationConnectButton');
+  if(!card || !label || !button) return;
+  try{
+    const status=await api('integrations/pipedream/status',{});
+    if(status.error) throw new Error(status.error);
+    if(!status.configured){ card.hidden=true; return; }
+    card.hidden=false;
+    const result=await api('integrations/pipedream/accounts',{});
+    if(result.error) throw new Error(result.error);
+    const accounts=Array.isArray(result.accounts)?result.accounts:[];
+    label.textContent=accounts.length
+      ? accounts.length+' compte'+(accounts.length>1?'s':'')+' isolé'+(accounts.length>1?'s':'')+' dans votre espace Fluxo.'
+      : 'Connectez Google, HubSpot, Notion, Slack ou une autre application.';
+    renderIntegrationAccounts(accounts);
+  }catch(_){
+    card.hidden=false;
+    label.textContent='Le coffre d’intégrations est momentanément indisponible.';
+    button.disabled=true;
+  }
+}
+async function connectIntegrationAccount(){
+  const button=$('integrationConnectButton');
+  button.disabled=true;
+  try{
+    const result=await api('integrations/pipedream/connect',{});
+    if(!result.connect_link_url) throw new Error(result.error||'Lien de connexion absent');
+    location.assign(result.connect_link_url);
+  }catch(_){
+    button.disabled=false;
+    toast('La connexion de l’application est momentanément indisponible.');
+  }
+}
+async function disconnectIntegrationAccount(accountId){
+  if(!await fluxoConfirm('Cette application ne pourra plus être utilisée par les automatisations de cet espace.', {title:'Déconnecter cette application ?', danger:true, okText:'Déconnecter'})) return;
+  const result=await api('integrations/pipedream/disconnect',{account_id:accountId});
+  if(result.ok){ toast('Application déconnectée.'); refreshIntegrationStatus(); }
+  else toast(result.error||'La déconnexion n’a pas abouti.');
+}
 
 // ── Membres de l'équipe : invitation réelle (persistée) + lien à envoyer ──
 function members(){ try{ return JSON.parse(localStorage.fluxo_members||'[]'); }catch(e){ return []; } }
@@ -484,6 +546,7 @@ async function vaultForget(kind, id){
 }
 renderInfos();
 refreshGoogleOAuthStatus();
+refreshIntegrationStatus();
 
 // ── Clés API : nommées, masquées, copiables, révocables ──
 function apiKeys(){ try{ return JSON.parse(localStorage.fluxo_apikeys||'[]'); }catch(e){ return []; } }

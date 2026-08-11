@@ -73,6 +73,92 @@ from oauth import (OAuthConfigurationError, begin_google_local_pilot,  # noqa: E
 from identity import (IdentityError, SESSION_COOKIE, current_session,  # noqa: E402
                       expired_session_cookie, login_google, logout,
                       session_cookie)
+from integrations.pipedream import (PipedreamProvider,  # noqa: E402
+                                    public_status as pipedream_public_status)
+
+
+_PIPEDREAM_PROVIDER: PipedreamProvider | None = None
+_PIPEDREAM_ACCOUNT_ID = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
+_INTEGRATION_RATE_LOG: dict[tuple[str, str], list[float]] = {}
+_INTEGRATION_RATE_LOCK = threading.Lock()
+_INTEGRATION_LIMITS = {
+    "connect": (20, 3600, 300),
+    "accounts": (300, 3600, 3000),
+    "disconnect": (30, 3600, 300),
+}
+
+
+def _pipedream_provider() -> PipedreamProvider:
+    """Return one process-local client so its short-lived server token is reused."""
+    global _PIPEDREAM_PROVIDER
+    if _PIPEDREAM_PROVIDER is None:
+        _PIPEDREAM_PROVIDER = PipedreamProvider.from_env()
+    return _PIPEDREAM_PROVIDER
+
+
+def _public_pipedream_account(raw: dict) -> dict | None:
+    """Apply a second allow-list at the HTTP boundary.
+
+    The provider already strips credentials. This duplicate boundary means a
+    future adapter change still cannot expose tokens, external IDs or upstream
+    error bodies through the profile page.
+    """
+    account_id = str(raw.get("id") or "")
+    if not _PIPEDREAM_ACCOUNT_ID.fullmatch(account_id):
+        return None
+    app_raw = raw.get("app")
+    if isinstance(app_raw, dict):
+        app = str(app_raw.get("name_slug") or "")[:100]
+        app_label = str(app_raw.get("name") or app or "Application")[:120]
+    else:
+        app = str(app_raw or "")[:100]
+        app_label = str(raw.get("app_label") or app or "Application")[:120]
+    return {
+        "id": account_id,
+        "name": str(raw.get("name") or "Compte autorisé")[:160],
+        "app": app,
+        "app_label": app_label,
+        "healthy": raw.get("healthy") is True,
+        "dead": raw.get("dead") is True,
+    }
+
+
+def _safe_pipedream_connect_link(link: str) -> bool:
+    """Only allow the browser to leave Fluxo for an official HTTPS host."""
+    import urllib.parse
+    try:
+        parsed = urllib.parse.urlsplit(str(link or ""))
+        host = (parsed.hostname or "").lower().rstrip(".")
+        return (
+            parsed.scheme == "https"
+            and not parsed.username
+            and not parsed.password
+            and parsed.port in {None, 443}
+            and (host == "pipedream.com" or host.endswith(".pipedream.com"))
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _integration_rate_check(workspace_id: str, operation: str) -> bool:
+    """Bound provider quota consumption per workspace and for the whole process."""
+    per_workspace, window, global_limit = _INTEGRATION_LIMITS[operation]
+    now = time.monotonic()
+    keys = ((workspace_id, operation), ("*", operation))
+    with _INTEGRATION_RATE_LOCK:
+        for key in keys:
+            _INTEGRATION_RATE_LOG[key] = [
+                timestamp for timestamp in _INTEGRATION_RATE_LOG.get(key, [])
+                if now - timestamp < window
+            ]
+        if (
+            len(_INTEGRATION_RATE_LOG[keys[0]]) >= per_workspace
+            or len(_INTEGRATION_RATE_LOG[keys[1]]) >= global_limit
+        ):
+            return False
+        for key in keys:
+            _INTEGRATION_RATE_LOG[key].append(now)
+    return True
 
 
 # champs internes de n8n : NE JAMAIS les montrer à l'utilisateur (ce sont des rouages)
@@ -8434,6 +8520,83 @@ class H(BaseHTTPRequestHandler):
                 self._send({"questions": PROFILE_QUESTIONS})
             elif p == "/api/oauth/status":
                 self._send(public_oauth_status(workspace_id=session["workspace_id"]))
+            elif p == "/api/integrations/pipedream/status":
+                status = pipedream_public_status()
+                self._send({
+                    "configured": bool(status.get("ready")),
+                    "environment": status.get("environment"),
+                    "mode": status.get("mode"),
+                }, headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/pipedream/connect":
+                if not _integration_rate_check(session["workspace_id"], "connect"):
+                    self._send({"error": "trop de tentatives de connexion, réessayez plus tard"},
+                               code=429, headers={"Cache-Control": "no-store"})
+                    return
+                if not pipedream_public_status().get("ready"):
+                    self._send({"error": "coffre d’intégrations non configuré"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    link = _pipedream_provider().create_connect_link(session["workspace_id"])
+                except Exception:  # noqa: BLE001 - never reflect provider details
+                    self._send({"error": "connexion d’application momentanément indisponible"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                if not _safe_pipedream_connect_link(link):
+                    self._send({"error": "lien de connexion fournisseur refusé"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                # The hosted link contains the intended ten-minute Connect token.
+                # No server access token or customer OAuth credential is returned.
+                self._send({"connect_link_url": link},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/pipedream/accounts":
+                if not _integration_rate_check(session["workspace_id"], "accounts"):
+                    self._send({"error": "trop de vérifications, réessayez plus tard"},
+                               code=429, headers={"Cache-Control": "no-store"})
+                    return
+                if not pipedream_public_status().get("ready"):
+                    self._send({"error": "coffre d’intégrations non configuré"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    raw_accounts = _pipedream_provider().list_accounts(session["workspace_id"])
+                    accounts = [public for raw in raw_accounts
+                                if isinstance(raw, dict)
+                                for public in [_public_pipedream_account(raw)]
+                                if public is not None]
+                except Exception:  # noqa: BLE001 - upstream bodies may contain customer data
+                    self._send({"error": "comptes connectés momentanément indisponibles"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"accounts": accounts}, headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/pipedream/disconnect":
+                if not _integration_rate_check(session["workspace_id"], "disconnect"):
+                    self._send({"ok": False, "error": "trop de demandes, réessayez plus tard"},
+                               code=429, headers={"Cache-Control": "no-store"})
+                    return
+                account_id = str(body.get("account_id") or "")
+                if not _PIPEDREAM_ACCOUNT_ID.fullmatch(account_id):
+                    self._send({"ok": False, "error": "compte invalide"}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    provider = _pipedream_provider()
+                    # Verify ownership again at the HTTP boundary, independently
+                    # from the provider's own mandatory ownership check.
+                    owned = {str(account.get("id") or "")
+                             for account in provider.list_accounts(session["workspace_id"])
+                             if isinstance(account, dict)}
+                    if account_id not in owned:
+                        self._send({"ok": False, "error": "compte introuvable dans cet espace"},
+                                   code=404, headers={"Cache-Control": "no-store"})
+                        return
+                    provider.delete_account(session["workspace_id"], account_id)
+                except Exception:  # noqa: BLE001 - never expose provider response bodies
+                    self._send({"ok": False, "error": "déconnexion momentanément indisponible"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True}, headers={"Cache-Control": "no-store"})
             elif p == "/api/managed-n8n-status":
                 self._send(managed_n8n_public_status(session["workspace_id"]))
             elif p == "/api/oauth/google/sync-n8n":
