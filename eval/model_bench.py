@@ -19,13 +19,18 @@ import json
 import os
 import pathlib
 import re
-import ssl
 import sys
 import time
 import urllib.request
 
+try:
+    from .tls_context import verified_tls_context
+except ImportError:  # direct script execution
+    from tls_context import verified_tls_context
+
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
+_CTX = verified_tls_context()
 
 
 def _load_dotenv(path: pathlib.Path) -> None:
@@ -125,7 +130,7 @@ def load_live_prices(timeout: int = 12) -> tuple[dict[str, tuple[float, float]],
     try:
         with urllib.request.urlopen(
                 "https://openrouter.ai/api/v1/models", timeout=timeout,
-                context=ssl._create_unverified_context()) as response:
+                context=_CTX) as response:
             payload = json.loads(response.read().decode("utf-8"))
         return prices_from_openrouter_catalog(payload), "openrouter-live"
     except Exception:  # noqa: BLE001 - a benchmark must still be runnable offline

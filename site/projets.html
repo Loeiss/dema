@@ -68,11 +68,16 @@
 if(!localStorage.fluxo_user){ location.href='connexion.html'; }
 const $=id=>document.getElementById(id);
 const who = (localStorage.fluxo_name || (localStorage.fluxo_user||'').split('@')[0] || '');
-const credits = (+(localStorage.credits||8000)).toLocaleString('fr-FR')+' crédits';
+const cachedCredits=window.FluxoCredits&&window.FluxoCredits.cached();
+const credits=(cachedCredits?cachedCredits.available.toLocaleString('fr-FR'):'…')+' crédits';
 $('avaInit').textContent=((localStorage.fluxo_user||'?')[0]||'?').toUpperCase();
 $('whoName').textContent=who||'Mon espace';
 $('whoCredits').textContent=credits;
 $('navCredits').textContent=credits;
+if(window.FluxoCredits) window.FluxoCredits.refresh().then(c=>{
+  const txt=c.available.toLocaleString('fr-FR')+' crédits';
+  $('whoCredits').textContent=txt; $('navCredits').textContent=txt;
+}).catch(()=>{});
 $('logoutBtn').onclick=()=>{ localStorage.removeItem('fluxo_user'); location.href='index.html'; };
 
 // badge d'espace (organisation) dans la barre du haut — cette page n'utilise pas le nav standard

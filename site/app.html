@@ -259,7 +259,14 @@
 <script src="chooser.js"></script>
 <script>
 if(!localStorage.fluxo_user){ location.href = 'connexion.html'; }
-let credits = +(localStorage.credits || 500);
+const CREDIT_CACHE_KEY='fluxo_server_credits_cache';
+function cachedServerCredits(){
+  try{ const c=JSON.parse(localStorage.getItem(CREDIT_CACHE_KEY)||'null');
+    return c&&Number.isFinite(Number(c.available))?c:null; }catch(e){ return null; }
+}
+let creditState=cachedServerCredits();
+let credits=creditState?Math.max(0,Number(creditState.available)||0):0;
+let creditsVerified=false;
 let profile = {}, answers = {};
 const fmt = n => n.toLocaleString('fr-FR') + ' crédits';
 let _creditsBefore=credits;
@@ -364,13 +371,37 @@ function tgChatIdSave(){
   [window._result, window._buildResult].forEach(r=>{ if(r&&r.workflow) applyClientValues(r.workflow); });
   addBubble('ai','✓ Chat ID enregistré pour toujours : je le remplirai automatiquement dans toutes vos automatisations Telegram.');
 }
-function refreshCredits(){ $('credits').textContent = fmt(credits); localStorage.credits = credits; }
-function spend(n){ credits = Math.max(0, credits - n); refreshCredits(); }
-function syncCreditsFromStorage(){
-  const raw=localStorage.getItem('credits'), stored=raw===null?credits:Number(raw);
-  if(Number.isFinite(stored) && stored>=0) credits=stored;
-  if($('credits')) $('credits').textContent=fmt(credits);
-  return credits;
+function applyServerCredits(raw){
+  const c=(raw&&raw.credits)||raw;
+  if(!c || !Number.isFinite(Number(c.available))) return null;
+  creditState={period:String(c.period||''), allowance:Math.max(0,Number(c.allowance)||0),
+    spent:Math.max(0,Number(c.spent)||0), reserved:Math.max(0,Number(c.reserved)||0),
+    available:Math.max(0,Number(c.available)||0)};
+  credits=creditState.available; creditsVerified=true;
+  try{ localStorage.setItem(CREDIT_CACHE_KEY,JSON.stringify(creditState)); }catch(e){}
+  refreshCredits();
+  return creditState;
+}
+function refreshCredits(){ if($('credits')) $('credits').textContent=creditState?fmt(credits):'… crédits'; }
+async function syncCreditsFromServer(){
+  try{
+    const c=window.FluxoCredits ? await window.FluxoCredits.refresh() : await fetch('/api/credits',{
+      method:'GET',credentials:'same-origin',cache:'no-store',headers:{'Accept':'application/json'}
+    }).then(async r=>{ const d=await r.json(); if(!r.ok||!d.ok) throw new Error(d.message||'Solde indisponible'); return d.credits; });
+    return applyServerCredits(c);
+  }catch(e){ creditsVerified=false; return null; }
+}
+async function requirePaidCredits(step){
+  const c=await syncCreditsFromServer();
+  if(!c){ toast('Impossible de vérifier votre solde sécurisé. Réessayez dans un instant.'); return false; }
+  if(c.available<=0){ toast('Crédits épuisés : rechargez pour continuer.'); goToCredits(step); return false; }
+  _creditsBefore=c.available;
+  return true;
+}
+function showBillingError(err, step){
+  if(err&&err.credits) applyServerCredits(err.credits);
+  toast((err&&err.message)||'Crédits insuffisants pour lancer cette opération.');
+  goToCredits(step);
 }
 function goToCredits(step){
   // Le plan reste dans fluxo_wizard. Le paramètre de retour permet à la page de
@@ -379,10 +410,10 @@ function goToCredits(step){
   saveWizard({step:step||4, done:false});
   location.href='credits.html?return=app.html';
 }
-window.addEventListener('focus', syncCreditsFromStorage);
-window.addEventListener('pageshow', syncCreditsFromStorage);
-document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) syncCreditsFromStorage(); });
-window.addEventListener('storage', e=>{ if(e.key==='credits') syncCreditsFromStorage(); });
+window.addEventListener('fluxo:credits',e=>applyServerCredits(e.detail));
+window.addEventListener('focus', ()=>syncCreditsFromServer());
+window.addEventListener('pageshow', ()=>syncCreditsFromServer());
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) syncCreditsFromServer(); });
 refreshCredits();
 
 function show(n){
@@ -434,8 +465,15 @@ document.querySelectorAll('.step').forEach(s=>{
   });
 });
 async function api(path, body){
-  const r = await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  return r.json();
+  const r = await fetch('/api/'+path,{method:'POST',credentials:'same-origin',cache:'no-store',
+    headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body)});
+  let d={}; try{ d=await r.json(); }catch(e){}
+  if(d.billing_status) applyServerCredits(d.billing_status);
+  if(r.status===402){
+    const err=new Error(d.message||'Crédits insuffisants pour cette opération.');
+    err.billing=true; err.status=402; err.credits=d.credits||null; throw err;
+  }
+  return d;
 }
 
 // Infrastructure n8n gérée par Fluxo : l'URL et la clé restent uniquement côté
@@ -756,18 +794,26 @@ async function askQuestions(){
     saveWizard({step:3, done:false});
     return;
   }
-  syncCreditsFromStorage();
-  if(credits<20){ toast('Crédits épuisés : rechargez pour créer une nouvelle automatisation.'); goToCredits(2); return; }
   show(3);
   $('qActions').hidden=true;   // « Voir le plan » n'apparaît que quand les questions sont là
   $('questions').innerHTML='<span class="spin"></span>Préparation des questions...';
-  // on ne débite les 20 crédits QUE si le moteur a vraiment répondu (jamais payer pour un échec)
-  let d; try{ d=await api('questions',{ask, profile, usage:usageType()}); }catch(e){ d=null; }
+  // La réservation et le débit réel sont atomiques côté serveur. Même un appel
+  // fournisseur interrompu peut avoir consommé des jetons ; le navigateur ne décide
+  // jamais lui-même de la facturation.
+  let d;
+  try{ d=await api('questions',{ask, profile, usage:usageType()}); }
+  catch(e){
+    if(e&&e.billing){
+      if(e.credits) applyServerCredits(e.credits);
+      $('questions').innerHTML='<div class="notice"><b>Crédits insuffisants.</b> <a href="credits.html?return=app.html">Voir mes crédits</a></div>';
+      return;
+    }
+    d=null;
+  }
   if(!d || (!d.questions && !d.text)){
-    $('questions').innerHTML='<div class="notice"><b>Notre moteur n\'a pas répondu.</b> Rien ne vous a été facturé. <a style="cursor:pointer" onclick="askQuestions()">Réessayer</a></div>';
+    $('questions').innerHTML='<div class="notice"><b>Notre moteur n\'a pas répondu.</b> Seuls les crédits éventuellement déjà consommés sont débités. <a style="cursor:pointer" onclick="askQuestions()">Réessayer</a></div>';
     return;
   }
-  spend(20);
   if(d.questions){
     qDefs=d.questions;
     const w=loadWizard();
@@ -802,12 +848,22 @@ async function makePlan(){
   // plan + reality-check des sources EN PARALLÈLE. Le check des sources reste ACTIF
   // (il nourrit la génération avec la vraie forme des données) mais ne s'affiche plus :
   // côté client il créait plus de confusion que de confiance (décision du 16/07).
-  const [d, sc] = await Promise.all([
-    api('plan',{ask, answers, profile, usage:usageType()}),
-    api('source-check',{ask, answers}).catch(()=>({sources:[]}))  // ne bloque jamais le plan
-  ]);
+  let d, sc;
+  try{
+    [d, sc] = await Promise.all([
+      api('plan',{ask, answers, profile, usage:usageType()}),
+      api('source-check',{ask, answers}).catch(()=>({sources:[]}))  // ne bloque jamais le plan
+    ]);
+  }catch(e){
+    if(e&&e.billing){
+      if(e.credits) applyServerCredits(e.credits);
+      $('plan').innerHTML='<b>Crédits insuffisants.</b> <a href="credits.html?return=app.html">Voir mes crédits</a>';
+      return;
+    }
+    d=null; sc={sources:[]};
+  }
   if(d && d.text){ $('plan').textContent=d.text; saveWizard({plan:d.text}); $('planActions').hidden=false; }
-  else { $('plan').innerHTML='<b>Notre moteur n\'a pas répondu.</b> Rien ne vous a été facturé pour cette étape. <a style="cursor:pointer" onclick="makePlan()">Réessayer</a>'; }
+  else { $('plan').innerHTML='<b>Notre moteur n\'a pas répondu.</b> Seuls les crédits éventuellement déjà consommés sont débités. <a style="cursor:pointer" onclick="makePlan()">Réessayer</a>'; }
   window._sources=(sc&&sc.sources)||[];   // gardées pour la génération (forme réelle des données)
 }
 function renderSources(sources){
@@ -1193,6 +1249,10 @@ function resetBuildProgress(title){
 async function runChatModify(instr, answers){
   const base=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
   if(!base){ addBubble('ai','Je n\'ai plus l\'automatisation sous la main, rouvrez-la depuis « Mes automatisations ».'); return; }
+  if(!await requirePaidCredits(7)){
+    addBubble('ai','La modification n\'a pas démarré : votre solde serveur doit être rechargé ou vérifié.');
+    return;
+  }
   const seq=(window._buildSeq=(window._buildSeq||0)+1);
   window._isModify=true; window._chatFromBuild=true;
   resetBuildProgress(); startTimer();
@@ -1207,7 +1267,10 @@ async function runChatModify(instr, answers){
   };
   let d;
   try{ d=await api('modify',{workflow:base, instruction:instr, answers:answers||'', known:_knownContext()}); }
-  catch(e){ if(seq===window._buildSeq) backToConvWith('Le serveur n\'a pas répondu, réessayez dans un instant.'); return; }
+  catch(e){
+    if(e&&e.billing){ stopTimer(false); _buildDone=true; window._isModify=false; window._chatFromBuild=false; showBillingError(e,7); return; }
+    if(seq===window._buildSeq) backToConvWith('Le serveur n\'a pas répondu, réessayez dans un instant.'); return;
+  }
   if(seq!==window._buildSeq) return;
   // pas de job renvoyé -> on ne poll PAS dans le vide (sinon l'écran reste bloqué à l'infini)
   if(!d || !d.job){
@@ -1583,12 +1646,12 @@ async function gateConnect(){
 }
 function gateSkip(){ window._n8nGateOk=true; $('n8nGate').hidden=true; build(); }
 
-// ── ARRÊTER une construction en cours : le suivi s'arrête, rien n'est facturé
-// (les crédits ne partent qu'à la livraison), et on peut ajuster le plan puis relancer.
+// ── ARRÊTER une construction en cours : le suivi s'arrête et seuls les crédits
+// effectivement consommés avant l'arrêt restent débités.
 async function stopBuild(){
   if(_buildDone) return;
   const isMod=window._isModify;
-  if(!await fluxoConfirm(isMod?'La modification en cours sera interrompue.':'La construction en cours sera interrompue. Rien ne vous sera facturé.',
+  if(!await fluxoConfirm(isMod?'La modification en cours sera interrompue.':'La construction en cours sera interrompue. Seuls les crédits déjà consommés seront débités.',
       {title:isMod?'Arrêter la modification ?':'Arrêter la construction ?', danger:true, okText:'Arrêter'})) return;
   const job=window._job;
   window._buildSeq=(window._buildSeq||0)+1;    // invalide la boucle de suivi en cours
@@ -1597,7 +1660,7 @@ async function stopBuild(){
   $('buildStop').hidden=true;
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
   // VRAI stop côté serveur (endpoint de Loeis, BRIEF_LEO.md tâche 1)
-  if(job){ api('cancel',{job}).catch(()=>{}); }
+  if(job){ api('cancel',{job}).catch(()=>{}).finally(()=>syncCreditsFromServer()); }
   if(isMod){
     // MODIFICATION annulée : le workflow d'origine est intact -> retour à la conversation
     window._isModify=false; window._chatFromBuild=false;
@@ -1612,9 +1675,9 @@ async function stopBuild(){
   if($('progLabel')) $('progLabel').textContent='';
   if($('buildlog')) $('buildlog').innerHTML='<div class="notice" style="background:hsl(38 95% 92%)">'
     +'<b>⏹ La création de l\'automatisation a été arrêtée.</b>'
-    +'<div class="small" style="margin-top:4px">Rien ne vous a été facturé. Vous pouvez ajuster le plan puis la relancer.</div>'
+    +'<div class="small" style="margin-top:4px">Seuls les crédits déjà consommés ont été débités. Vous pouvez ajuster le plan puis relancer.</div>'
     +'<button class="primary" style="margin-top:10px" onclick="show(4)">Revenir au plan</button></div>';
-  addBubble('ai','Construction arrêtée — rien ne vous a été facturé. Revenez au plan pour l\'ajuster, puis relancez quand vous voulez.');
+  addBubble('ai','Construction arrêtée — seuls les crédits déjà consommés ont été débités. Revenez au plan pour l\'ajuster, puis relancez quand vous voulez.');
 }
 // GARDE-FOU anti-blocage : uniquement après une vraie ABSENCE DE PROGRESSION.
 // La durée totale n'est jamais un motif d'arrêt : une passe n8n finale peut
@@ -1625,8 +1688,8 @@ function pollTimedOut(job, seq){
   stopTimer(false); _buildDone=true; $('buildSpin').style.display='none';
   if($('buildStop')) $('buildStop').hidden=true;
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
-  if(job){ api('cancel',{job}).catch(()=>{}); }
-  refreshCredits();   // retire l'aperçu live : aucun spend() n'a été validé
+  if(job){ api('cancel',{job}).catch(()=>{}).finally(()=>syncCreditsFromServer()); }
+  else syncCreditsFromServer();   // retire l'aperçu live depuis le registre serveur
   const wasMod=window._isModify; window._isModify=false; window._chatFromBuild=false;
   setChatLocked(false);   // quoi qu'il arrive, le chat redevient utilisable
   if(wasMod){
@@ -1636,7 +1699,7 @@ function pollTimedOut(job, seq){
     $('buildTitle').textContent='À revoir';
     if($('buildlog')) $('buildlog').innerHTML='<div class="notice" style="background:hsl(38 95% 92%)">'
       +'<b>La construction ne donne plus aucun signe de progression.</b>'
-      +'<div class="small" style="margin-top:4px">Elle a été arrêtée après 10 minutes sans nouvelle étape. Réessayez depuis le plan — rien ne vous a été facturé.</div>'
+      +'<div class="small" style="margin-top:4px">Elle a été arrêtée après 10 minutes sans nouvelle étape. Seuls les crédits déjà consommés ont été débités.</div>'
       +'<button class="primary" style="margin-top:10px" onclick="show(4)">Revenir au plan</button></div>';
     addBubble('ai','La construction a été arrêtée après 10 minutes sans aucun signe de progression. Revenez au plan et relancez.');
   }
@@ -1646,9 +1709,9 @@ function pollTimedOut(job, seq){
 function cutForNoCredits(job){
   window._buildSeq=(window._buildSeq||0)+1;      // stoppe la boucle de suivi
   stopTimer(false); _buildDone=true;
-  if(job) api('cancel',{job}).catch(()=>{});     // vrai stop côté serveur (plus de tokens brûlés)
+  if(job) api('cancel',{job}).catch(()=>{}).finally(()=>syncCreditsFromServer()); // vrai stop côté serveur
   try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
-  credits=0; refreshCredits();                   // solde à zéro
+  syncCreditsFromServer();                       // seul le registre serveur fixe le solde
   $('buildSpin').style.display='none'; $('buildTitle').textContent='Crédits épuisés';
   if($('buildStop')) $('buildStop').hidden=true;
   setChatLocked(true);
@@ -1661,8 +1724,9 @@ function cutForNoCredits(job){
 }
 
 async function build(){
-  syncCreditsFromStorage();
-  if(credits<=0){ toast('Crédits épuisés : rechargez pour construire une nouvelle automatisation.'); goToCredits(); return; }
+  // Le cache du navigateur n'autorise jamais une dépense : on relit le registre
+  // atomique du serveur immédiatement avant de demander une construction.
+  if(!await requirePaidCredits(4)) return;
   const managed=await managedN8n();
   if(managed.enabled) applyManagedN8nUI();
   if(!managed.enabled && !window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
@@ -1690,12 +1754,20 @@ async function build(){
   // chat ID Telegram mémorisé -> transmis au moteur pour qu'il le mette DIRECTEMENT dans les nœuds
   if(localStorage.fluxo_telegram_chat && /telegram/i.test($('ask').value+' '+answers))
     answers += ' | chat ID Telegram à utiliser: '+localStorage.fluxo_telegram_chat;
-  const d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, usage:usageType(), sources:window._sources||[],
+  let d;
+  try{ d=await api('build',{ask:$('ask').value, answers, plan:$('plan').textContent, profile, usage:usageType(), sources:window._sources||[],
     n8n_url:managed.enabled?'':(localStorage.fluxo_n8n_url||''), api_key:managed.enabled?'':(localStorage.fluxo_n8n_key||''),
-    client_n8n:(!managed.enabled&&localStorage.fluxo_n8n_url&&localStorage.fluxo_n8n_key)?{url:localStorage.fluxo_n8n_url, key:localStorage.fluxo_n8n_key}:null});
+    client_n8n:(!managed.enabled&&localStorage.fluxo_n8n_url&&localStorage.fluxo_n8n_key)?{url:localStorage.fluxo_n8n_url, key:localStorage.fluxo_n8n_key}:null}); }
+  catch(e){
+    stopTimer(false); _buildDone=true; $('buildSpin').style.display='none'; if($('buildStop')) $('buildStop').hidden=true;
+    if(e&&e.billing){ showBillingError(e,4); return; }
+    toast('La construction n\'a pas pu démarrer. Réessayez dans un instant.'); show(4); return;
+  }
     // ^ client_n8n : format attendu par le moteur (BRIEF_LEO.md tâche 3) pour lire
     //   l'inventaire des comptes du client et déclencher le dry-run automatique
   if(seq !== window._buildSeq) return;   // un build plus récent a démarré pendant l'attente -> on abandonne celui-ci
+  if(!d || !d.job){ stopTimer(false); _buildDone=true; $('buildSpin').style.display='none'; if($('buildStop')) $('buildStop').hidden=true;
+    toast((d&&d.error)||'La construction n\'a pas pu démarrer.'); show(4); return; }
   window._job=d.job;
   // la construction SURVIT à la navigation : on note le job en cours, et si l'utilisateur
   // va voir son profil (ou ferme l'onglet), on se raccroche au même job à son retour
@@ -1910,7 +1982,7 @@ async function poll(job, seq){
         backToChat();
         return;
       }
-      addBubble('ai','Le serveur a redémarré pendant la construction, elle n\'a pas pu aboutir. Relancez depuis le Plan — rien ne vous a été facturé.'); return; }
+      addBubble('ai','Le serveur a redémarré pendant la construction, elle n\'a pas pu aboutir. Relancez depuis le Plan ; le solde serveur sera réconcilié automatiquement.'); return; }
     setTimeout(()=>poll(job, seq),2000); return; }
   window._noJob=0;
   try{
@@ -1929,17 +2001,13 @@ async function poll(job, seq){
     window._keysAsked=true; try{ askKeysInChat(d.workflow); }catch(e){}
   }
   if(d.costs){ renderCosts(d.costs); }
-  // CRÉDITS ÉPUISÉS EN COURS DE ROUTE : la construction coûte plus que le solde de départ
-  // -> on coupe ici (vrai stop serveur) et on invite à recharger. (demande de Léo 22/07)
-  if(!d.done && !window._isModify && d.costs && d.costs.total!=null
-     && _creditsBefore>0 && d.costs.total>=_creditsBefore && !window._cutNoCredits){
-    window._cutNoCredits=true; cutForNoCredits(job); return;
-  }
   if(d.done){ stopTimer(true); _buildDone=true; $('buildSpin').style.display='none';
     if($('buildStop')) $('buildStop').hidden=true;
     setChatLocked(false);   // build/ajustement terminé -> le chat s'ouvre (toutes issues)
     try{ localStorage.removeItem('fluxo_activeBuild'); }catch(e){}
-    if(d.costs){ const c=d.costs; const tot=(c.total!=null)?c.total:((c.plan||20)+(c.gen||0)+(c.verif||0)+(c.fix||0)); spend(tot); } refreshCredits();
+    // Le règlement est atomique côté serveur. `billing_status` est appliqué par api();
+    // un GET de rattrapage couvre les anciens jobs qui n'en contiendraient pas encore.
+    if(!d.billing_status) await syncCreditsFromServer(); else refreshCredits();
     const isMod=window._isModify;
     // MODIFICATION lancée DEPUIS LA CONVERSATION : on RESTE dans le chat (historique
     // conservé, déploiement accessible) et on répond ici — conversation continue.
@@ -2576,13 +2644,20 @@ async function paintRealRun(){
 // vrais statuts, puis teste et répare le traitement à partir de ces vraies sorties.
 async function repairReal(){
   const p=$('substancePanel'); p.hidden=false;
+  if(!await requirePaidCredits(6)){
+    p.innerHTML='<b>Crédits insuffisants ou solde indisponible.</b> <a href="credits.html?return=app.html">Voir mes crédits</a>';
+    return;
+  }
   const wf=(window._result&&window._result.workflow)||{};
   const src=window._source;
   const t0=Date.now(); const secs=()=>Math.round((Date.now()-t0)/1000)+'s';
   p.innerHTML='<span class="spin"></span> On teste et répare sur vos vraies données...';
   const payload={workflow:wf, sources:window._sources||[]};
   if(src && src.id){ payload.n8n_url=src.n8n_url; payload.api_key=src.api_key; payload.id=src.id; }
-  let d; try{ d=await api('repair',payload); }catch(e){ p.innerHTML='Réparation indisponible.'; return; }
+  let d; try{ d=await api('repair',payload); }catch(e){
+    if(e&&e.billing){ if(e.credits) applyServerCredits(e.credits); p.innerHTML='<b>'+String(e.message||'Crédits insuffisants').replace(/</g,'&lt;')+'</b> <a href="credits.html?return=app.html">Voir mes crédits</a>'; return; }
+    p.innerHTML='Réparation indisponible.'; return;
+  }
   const job=d.job;
   let st={}, tries=0, fails=0;
   while(true){

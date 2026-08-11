@@ -15,11 +15,15 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import ssl
 import time
 import urllib.error
 import urllib.request
 import uuid
+
+try:
+    from .tls_context import verified_tls_context
+except ImportError:  # direct script execution
+    from tls_context import verified_tls_context
 
 HERE = pathlib.Path(__file__).parent
 
@@ -56,7 +60,7 @@ try:
 except Exception:  # noqa: BLE001
     def _rt_substance(wf, nodes_report):  # repli
         return []
-CTX = ssl._create_unverified_context()
+CTX = verified_tls_context()
 B = GOLDEN["n8n_url"].rstrip("/") + "/api/v1"
 
 _CRED_HINTS = ("credential", "authorization", "unauthorized", "no credentials",

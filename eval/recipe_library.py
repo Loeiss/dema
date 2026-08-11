@@ -154,26 +154,30 @@ def skeleton_defects(sk: dict) -> list[str]:
     return out
 
 
-def learn(ask: str, wf: dict) -> None:
-    """AUTO-APPRENTISSAGE : un build livré TOUT VERT devient une recette vérifiée,
-    injectée dans le RAG des builds suivants. Le système s'améliore à chaque build
-    réussi, sans intervention. Dédupliqué par intitulé.
+def learn(ask: str, wf: dict, *, trusted_curated: bool = False) -> bool:
+    """Promote an explicitly curated non-customer example into the shared RAG.
+
+    This function fails closed by default. Product/customer builds must never put
+    prompts or workflows into this global store; callers have to cross an explicit
+    curated-evaluation trust boundary. Deduplicated by title.
 
     GATE D'ENTRÉE : un workflow avec un défaut prêt-pour-prod HAUT n'entre JAMAIS dans
     le RAG (même si la livraison est passée, ex: barrière live indisponible/gate_off).
     Un RAG empoisonné enseigne ses bugs à tous les builds suivants — mesuré en réel."""
+    if not trusted_curated:
+        return False
     import time as _t
     try:
         from prod_lint import lint as _pl
         if any(d.get("sev") == "haut" for d in _pl(wf)):
-            return
+            return False
     except Exception:  # noqa: BLE001
         pass
     name = (ask or "").strip()[:120]
     try:
         if LEARNED.exists() and any(json.loads(l).get("name") == name
                                     for l in LEARNED.read_text().splitlines() if l):
-            return
+            return False
     except Exception:  # noqa: BLE001
         pass
     node_types = [n.get("type", "").split(".")[-1] for n in wf.get("nodes") or []]
@@ -183,6 +187,7 @@ def learn(ask: str, wf: dict) -> None:
          "skeleton": _skeleton(wf, max_nodes=30)}
     with open(LEARNED, "a") as f:
         f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    return True
 
 
 def _load_learned(cap: int = 300) -> list[dict]:

@@ -166,7 +166,7 @@
         <div class="costline"><span>Crédits inclus</span><span>8 000 / mois</span></div>
         <div class="costline"><span>Recharge</span><span>5 € les 1 000 crédits</span></div>
         <div class="costline"><span>Renouvellement</span><span>le 1er du mois</span></div>
-        <div style="margin-top:14px;display:flex;gap:10px"><button onclick="toast('Paiement disponible au lancement.')">Recharger</button><button class="secondary" onclick="resetCredits()">Réinitialiser (démo)</button></div>
+        <div style="margin-top:14px;display:flex;gap:10px"><button onclick="toast('Paiement disponible au lancement.')">Recharger</button></div>
       </div>
     </section>
 
@@ -238,15 +238,21 @@ document.querySelectorAll('#profNav a').forEach(a=>a.onclick=()=>{
 });
 
 // crédits
-const TOTAL=8000, bal=Math.max(0,+(localStorage.credits||TOTAL));
-$('balance').textContent=bal.toLocaleString('fr-FR');
-$('fill').style.width=Math.round(100*bal/TOTAL)+'%';
+function paintProfileCredits(c){
+  if(!c) return;
+  const total=Math.max(1,Number(c.allowance)||0), bal=Math.max(0,Number(c.available)||0);
+  $('balance').textContent=bal.toLocaleString('fr-FR');
+  $('fill').style.width=Math.max(0,Math.min(100,Math.round(100*bal/total)))+'%';
+}
+if(window.FluxoCredits){
+  paintProfileCredits(window.FluxoCredits.cached());
+  window.FluxoCredits.refresh().then(paintProfileCredits).catch(()=>{});
+}
 
 function saveAccount(){ localStorage.fluxo_name=$('fName').value; toast('Compte enregistré.'); setTimeout(()=>location.reload(), 700); }
 function saveUsage(){ localStorage.fluxo_usage=$('fUsage').value; toast('Type d\'usage enregistré. Vos prochaines créations s\'adapteront.'); }
 function savePrefs(){ localStorage.fluxo_tz=$('fTz').value; toast('Préférences enregistrées.'); }
 function toggle2fa(){ $('f2faZone').hidden=!$('f2fa').checked; }
-function resetCredits(){ localStorage.credits=TOTAL; location.reload(); }
 function copyRef(){ navigator.clipboard.writeText($('refLink').value); toast('Lien copié.'); }
 function saveOrg(){ localStorage.fluxo_org=$('fOrg').value.trim(); toast('Organisation enregistrée.'); }
 async function api(path,body){ const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); return r.json(); }

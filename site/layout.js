@@ -2,13 +2,57 @@
    Inclure <script src="layout.js"></script> sur chaque page. */
 (function(){
   const user = localStorage.fluxo_user;
+  const CREDIT_CACHE_KEY = 'fluxo_server_credits_cache';
+
+  function normaliseCredits(raw){
+    const c=(raw&&raw.credits)||raw;
+    if(!c || typeof c!=='object') return null;
+    const out={};
+    ['allowance','spent','reserved','available'].forEach(k=>{
+      const n=Number(c[k]); out[k]=Number.isFinite(n)?Math.max(0,Math.floor(n)):0;
+    });
+    out.period=String(c.period||'');
+    return out;
+  }
+  function cachedCredits(){
+    try{ return normaliseCredits(JSON.parse(localStorage.getItem(CREDIT_CACHE_KEY)||'null')); }
+    catch(e){ return null; }
+  }
+  function paintCredits(c){
+    if(!c) return;
+    document.querySelectorAll('#credits, #navCredits').forEach(el=>{
+      el.textContent=c.available.toLocaleString('fr-FR')+' crédits';
+      el.dataset.creditSource='server';
+    });
+  }
+  let creditsRequest=null;
+  async function loadCredits(force){
+    if(creditsRequest && !force) return creditsRequest;
+    creditsRequest=fetch('/api/credits',{method:'GET',credentials:'same-origin',cache:'no-store',headers:{'Accept':'application/json'}})
+      .then(async r=>{
+        let body={}; try{ body=await r.json(); }catch(e){}
+        if(!r.ok || !body.ok) throw new Error((body&&body.message)||'Solde indisponible');
+        const c=normaliseCredits(body);
+        if(!c) throw new Error('Réponse de crédits invalide');
+        try{ localStorage.setItem(CREDIT_CACHE_KEY,JSON.stringify(c)); }catch(e){}
+        paintCredits(c);
+        window.dispatchEvent(new CustomEvent('fluxo:credits',{detail:c}));
+        return c;
+      })
+      .finally(()=>{ creditsRequest=null; });
+    return creditsRequest;
+  }
+  // Le cache sert uniquement à éviter un badge vide pendant le chargement. Toute
+  // décision payante doit appeler refresh() et être acceptée par le serveur.
+  window.FluxoCredits={refresh:()=>loadCredits(true),load:()=>loadCredits(false),cached:cachedCredits,paint:paintCredits,normalise:normaliseCredits};
 
   function initNav(){
     const links = document.querySelector('nav .links');
     if(!links) return;
     const page = (location.pathname.split('/').pop() || 'index.html');
     const act = p => page===p ? ' class="navactive"' : '';
-    const credits = (+(localStorage.credits||8000)).toLocaleString('fr-FR');
+    const cached = cachedCredits();
+    const credits = cached ? cached.available.toLocaleString('fr-FR') : '…';
     // on RECONSTRUIT entièrement le nav -> zéro doublon, cohérent sur toutes les pages
     if(user){
       // badge d'espace : on VOIT qu'on travaille dans l'organisation (cliquable -> réglages)
@@ -108,8 +152,8 @@
   }
 
   if(document.readyState === 'loading'){
-    document.addEventListener('DOMContentLoaded', ()=>{ initNav(); initFooter(); initSmartLinks(); });
-  } else { initNav(); initFooter(); initSmartLinks(); }
+    document.addEventListener('DOMContentLoaded', ()=>{ initNav(); initFooter(); initSmartLinks(); if(user) loadCredits(false).catch(()=>{}); });
+  } else { initNav(); initFooter(); initSmartLinks(); if(user) loadCredits(false).catch(()=>{}); }
 })();
 
 /* Affiliation : si on arrive via un lien ?ref=..., on retient le parrain jusqu'à l'inscription */

@@ -12,13 +12,17 @@ from __future__ import annotations
 
 import json
 import re
-import ssl
 import time
 import urllib.request
 
+try:
+    from .tls_context import verified_tls_context
+except ImportError:  # direct script execution
+    from tls_context import verified_tls_context
+
 BASE = "https://community.n8n.io"
 HDRS = {"Accept": "application/json", "User-Agent": "n8n-eval-research/0.1 (read-only)"}
-_CTX = ssl._create_unverified_context()  # local machine lacks CA bundle for python
+_CTX = verified_tls_context()
 
 HOWTO = re.compile(
     r"\b(how (to|do|can)|help.*(build|creat|automat)|is it possible|"

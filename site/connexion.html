@@ -80,10 +80,8 @@ function done(who){
   // usage personnel / professionnel -> adapte les questions « Activité » à la création
   try{ const u=document.querySelector('input[name="usage"]:checked');
     localStorage.fluxo_usage = (u&&u.value) || localStorage.fluxo_usage || 'perso'; }catch(e){}
-  // Nouveau compte : de quoi construire UNE automatisation d'essai (≈500 crédits),
-  // pas un stock de crédits gratuits (décision 18/07 : limiter le risque d'abus,
-  // la vraie vitrine gratuite illimitée reste la démo ?demo=1).
-  if(!localStorage.credits) localStorage.credits = 500;
+  // Le solde d'essai est créé côté serveur pour l'espace de travail. Le navigateur
+  // ne peut ni attribuer ni réinitialiser des crédits.
   // affiliation : l'inscription via un lien ?ref=... crédite le parrain
   try{
     const pending = localStorage.fluxo_ref_pending;

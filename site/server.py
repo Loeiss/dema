@@ -13,11 +13,14 @@ Lancer:  python3 site/server.py   puis  http://127.0.0.1:8800
 
 from __future__ import annotations
 
+import copy
 import json
 import hashlib
+import ipaddress
 import os
 import pathlib
 import re
+import ssl
 import subprocess
 import sys
 import threading
@@ -30,6 +33,83 @@ EVAL = SITE.parent / "eval"
 DATA = SITE.parent / "data"
 sys.path.insert(0, str(EVAL))
 sys.path.insert(0, str(SITE))
+
+
+def _verified_tls_context() -> ssl.SSLContext:
+    """Return a normal certificate-validating TLS context.
+
+    Some macOS Python installations do not use the system CA bundle.  ``certifi``
+    is an acceptable CA source, but certificate and hostname verification must
+    never be disabled to work around that packaging issue.
+    """
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+def _static_file(request_path: str) -> pathlib.Path | None:
+    """Resolve a requested static path without ever escaping :data:`SITE`.
+
+    Resolution is deliberately performed after URL decoding and follows symlinks;
+    the final path must still be contained by the canonical site root.  Malformed
+    encodings, NUL bytes and missing files fail closed.
+    """
+    import urllib.parse
+
+    try:
+        decoded = urllib.parse.unquote(str(request_path or ""), errors="strict")
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if "\x00" in decoded:
+        return None
+    root = SITE.resolve()
+    try:
+        candidate = (root / decoded.lstrip("/")).resolve()
+        candidate.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _trusted_proxy_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Parse explicitly configured reverse-proxy IPs/CIDRs, ignoring bad entries."""
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for raw in str(os.environ.get("FLUXO_TRUSTED_PROXIES") or "").split(","):
+        value = raw.strip()
+        if not value:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(value, strict=False))
+        except ValueError:
+            continue
+    return tuple(networks)
+
+
+def _safe_client_ip(peer_ip: str, forwarded_for: str | None = None) -> str:
+    """Return the rate-limit identity without trusting arbitrary proxy headers.
+
+    ``X-Forwarded-For`` is considered only when the TCP peer is loopback or belongs
+    to ``FLUXO_TRUSTED_PROXIES``.  From an accepted header, the last syntactically
+    valid address is used.  Otherwise the normalized socket peer is authoritative.
+    """
+    try:
+        peer = ipaddress.ip_address(str(peer_ip or "").split("%", 1)[0].strip())
+    except ValueError:
+        return "unknown"
+    trusted = peer.is_loopback or any(peer in network for network in _trusted_proxy_networks())
+    if trusted and forwarded_for:
+        valid: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        for raw in str(forwarded_for).split(","):
+            try:
+                valid.append(ipaddress.ip_address(raw.strip().split("%", 1)[0]))
+            except ValueError:
+                continue
+        if valid:
+            return str(valid[-1])
+    return str(peer)
 
 
 def _load_dotenv(path: pathlib.Path) -> None:
@@ -75,6 +155,9 @@ from oauth import (OAuthConfigurationError, begin_google_local_pilot,  # noqa: E
 from identity import (IdentityError, SESSION_COOKIE, current_session,  # noqa: E402
                       expired_session_cookie, login_google, logout,
                       session_cookie)
+from billing import (BillingError, InsufficientCredits, credit_status,  # noqa: E402
+                     release_credits, reserve_available_credits,
+                     settle_credits)
 from integrations.pipedream import (PipedreamProvider,  # noqa: E402
                                     public_status as pipedream_public_status)
 
@@ -868,7 +951,7 @@ def _meta_failure_hint(exc: Exception) -> str:
 
 
 def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None,
-             should_cancel=None) -> str:
+             should_cancel=None, max_attempts: int = 3) -> str:
     """Appel fournisseur DIRECT en STREAMING. Pourquoi : (1) un gros workflow (30-40
     nœuds) prend 3-6 min de génération LÉGITIME — un plafond de durée totale la tuait ;
     en streaming on ne coupe que sur l'INACTIVITÉ (60 s sans un octet = vrai blocage,
@@ -904,7 +987,7 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
                        "stream_options": {"include_usage": True},
                        "messages": [{"role": "user", "content": prompt}]}).encode()
     last_error = ""
-    for att in range(3):
+    for att in range(max(1, min(3, int(max_attempts or 1)))):
         if should_cancel and should_cancel():
             return ""
         text, usage, t0 = [], None, time.time()
@@ -927,7 +1010,7 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
                 headers={"Content-Type": "application/json",
                          "Authorization": f"Bearer {key}"})
             with urllib.request.urlopen(
-                    req, timeout=60, context=ssl._create_unverified_context()) as r:
+                    req, timeout=60, context=_verified_tls_context()) as r:
                 response_open = True
                 nchars = 0
                 for line in r:                       # timeout=60 par LECTURE = inactivité
@@ -988,12 +1071,60 @@ def _or_call(prompt: str, model: str, on_usage=None, on_tick=None, on_error=None
     return ""
 
 
+_LLM_CALL_CONTEXT = threading.local()
+
+
+def _llm_context_cancelled(context: dict) -> bool:
+    """Return whether a bounded paid request must stop before another provider call."""
+    state = context.get("state") or {}
+    if state.get("cancel"):
+        return True
+    deadline = float(context.get("deadline") or 0)
+    if deadline and time.time() >= deadline:
+        state["cancel"] = True
+        state.setdefault("error", "temps imparti atteint")
+        return True
+    return False
+
+
 def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
-                on_tick=None, on_error=None, should_cancel=None) -> str:
+                on_tick=None, on_error=None, should_cancel=None,
+                max_attempts: int = 3) -> str:
     """Appel LLM borné. Le vrai anti-blocage est DANS _or_call (streaming : 60 s
     d'inactivité = coupé, 420 s absolu) ; ce wrapper reste le filet ultime (thread
     daemon) et le plafond des petits appels (intake, micro-fix) qui n'ont aucune
     raison de durer."""
+    context = getattr(_LLM_CALL_CONTEXT, "value", None)
+    if isinstance(context, dict):
+        if _llm_context_cancelled(context):
+            return ""
+        if int(context.get("calls") or 0) >= int(context.get("max_calls") or 1):
+            state = context.get("state") or {}
+            state["cancel"] = True
+            state.setdefault("error", "plafond d'appels atteint")
+            return ""
+        context["calls"] = int(context.get("calls") or 0) + 1
+        deadline = float(context.get("deadline") or 0)
+        if deadline:
+            cap = min(float(cap), max(0.0, deadline - time.time()))
+        if cap <= 0:
+            _llm_context_cancelled(context)
+            return ""
+        if on_usage is None and context.get("meter") is not None:
+            on_usage = context["meter"].usage(
+                str(context.get("phase") or "gen"),
+                str(context.get("role") or "synchronous_request"),
+            )
+        original_cancel = should_cancel
+
+        def _bounded_cancel() -> bool:
+            return bool(original_cancel and original_cancel()) \
+                or _llm_context_cancelled(context)
+
+        should_cancel = _bounded_cancel
+        max_attempts = min(int(max_attempts or 1),
+                           int(context.get("max_attempts") or 1))
+
     box: dict = {}
     local_stop = threading.Event()
 
@@ -1009,6 +1140,7 @@ def _gen_capped(prompt: str, model: str, on_usage=None, cap: float = 150,
                 on_tick=on_tick,
                 on_error=on_error,
                 should_cancel=_cancelled,
+                max_attempts=max_attempts,
             )
         except Exception as e:  # noqa: BLE001
             box["err"] = str(e)
@@ -1050,7 +1182,7 @@ MAX_BODY_BYTES = 200_000             # rejette les corps de requête énormes (t
 _EXPENSIVE = {"/api/build", "/api/modify", "/api/repair", "/api/questions", "/api/plan",
               "/api/connectors", "/api/source-check", "/api/modify-questions",
               "/api/export-make", "/api/make-deploy", "/api/substance-check",
-              "/api/verify-source-key"}
+              "/api/verify-source-key", "/api/transcribe"}
 
 
 def _rate_check(ip: str) -> tuple[bool, str]:
@@ -1091,8 +1223,8 @@ def _rate_check(ip: str) -> tuple[bool, str]:
 
 # ═══════════════ Dictée vocale (Whisper) — /api/transcribe ═══════════════
 # API AUDIO distincte de la cascade texte : le front envoie l'audio BRUT (webm/opus ou
-# mp4), on le relaie à l'API audio d'OpenAI. Appel PAYANT (~0,006 $/min) -> protégé par
-# _rate_check et le basic-auth comme le reste.
+# mp4), on le relaie à un fournisseur Whisper. Appel PAYANT : il doit franchir à la
+# fois le rate-limit et le ledger de crédits serveur avant tout appel fournisseur.
 def _audio_ext_mime(content_type: str) -> tuple[str, str]:
     """(extension, mime) d'après le Content-Type du front. Whisper détecte le format par
     le nom de fichier, donc on lui donne la bonne extension."""
@@ -1230,7 +1362,7 @@ def probe_url(url: str, extra_headers: dict | None = None) -> dict:
     headers = {"User-Agent": "Fluxo-source-check/1.0", "Accept": "application/json,*/*"}
     headers.update(extra_headers or {})
     req = urllib.request.Request(u, method="GET", headers=headers)
-    ctx = ssl._create_unverified_context()
+    ctx = _verified_tls_context()
     try:
         with urllib.request.urlopen(req, timeout=6, context=ctx) as r:
             raw = r.read(100_000).decode("utf-8", "replace")
@@ -1293,7 +1425,7 @@ def _get_json(url: str, timeout: int = 8):
         req = urllib.request.Request(url, headers={
             "User-Agent": "Fluxo/1.0", "Accept": "application/json"})
         raw = urllib.request.urlopen(
-            req, timeout=timeout, context=ssl._create_unverified_context()
+            req, timeout=timeout, context=_verified_tls_context()
         ).read(300_000).decode("utf-8", "replace")
         return json.loads(raw)
     except Exception:  # noqa: BLE001
@@ -1447,7 +1579,7 @@ def assess_scrape(page_url: str) -> dict:
         "Accept": "text/html,application/xhtml+xml,*/*"})
     try:
         with urllib.request.urlopen(
-                req, timeout=8, context=ssl._create_unverified_context()) as r:
+                req, timeout=8, context=_verified_tls_context()) as r:
             body = r.read(200_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         if e.code in (401, 403, 429, 503):
@@ -1730,7 +1862,7 @@ def _fetch_items_inner(url: str, is_rss: bool) -> list | None:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA, "Accept": _accept})
             raw = urllib.request.urlopen(
-                req, timeout=10, context=ssl._create_unverified_context()
+                req, timeout=10, context=_verified_tls_context()
             ).read(500_000).decode("utf-8", "replace")
             break
         except urllib.error.HTTPError as e:
@@ -2317,7 +2449,8 @@ _FIX_NODE_SYS = (
     "`parameters` corrigé (complet), rien d'autre.")
 
 
-def _llm_fix_node(node: dict, error: str) -> dict | None:
+def _llm_fix_node(node: dict, error: str, on_usage=None,
+                  should_cancel=None) -> dict | None:
     """Répare les PARAMÈTRES d'un node de service/déclencheur à partir de l'erreur
     RÉELLE renvoyée par n8n (ex: 'Invalid interval'). Best-effort : à revérifier en
     relançant, car on ne peut pas ré-exécuter dans n8n."""
@@ -2325,7 +2458,8 @@ def _llm_fix_node(node: dict, error: str) -> dict | None:
               f"=== PARAMÈTRES ACTUELS ===\n"
               f"{json.dumps(node.get('parameters') or {}, ensure_ascii=False)[:1600]}\n\n"
               f"=== ERREUR RÉELLE n8n ===\n{error}\n\n=== PARAMÈTRES CORRIGÉS (JSON) ===")
-    raw = _gen_capped(prompt, FLASH, cap=60)
+    raw = _gen_capped(prompt, FLASH, on_usage=on_usage, cap=60,
+                      should_cancel=should_cancel)
     if not raw:
         return None
     obj = extract_json(raw)
@@ -2561,7 +2695,7 @@ def _ce_fetch(url: str, extra_headers: dict | None = None):
             try:
                 req = urllib.request.Request(u, headers=headers)
                 raw = urllib.request.urlopen(
-                    req, timeout=12, context=ssl._create_unverified_context()
+                    req, timeout=12, context=_verified_tls_context()
                 ).read(1_000_000).decode("utf-8", "replace")
                 break
             except urllib.error.HTTPError as e:
@@ -3062,28 +3196,197 @@ def substance_check(wf: dict) -> dict:
             "exec": _micro_verify(wf)}   # exécution réelle du traitement (fusion forte)
 
 
-def n8n_base(url: str) -> str:
-    """Ne garde que l'adresse de base (scheme://host:port), quoi que colle l'utilisateur."""
-    from urllib.parse import urlparse
-    u = url.strip()
-    if "://" not in u:
-        u = "http://" + u
-    p = urlparse(u)
-    return f"{p.scheme}://{p.netloc}"
+_N8N_OPAQUE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _public_n8n_host(hostname: str, port: int) -> None:
+    """Resolve a BYO n8n host and reject every non-public destination.
+
+    All resolved addresses must be globally routable.  This rejects loopback,
+    RFC1918/ULA, link-local, metadata, multicast and DNS names that mix a public
+    address with an internal one.  Resolution is repeated immediately before the
+    request; redirects are separately disabled in :func:`n8n_api`.
+    """
+    import socket
+
+    host = str(hostname or "").strip().rstrip(".").lower()
+    if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("adresse n8n privée ou locale refusée")
+    try:
+        literal = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        literal = None
+    if literal is not None:
+        addresses = {literal}
+    else:
+        try:
+            answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            addresses = {ipaddress.ip_address(row[4][0].split("%", 1)[0]) for row in answers}
+        except (OSError, ValueError) as exc:
+            raise ValueError("hôte n8n public introuvable") from exc
+    if not addresses or any(not address.is_global for address in addresses):
+        raise ValueError("adresse n8n privée ou locale refusée")
+
+
+def n8n_base(url: str, *, allow_private: bool = False,
+             resolve: bool = False) -> str:
+    """Return a canonical n8n origin and enforce the server SSRF boundary.
+
+    Customer-provided instances must use HTTPS and a public destination.  Private
+    HTTP origins are accepted only for an exact server-managed configuration that
+    opts in through ``FLUXO_ALLOW_PRIVATE_N8N``; browser input never sets this flag.
+    Paths such as ``/home/workflows`` are intentionally discarded for usability.
+    """
+    from urllib.parse import urlsplit
+
+    raw = str(url or "").strip()
+    if "://" not in raw:
+        raw = "https://" + raw
+    parsed = urlsplit(raw)
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("adresse n8n invalide")
+    if parsed.scheme not in ({"https", "http"} if allow_private else {"https"}):
+        raise ValueError("n8n doit utiliser HTTPS")
+    if not parsed.hostname:
+        raise ValueError("hôte n8n manquant")
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("port n8n invalide") from exc
+    if not 1 <= port <= 65535:
+        raise ValueError("port n8n invalide")
+    if not allow_private:
+        host = parsed.hostname.rstrip(".").lower()
+        try:
+            literal = ipaddress.ip_address(host.split("%", 1)[0])
+        except ValueError:
+            literal = None
+        if (host == "localhost" or host.endswith((".localhost", ".local", ".internal"))
+                or (literal is not None and not literal.is_global)):
+            raise ValueError("adresse n8n privée ou locale refusée")
+        if resolve:
+            _public_n8n_host(host, port)
+    return f"{parsed.scheme}://{parsed.netloc.lower()}"
+
+
+def _private_n8n_pair_allowed(url: str, key: str) -> bool:
+    """Allow one private destination only when URL *and* secret are server-owned."""
+    import hmac
+
+    if str(os.environ.get("FLUXO_ALLOW_PRIVATE_N8N") or "").lower() not in (
+        "1", "true", "yes"
+    ):
+        return False
+    requested_key = str(key or "")
+    candidates = (
+        (os.environ.get("FLUXO_MANAGED_N8N_URL"),
+         os.environ.get("FLUXO_MANAGED_N8N_API_KEY") or os.environ.get("N8N_API_KEY")),
+        (os.environ.get("N8N_URL") or os.environ.get("N8N_API_URL"),
+         os.environ.get("N8N_API_KEY")),
+    )
+    for configured_url, configured_key in candidates:
+        if not configured_url or not configured_key:
+            continue
+        try:
+            same_url = hmac.compare_digest(
+                n8n_base(url, allow_private=True).encode("utf-8"),
+                n8n_base(str(configured_url), allow_private=True).encode("utf-8"),
+            )
+        except ValueError:
+            continue
+        if same_url and hmac.compare_digest(
+            requested_key.encode("utf-8"), str(configured_key).encode("utf-8")
+        ):
+            return True
+    return False
+
+
+def _safe_n8n_api_path(path: str) -> str:
+    """Validate and canonicalize the small n8n API surface Fluxo actually uses."""
+    from urllib.parse import parse_qs, urlencode, urlsplit
+
+    parsed = urlsplit(str(path or ""))
+    if parsed.scheme or parsed.netloc or parsed.fragment or not parsed.path.startswith("/"):
+        raise ValueError("chemin API n8n invalide")
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    if not segments or segments[0] not in {"workflows", "executions", "credentials"}:
+        raise ValueError("chemin API n8n non autorisé")
+    resource = segments[0]
+    if len(segments) > 3 or (len(segments) >= 2 and not _N8N_OPAQUE_ID.fullmatch(segments[1])):
+        raise ValueError("identifiant n8n invalide")
+    if len(segments) == 3 and (resource != "workflows"
+                               or segments[2] not in {"activate", "deactivate"}):
+        raise ValueError("opération n8n non autorisée")
+    try:
+        query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError as exc:
+        raise ValueError("paramètres API n8n invalides") from exc
+    if any(len(values) != 1 for values in query.values()):
+        raise ValueError("paramètres API n8n dupliqués")
+    if resource in {"workflows", "credentials"} and len(segments) == 1:
+        if set(query) - {"limit"}:
+            raise ValueError("paramètre API n8n non autorisé")
+    elif resource == "executions" and len(segments) == 1:
+        if set(query) - {"workflowId", "limit", "includeData"}:
+            raise ValueError("paramètre API n8n non autorisé")
+        if "workflowId" in query and not _N8N_OPAQUE_ID.fullmatch(query["workflowId"][0]):
+            raise ValueError("identifiant n8n invalide")
+    elif resource == "executions" and len(segments) == 2:
+        if set(query) - {"includeData"}:
+            raise ValueError("paramètre API n8n non autorisé")
+    elif query:
+        raise ValueError("paramètre API n8n non autorisé")
+    if "limit" in query:
+        try:
+            limit = int(query["limit"][0])
+        except ValueError as exc:
+            raise ValueError("limite n8n invalide") from exc
+        if not 1 <= limit <= 200:
+            raise ValueError("limite n8n invalide")
+        query["limit"] = [str(limit)]
+    if "includeData" in query and query["includeData"][0] != "true":
+        raise ValueError("paramètre includeData invalide")
+    clean_query = urlencode([(key, values[0]) for key, values in sorted(query.items())])
+    return parsed.path + (f"?{clean_query}" if clean_query else "")
+
+
+def _open_n8n_no_redirect(request, *, timeout: int = 30):
+    """Open one already-validated n8n URL without following any redirect."""
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_args, **_kwargs):
+            return None
+
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(context=_verified_tls_context()),
+        _NoRedirect(),
+    )
+    return opener.open(request, timeout=timeout)
 
 
 def n8n_api(url: str, key: str, method: str, path: str, body=None):
-    """Appel de l'API publique n8n du client (/api/v1)."""
-    import ssl
+    """Call the reviewed n8n API surface without permitting server-side pivots."""
+    import urllib.error
     import urllib.request
+    allow_private = _private_n8n_pair_allowed(url, key)
+    try:
+        base = n8n_base(url, allow_private=allow_private, resolve=not allow_private)
+        safe_path = _safe_n8n_api_path(path)
+    except ValueError:
+        return 0, {"message": "adresse ou chemin n8n refusé par la politique de sécurité"}
+    verb = str(method or "").upper()
+    if verb not in {"GET", "POST", "PUT", "DELETE"}:
+        return 0, {"message": "méthode n8n non autorisée"}
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
-        n8n_base(url) + "/api/v1" + path, data=data,
+        base + "/api/v1" + safe_path, data=data,
         headers={"Content-Type": "application/json", "X-N8N-API-KEY": key},
-        method=method)
-    ctx = ssl._create_unverified_context()
+        method=verb)
     try:
-        with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
+        with _open_n8n_no_redirect(req, timeout=30) as r:
             raw = r.read().decode()
             return r.status, (json.loads(raw) if raw.strip() else {})
     except urllib.error.HTTPError as e:
@@ -3118,7 +3421,14 @@ def managed_n8n_config(env: dict | None = None) -> dict | None:
     key = str(values.get("FLUXO_MANAGED_N8N_API_KEY") or values.get("N8N_API_KEY") or "").strip()
     if not url.startswith(("https://", "http://")) or not key:
         return None
-    return {"url": n8n_base(url), "key": key, "managed": True}
+    allow_private = str(values.get("FLUXO_ALLOW_PRIVATE_N8N") or "").lower() in (
+        "1", "true", "yes"
+    )
+    try:
+        base = n8n_base(url, allow_private=allow_private)
+    except ValueError:
+        return None
+    return {"url": base, "key": key, "managed": True}
 
 
 def _managed_google_state_path(data_dir: pathlib.Path | None = None) -> pathlib.Path:
@@ -3347,6 +3657,81 @@ def attach_managed_workspace_google_credentials(wf: dict, workspace_id: str,
     return actions
 
 
+def bind_managed_workspace_credentials(wf: dict, workspace_id: str,
+                                       data_dir: pathlib.Path | None = None) -> dict:
+    """Bind only credentials explicitly owned by one managed Fluxo workspace.
+
+    A managed n8n instance contains credentials for several customers.  Its global
+    ``GET /credentials`` inventory is therefore *not* a client inventory and must
+    never be used for reconciliation.  Every browser-supplied credential reference
+    is discarded first, then replaced only when its type is present in the private
+    workspace ownership record.  Today that record is populated by Fluxo's Google
+    OAuth bridge; future providers must register their credential IDs in the same
+    workspace entry before they can be attached.
+
+    The return value is deliberately metadata-only.  Missing entries are a client
+    resource boundary, not a signal to search the shared n8n inventory.
+    """
+    owned = _managed_workspace_google_credentials(workspace_id, data_dir)
+    owned = {
+        str(credential_type): credential
+        for credential_type, credential in owned.items()
+        if isinstance(credential, dict) and credential.get("id")
+    }
+    actions: list[dict] = []
+    missing: list[dict] = []
+
+    for node in wf.get("nodes") or []:
+        schema = _SCHEMAS.get(node.get("type", "")) or {}
+        params = node.setdefault("parameters", {})
+        existing_types = list((node.get("credentials") or {}).keys())
+        node_type = str(node.get("type") or "").lower()
+
+        if any(marker in node_type for marker in ("httprequest", "webhook", "graphql")):
+            authentication = str(params.get("authentication") or "none")
+            configured_type = (params.get("nodeCredentialType")
+                               or params.get("genericAuthType"))
+            requested = ([str(configured_type)] if authentication != "none"
+                         and configured_type else existing_types)
+        else:
+            accepted = [str(value) for value in (schema.get("credentials") or []) if value]
+            requested = existing_types + [value for value in accepted
+                                          if value not in existing_types]
+
+        # A posted workflow is untrusted.  Even a syntactically valid credential ID
+        # may belong to a different company on the shared n8n instance.
+        node.pop("credentials", None)
+
+        selected_type = next((value for value in requested if value in owned), None)
+        if selected_type:
+            credential = owned[selected_type]
+            node["credentials"] = {selected_type: {
+                "id": str(credential["id"]),
+                "name": str(credential.get("name") or _svc_name(selected_type)),
+            }}
+            _align_native_auth(node, selected_type)
+            if node_type.endswith(".httprequest"):
+                params["authentication"] = "predefinedCredentialType"
+                params["nodeCredentialType"] = selected_type
+                params.pop("genericAuthType", None)
+            actions.append({
+                "node": node.get("name"), "type": selected_type,
+                "action": "compte explicitement possédé par cet espace Fluxo rattaché",
+            })
+            continue
+
+        # No credential is required for an unauthenticated HTTP/webhook node or for
+        # a node whose schema has no credential contract.
+        if requested:
+            missing.append({
+                "node": str(node.get("name") or "étape sans nom")[:120],
+                "credential_types": sorted(set(requested))[:8],
+                "category": "client_resource",
+            })
+
+    return {"ok": not missing, "actions": actions, "missing": missing}
+
+
 def managed_n8n_public_status(workspace_id: str | None = None) -> dict:
     """Return safe managed-mode readiness for the browser, without any secrets."""
     config = managed_n8n_config()
@@ -3383,7 +3768,7 @@ def _make_api(zone: str, token: str, path: str, method: str = "GET", body=None):
     req = urllib.request.Request(base + path, data=data, method=method, headers={
         "Authorization": f"Token {token}", "Accept": "application/json",
         "Content-Type": "application/json", "User-Agent": _MAKE_UA})
-    ctx = ssl._create_unverified_context()
+    ctx = _verified_tls_context()
     try:
         with urllib.request.urlopen(req, timeout=25, context=ctx) as r:
             raw = r.read().decode()
@@ -3569,15 +3954,32 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "",
     # L'utilisateur colle souvent l'URL visible de l'éditeur
     # (https://hote/home/workflows). L'API était déjà normalisée par n8n_api, mais le
     # webhook était appelé sur /home/workflows/webhook/... -> 404 systématique.
-    url = n8n_base(raw_url)
+    allow_private = _private_n8n_pair_allowed(raw_url, key)
     try:
-        _idx = _client_cred_index(url, key)
-        _fix_service_substitution(wf, _idx)
-        reconcile_credentials(url, key, wf)
-        if managed_workspace_id:
-            attach_managed_workspace_google_credentials(wf, managed_workspace_id)
-    except Exception:  # noqa: BLE001
-        pass
+        url = n8n_base(raw_url, allow_private=allow_private,
+                        resolve=not allow_private)
+    except ValueError:
+        return {"ok": False, "error": "adresse n8n refusée par la politique de sécurité"}
+    if managed_workspace_id:
+        # The n8n authority is shared: a global inventory would expose another
+        # company's account. Bind solely from Fluxo's workspace ownership map and
+        # stop before importing anything when a required account is absent.
+        binding = bind_managed_workspace_credentials(wf, managed_workspace_id)
+        if not binding["ok"]:
+            return {
+                "ok": False,
+                "statut": "client_resource_missing",
+                "category": "client_resource",
+                "error": "un ou plusieurs comptes requis ne sont pas connectés à cet espace Fluxo",
+                "missing_resources": binding["missing"],
+            }
+    else:
+        try:
+            _idx = _client_cred_index(url, key)
+            _fix_service_substitution(wf, _idx)
+            reconcile_credentials(url, key, wf)
+        except Exception:  # noqa: BLE001
+            pass
     _wfs, _caps = sandboxifier(wf)
     _path = f"fluxo-dry-{_u.uuid4().hex[:10]}"
     _trigs = [n for n in _wfs["nodes"]
@@ -3618,10 +4020,7 @@ def _client_dry_run(wf: dict, url: str, key: str, ask: str = "",
             if _attempt:
                 _t.sleep(min(0.75 * _attempt, 2.5))
             try:
-                with _ur.urlopen(
-                    f"{url}/webhook/{_path}", timeout=60,
-                    context=_ssl._create_unverified_context(),
-                ):
+                with _open_n8n_no_redirect(f"{url}/webhook/{_path}", timeout=60):
                     _triggered = True
                     break
             except _ue.HTTPError as _exc:
@@ -3728,12 +4127,17 @@ def _svc_name(cred_type: str) -> str:
     return base[:1].upper() + base[1:] if base else cred_type
 
 
-def _available_accounts_block(url: str, key: str) -> str:
+def _available_accounts_block(url: str, key: str,
+                              credential_index: dict | None = None) -> str:
     """Contexte de GÉNÉRATION : les services que l'utilisateur a DÉJÀ connectés dans son
     n8n (étiquettes seulement). Le générateur préfère ces outils quand la demande
     n'impose rien. C'est l'adaptation à sa stack, sans jamais voir un secret."""
     try:
-        idx = _client_cred_index(url, key)
+        # Dedicated/BYO n8n: its inventory belongs to this customer. Managed n8n:
+        # callers must pass the workspace-owned subset and never enumerate the
+        # shared instance when preparing generation context.
+        idx = (_client_cred_index(url, key) if credential_index is None
+               else credential_index)
     except Exception:  # noqa: BLE001
         return ""
     if not idx:
@@ -3839,6 +4243,12 @@ def reconcile_credentials(url: str, key: str, wf: dict) -> list:
 def deploy_to_n8n(url: str, key: str, wf: dict,
                   managed_workspace_id: str | None = None) -> dict:
     """Pousse le workflow vérifié dans le n8n du client, l'active, renvoie le lien."""
+    allow_private = _private_n8n_pair_allowed(url, key)
+    try:
+        origin = n8n_base(url, allow_private=allow_private,
+                           resolve=not allow_private)
+    except ValueError:
+        return {"ok": False, "error": "adresse n8n refusée par la politique de sécurité"}
     # LE DÉTERMINISTE A LE DERNIER MOT — AUSSI AU DÉPLOIEMENT. L'artefact arrive du
     # NAVIGATEUR (le front garde le workflow d'un build antérieur et le poste tel quel) :
     # un artefact généré AVANT une réparation corrective peut être redéployé périmé (vu en
@@ -3862,19 +4272,29 @@ def deploy_to_n8n(url: str, key: str, wf: dict,
                 break
     except Exception:  # noqa: BLE001
         pass
-    try:
-        _idx = _client_cred_index(url, key)
-        if _fix_service_substitution(wf, _idx):
-            pass   # service substitué selon les comptes RÉELS du client
-        if _fix_cred_variant(wf, _idx):
-            pass   # variante de credential alignée sur l'inventaire réel
-    except Exception:  # noqa: BLE001
-        pass
-    reconciled = reconcile_credentials(url, key, wf)   # branche les comptes du client
     if managed_workspace_id:
-        reconciled.extend(attach_managed_workspace_google_credentials(
-            wf, managed_workspace_id
-        ))
+        # Never inspect/reconcile against the global credential inventory of a
+        # shared managed n8n instance. It contains accounts from other companies.
+        binding = bind_managed_workspace_credentials(wf, managed_workspace_id)
+        if not binding["ok"]:
+            return {
+                "ok": False,
+                "category": "client_resource",
+                "error": "un ou plusieurs comptes requis ne sont pas connectés à cet espace Fluxo",
+                "missing_resources": binding["missing"],
+            }
+        reconciled = binding["actions"]
+    else:
+        try:
+            _idx = _client_cred_index(url, key)
+            if _fix_service_substitution(wf, _idx):
+                pass   # service substitué selon les comptes RÉELS du client
+            if _fix_cred_variant(wf, _idx):
+                pass   # variante de credential alignée sur l'inventaire réel
+        except Exception:  # noqa: BLE001
+            pass
+        # A dedicated/BYO n8n inventory belongs entirely to this customer.
+        reconciled = reconcile_credentials(url, key, wf)
     # la réconciliation peut n'attacher qu'UN nœud d'un type : les frères héritent
     # (vu Pilotage : 1er Slack équipé, les 2 autres vides -> activation refusée)
     try:
@@ -3885,10 +4305,15 @@ def deploy_to_n8n(url: str, key: str, wf: dict,
     st, d = n8n_api(url, key, "POST", "/workflows", payload)
     if st not in (200, 201):
         return {"ok": False, "error": (d.get("message") or f"HTTP {st}")[:200]}
-    wid = (d.get("data") or d).get("id")
+    wid = str((d.get("data") or d).get("id") or "")
+    if not _N8N_OPAQUE_ID.fullmatch(wid):
+        return {"ok": False, "error": "n8n a renvoyé un identifiant de workflow invalide"}
     st2, _ = n8n_api(url, key, "POST", f"/workflows/{wid}/activate")
-    return {"ok": True, "id": wid, "active": st2 == 200,
-            "editor": n8n_base(url) + f"/workflow/{wid}", "reconciled": reconciled}
+    result = {"ok": True, "id": wid, "active": st2 == 200,
+              "reconciled": reconciled}
+    if managed_workspace_id is None:
+        result["editor"] = origin + f"/workflow/{wid}"
+    return result
 
 # ═══════════════ Export multi-plateforme : Make (blueprint) + Zapier (guide) ═══════════════
 # Identifiants de modules Make VÉRIFIÉS sur de vrais exports (repo officiel integromat/
@@ -4384,8 +4809,9 @@ class BuildMeter:
     Le client lit j['costs'] à chaque poll -> les lignes se cochent et le total monte au fur
     et à mesure du VRAI travail (pas d'estimation forfaitaire)."""
 
-    def __init__(self, j: dict):
+    def __init__(self, j: dict, *, base_credits: int = CR_BASE_PLAN):
         self.j = j
+        self.base_credits = max(0, int(base_credits))
         self.tok = {"gen": 0, "verif": 0, "fix": 0}
         self.cr = {"gen": 0, "verif": 0, "fix": 0}
         self.calls = {"gen": 0, "verif": 0, "fix": 0}
@@ -4401,8 +4827,14 @@ class BuildMeter:
         live_credits = _credits_llm(self.model_id, 0, self._live)
         generation_credits = self.cr["gen"] + live_credits
         verification_credits = self.cr["verif"] + self.node_verif
+        total_credits = (
+            self.base_credits
+            + generation_credits
+            + verification_credits
+            + self.cr["fix"]
+        )
         self.j["costs"] = {
-            "plan": CR_BASE_PLAN,
+            "plan": self.base_credits,
             "gen": generation_credits,
             "verif": verification_credits,
             "fix": self.cr["fix"],
@@ -4417,13 +4849,20 @@ class BuildMeter:
                 row["usd_estimate"] for row in self.trace
                 if row.get("usd_estimate") is not None
             ), 6),
-            "total": (
-                CR_BASE_PLAN
-                + generation_credits
-                + verification_credits
-                + self.cr["fix"]
-            ),
+            "total": total_credits,
         }
+        # The browser balance is informational only.  The server reservation is
+        # the hard authority and stops the cascade at its next safe boundary.
+        # A single provider call may cross the boundary before reporting exact
+        # usage; settlement charges at most the amount reserved for this job.
+        budget = int(self.j.get("credit_budget") or 0)
+        if budget and total_credits >= budget and not self.j.get("credit_exhausted"):
+            self.j["credit_exhausted"] = True
+            self.j["cancel"] = True
+            self.j["error"] = "budget de crédits atteint"
+            self.j["log"] = str(self.j.get("log") or "") + (
+                "Budget de crédits atteint : arrêt à la prochaine étape sûre.\n"
+            )
 
     def usage(self, phase: str, role: str | None = None):
         """Callback usage lié à une phase et au rôle exact joué dans la cascade."""
@@ -6759,7 +7198,7 @@ def _n8n_cred_inventory() -> list:
         req = _ur.Request(gj["n8n_url"].rstrip("/") + "/api/v1/credentials?limit=100",
                           headers={"X-N8N-API-KEY": key})
         with _ur.urlopen(req, timeout=10,
-                         context=_ssl._create_unverified_context()) as r:
+                         context=_verified_tls_context()) as r:
             data = json.loads(r.read() or b"{}")
         types = sorted({c.get("type") for c in (data.get("data") or []) if c.get("type")})
         _CRED_INV_CACHE.update({"ts": time.time(), "types": types})
@@ -6929,11 +7368,177 @@ def _new_job_id(prefix: str = "job") -> str:
     return f"{prefix}-{uuid.uuid4().hex}"
 
 
+_JOB_CREDIT_DEFAULTS = {
+    "build": 4_000,
+    "modify": 2_500,
+    "repair": 1_500,
+    "request": 750,
+}
+_JOB_CREDIT_MINIMUMS = {"build": 100, "modify": 100, "repair": 50, "request": 20}
+
+
+def _job_credit_cap(kind: str) -> int:
+    """Return the trusted server-side reservation cap for a job class."""
+    if kind not in _JOB_CREDIT_DEFAULTS:
+        raise BillingError("Type de travail facturable inconnu.")
+    key = f"FLUXO_{kind.upper()}_CREDIT_CAP"
+    raw = str(os.environ.get(key) or _JOB_CREDIT_DEFAULTS[kind]).strip()
+    try:
+        cap = int(raw)
+    except ValueError as exc:
+        raise BillingError(f"{key} doit être un entier.") from exc
+    minimum = _JOB_CREDIT_MINIMUMS[kind]
+    if cap < minimum:
+        raise BillingError(f"{key} doit valoir au moins {minimum}.")
+    return cap
+
+
+def _reserve_job_budget(job: str, workspace_id: str, kind: str) -> dict:
+    """Atomically reserve the smaller of a job cap and the available balance."""
+    budget, status = reserve_available_credits(
+        workspace_id,
+        job,
+        _job_credit_cap(kind),
+        minimum=_JOB_CREDIT_MINIMUMS[kind],
+    )
+    return {
+        "credit_reservation_id": job,
+        "credit_budget": budget,
+        "billing_status": status,
+    }
+
+
+def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    """Return a deployment-controlled integer within a safe closed interval."""
+    try:
+        value = int(str(os.environ.get(name) or default).strip())
+    except ValueError:
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+def _run_metered_llm_request(workspace_id: str, route: str, operation):
+    """Run one synchronous LLM route behind an atomic credit reservation.
+
+    The HTTP response shape remains owned by ``operation``.  Billing is entirely
+    server-side: every nested ``_gen_capped`` call in this request inherits the
+    measured meter, deadline, provider-attempt limit and total call limit.
+    """
+    reservation = _new_job_id("request")
+    billing = _reserve_job_budget(reservation, workspace_id, "request")
+    state = {
+        "workspace_id": workspace_id,
+        "credit_reservation_id": reservation,
+        "credit_budget": billing["credit_budget"],
+        "billing_status": billing["billing_status"],
+        "log": "",
+        "costs": None,
+    }
+    meter = BuildMeter(state, base_credits=0)
+    deadline = time.time() + _bounded_env_int(
+        "FLUXO_SYNC_LLM_DEADLINE_SECONDS", 95, 5, 180
+    )
+    context = {
+        "state": state,
+        "meter": meter,
+        "phase": "gen",
+        "role": f"http:{str(route)[:80]}",
+        "deadline": deadline,
+        "max_calls": _bounded_env_int("FLUXO_SYNC_LLM_MAX_CALLS", 6, 1, 12),
+        "max_attempts": _bounded_env_int(
+            "FLUXO_SYNC_LLM_PROVIDER_ATTEMPTS", 1, 1, 2
+        ),
+        "calls": 0,
+    }
+    previous = getattr(_LLM_CALL_CONTEXT, "value", None)
+    had_previous = hasattr(_LLM_CALL_CONTEXT, "value")
+    _LLM_CALL_CONTEXT.value = context
+    try:
+        return operation(), state
+    finally:
+        meter.mark("gen")
+        if had_previous:
+            _LLM_CALL_CONTEXT.value = previous
+        else:
+            try:
+                del _LLM_CALL_CONTEXT.value
+            except AttributeError:
+                pass
+        _settle_job_credits(state)
+
+
+def _job_credit_usage(state: dict) -> int:
+    """Return the measured integer credits consumed by a completed job."""
+    costs = state.get("costs") or {}
+    if costs.get("total") is not None:
+        values = [costs.get("total")]
+    else:
+        values = [costs.get(key) for key in ("plan", "gen", "verif", "fix")]
+    total = 0.0
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        try:
+            total += max(0.0, float(value or 0))
+        except (TypeError, ValueError):
+            continue
+    return int(round(total))
+
+
+def _settle_job_credits(state: dict) -> None:
+    """Settle a reserved job once without leaking its workspace identifier."""
+    reservation = str(state.get("credit_reservation_id") or "")
+    workspace = str(state.get("workspace_id") or "")
+    budget = int(state.get("credit_budget") or 0)
+    if not reservation or not workspace or budget <= 0:
+        return
+    measured = _job_credit_usage(state)
+    charged = min(measured, budget)
+    try:
+        status = settle_credits(workspace, reservation, charged)
+    except BillingError:
+        # Do not expose database/configuration internals to the browser.  A stale
+        # reservation is reclaimed by the ledger TTL if settlement itself fails.
+        state["billing_incident"] = True
+        return
+    state["credit_usage"] = charged
+    state["billing_status"] = status
+    if measured > budget:
+        # The server stopped at the first safe boundary and absorbs the last-call
+        # overrun instead of overdrawing another customer's reserved balance.
+        state["credit_overrun"] = measured - budget
+
+
+def _release_job_credits(state: dict) -> None:
+    """Refund a reservation when its worker could not be started."""
+    reservation = str(state.get("credit_reservation_id") or "")
+    workspace = str(state.get("workspace_id") or "")
+    if not reservation or not workspace:
+        return
+    try:
+        state["billing_status"] = release_credits(workspace, reservation)
+    except BillingError:
+        state["billing_incident"] = True
+
+
+def _start_job_thread(job: str, target, args: tuple) -> None:
+    """Start a worker, refunding its budget if thread creation fails."""
+    try:
+        threading.Thread(target=target, args=args, daemon=True).start()
+    except Exception:
+        state = JOBS.get(job) or {}
+        _release_job_credits(state)
+        JOBS.pop(job, None)
+        raise
+
+
 def _begin_job_trace(job: str, kind: str, **metadata) -> None:
-    """Attach subsequent deterministic repairs in this worker to one job."""
+    """Attach privacy-safe repair evidence in this worker to one customer job."""
     try:
         from pair_log import begin_build  # noqa: E402
-        begin_build(job, kind, **metadata)
+        # Server jobs may contain customer prompts, URLs, IDs and credentials.
+        # Pair logging keeps only structural before/after signatures for them.
+        begin_build(job, kind, privacy_mode="structural", **metadata)
     except Exception:  # noqa: BLE001
         pass
 
@@ -6967,6 +7572,7 @@ def _finish_job_trace(job: str, state: dict, kind: str) -> None:
         )
     except Exception:  # noqa: BLE001
         pass
+    _settle_job_credits(state)
 
 
 def _observe_build_lifecycle(job: str, state: dict, issues: list[dict]) -> dict:
@@ -7040,6 +7646,75 @@ def _idem_violations(wf: dict, lvr2: dict | None) -> list:
                                "exécution (la recherche trouver-ou-créer n'a pas "
                                "trouvé l'existante) -> doublons chaque jour"})
     return out
+
+
+_CLIENT_BUILD_TELEMETRY_LOCK = threading.Lock()
+
+
+def record_client_build_structure(wf: dict, deliverable: bool,
+                                  issues: list[dict] | None = None,
+                                  data_dir: pathlib.Path | None = None) -> dict:
+    """Persist privacy-safe structural telemetry for one customer build.
+
+    Customer prompts, node names, parameters, URLs, IDs, expressions, complete
+    workflows and error messages are intentionally excluded.  This aggregate is
+    sufficient to measure which node families and error classes recur without
+    turning one customer's automation into another customer's training example.
+    Automatic promotion into global recipes/skeletons remains disabled in the
+    customer build path; curated evaluation tools own that separate trust boundary.
+    """
+    type_counts: dict[str, int] = {}
+    for node in wf.get("nodes") or []:
+        node_type = str(node.get("type") or "unknown")
+        # Only catalogue-owned identifiers are safe telemetry. A permissive regex
+        # is insufficient here: a customer value such as an email address can be
+        # syntactically valid and must never become cross-workspace telemetry.
+        if node_type not in _SCHEMAS:
+            node_type = "unknown"
+        else:
+            node_type = node_type.lower()
+        type_counts[node_type] = type_counts.get(node_type, 0) + 1
+
+    issue_counts: dict[str, int] = {}
+    for issue in issues or []:
+        issue_class = str(issue.get("cls") or issue.get("status") or "unknown").lower()
+        if not re.fullmatch(r"[a-z0-9_-]{1,64}", issue_class):
+            issue_class = "unknown"
+        issue_counts[issue_class] = issue_counts.get(issue_class, 0) + 1
+
+    edges = 0
+    for connection in (wf.get("connections") or {}).values():
+        for branch in (connection.get("main") or []) if isinstance(connection, dict) else []:
+            edges += len(branch or [])
+
+    event = {
+        "v": 1,
+        "ts": int(time.time()),
+        "deliverable": bool(deliverable),
+        "node_count": sum(type_counts.values()),
+        "edge_count": edges,
+        "node_types": dict(sorted(type_counts.items())),
+        "issue_classes": dict(sorted(issue_counts.items())),
+    }
+    path = (data_dir or DATA) / "client_build_telemetry.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    encoded = (json.dumps(event, ensure_ascii=True, separators=(",", ":")) + "\n").encode(
+        "utf-8"
+    )
+    with _CLIENT_BUILD_TELEMETRY_LOCK:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags, 0o600)
+        try:
+            os.fchmod(descriptor, 0o600)
+            view = memoryview(encoded)
+            while view:
+                written = os.write(descriptor, view)
+                if written <= 0:  # pragma: no cover - defensive OS boundary
+                    raise OSError("client telemetry write failed")
+                view = view[written:]
+        finally:
+            os.close(descriptor)
+    return event
 
 
 def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None = None,
@@ -7198,7 +7873,19 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # services qu'il a DÉJÀ (étiquettes seulement, aucun secret lu).
         avail = ""
         if client_n8n and client_n8n.get("url") and client_n8n.get("key"):
-            avail = _available_accounts_block(client_n8n["url"], client_n8n["key"])
+            _workspace_id = str(client_n8n.get("workspace_id") or "")
+            _owned_index = {} if client_n8n.get("managed") else None
+            if client_n8n.get("managed") and _workspace_id:
+                _owned = _managed_workspace_google_credentials(_workspace_id)
+                _owned_index = {
+                    credential_type: [credential]
+                    for credential_type, credential in _owned.items()
+                    if isinstance(credential, dict) and credential.get("id")
+                }
+            avail = _available_accounts_block(
+                client_n8n["url"], client_n8n["key"],
+                credential_index=_owned_index,
+            )
             if avail:
                 _svcs = avail.split("===\n", 1)[-1].split("\n", 1)[0]
                 log(f"Adapté à vos comptes déjà connectés : {_svcs[:120]}")
@@ -7967,12 +8654,6 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                     "captures": len(_dr.get("captures") or [])}
                             with open(DATA / "field_proofs.jsonl", "a") as _fp:
                                 _fp.write(json.dumps(_rec, ensure_ascii=False) + "\n")
-                            # build prouvé VERT sur le terrain -> promotion squelette
-                            # (même chemin que les verts du banc, drapeau auto)
-                            if _dr.get("statut") == "success" and \
-                                    (_rec.get("verdict") in ("client_pret", None)):
-                                from skeleton_lib import store_skeleton_auto
-                                store_skeleton_auto(ask, wf, max_lib=250)
                         except Exception:  # noqa: BLE001
                             pass
                     else:
@@ -8046,14 +8727,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             j.pop("gate_off", None)
 
         if j["deliverable"]:
-            outdir = EVAL / "outputs" / "mvp"
-            outdir.mkdir(parents=True, exist_ok=True)
-            (outdir / "pm_fast.json").write_text(json.dumps(wf))
             try:
-                gp = subprocess.run([sys.executable, str(EVAL / "setup_guide.py"),
-                                     str(outdir / "pm_fast.json")],
-                                    capture_output=True, text=True, timeout=60)
-                j["guide"] = gp.stdout
+                # ``guide`` is deterministic. Calling it in process removes the
+                # shared-file race and avoids persisting another customer-data copy.
+                j["guide"] = build_guide(wf)
             except Exception:  # noqa: BLE001
                 j["guide"] = ""
             log("Prêt et vérifié de bout en bout"
@@ -8094,37 +8771,15 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                       **j["delivery_metrics"]}) + "\n")
         except Exception:  # noqa: BLE001
             pass
-        # ── AUTO-APPRENTISSAGE : chaque build nourrit le système, sans intervention.
-        # Tout-vert -> recette vérifiée injectée dans le RAG des builds suivants.
-        # Imparfait -> cas versé dans la file de leçons (analyse groupée -> règles).
+        # ── TÉLÉMÉTRIE CLIENT EXPURGÉE : la promotion globale de builds clients est
+        # volontairement désactivée. Un prompt, un workflow ou un message d'erreur
+        # métier pourrait contenir emails, URL, IDs, destinataires et contenu privé ;
+        # il ne doit jamais devenir le RAG/squelette/leçon d'une autre entreprise.
+        # Les outils d'évaluation curés gardent leur voie de promotion séparée.
         try:
-            # un build à nœud non installé n'a PAS tourné -> il ne nourrit ni le RAG ni la
-            # bibliothèque de squelettes (sinon on apprendrait un graphe qui ne s'exécute pas).
-            if j.get("deliverable"):
-                from recipe_library import learn  # noqa: E402
-                learn(ask, wf)
-                log("Recette vérifiée mémorisée : les prochains builds similaires "
-                    "en profitent.")
-                # PROMOTION AUTO EN SQUELETTE : seulement si RÉELLEMENT exécuté tout-vert
-                # (barrière active, pas un build livré sans exécution). Fait grossir la
-                # bibliothèque « assembler plutôt qu'écrire », dédupliquée par structure.
-                if j.get("deliverable"):
-                    try:
-                        from skeleton_lib import store_skeleton_auto  # noqa: E402
-                        if store_skeleton_auto(ask, wf):
-                            log("Nouveau squelette prouvé ajouté : une demande de même "
-                                "structure partira d'un graphe qui tourne déjà.")
-                    except Exception:  # noqa: BLE001
-                        pass
-            else:
-                with open(EVAL / "lessons_queue.jsonl", "a") as _lf:
-                    _lf.write(json.dumps({
-                        "ts": int(time.time()), "ask": (ask or "")[:400],
-                        "model": j.get("escalated") or "rapide",
-                        "issues": [{"node": r.get("node"), "status": r.get("status"),
-                                    "msg": (r.get("msg") or "")[:140]}
-                                   for r in bad][:12],
-                    }, ensure_ascii=False) + "\n")
+            record_client_build_structure(wf, bool(j.get("deliverable")), bad)
+            log("Télémétrie structurelle expurgée enregistrée ; aucune donnée client "
+                "n'a été promue dans la bibliothèque globale.")
         except Exception:  # noqa: BLE001
             pass
         # BOUCLE DE FEEDBACK (diagnostic) : après chaque build imparfait, le système
@@ -8156,7 +8811,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
     _finish_job_trace(job, j, "build")
 
 
-def _repair_from_live(wf: dict, n8n: dict, log) -> dict:
+def _repair_from_live(wf: dict, n8n: dict, log, meter=None,
+                      deadline: float | None = None, cancelled=None,
+                      max_fixes: int = 2) -> dict:
     """Branche la dernière EXÉCUTION RÉELLE n8n sur la réparation : lit le vrai run,
     route chaque node en erreur, credential -> à connecter (action utilisateur) ;
     config/structure -> correction proposée depuis l'erreur réelle. On ne déclenche
@@ -8167,7 +8824,12 @@ def _repair_from_live(wf: dict, n8n: dict, log) -> dict:
                 "msg": lv.get("msg") or lv.get("error") or ""}
     byname = {nd.get("name"): nd for nd in wf.get("nodes") or []}
     out = []
+    fixes = 0
     for nd in lv.get("nodes", []):
+        if cancelled and cancelled():
+            break
+        if deadline and time.time() >= deadline:
+            break
         if nd.get("status") != "error":
             continue
         name, msg = nd.get("node"), nd.get("msg", "")
@@ -8180,9 +8842,19 @@ def _repair_from_live(wf: dict, n8n: dict, log) -> dict:
             out.append({"node": name or "workflow", "status": "todo",
                         "msg": f"à revoir : {msg[:110]}"})
             continue
-        newp = _llm_fix_node(node, msg)
+        if fixes >= max(0, int(max_fixes)):
+            out.append({"node": name, "status": "todo",
+                        "msg": "plafond de corrections atteint, à revoir"})
+            continue
+        newp = _llm_fix_node(
+            node,
+            msg,
+            on_usage=(meter.usage("fix", "live_node_repair") if meter else None),
+            should_cancel=cancelled,
+        )
         if newp and newp != (node.get("parameters") or {}):
             node["parameters"] = newp
+            fixes += 1
             out.append({"node": name, "status": "proposed",
                         "msg": f"correction proposée d'après l'erreur n8n « {msg[:70]} » "
                                f", relancez dans n8n pour confirmer"})
@@ -8200,77 +8872,137 @@ def run_repair(job: str, wf: dict, sources: list, n8n: dict | None = None) -> No
     C'est le « faire le reste après » : appelable À LA DEMANDE, après connexion."""
     j = JOBS[job]
     _begin_job_trace(job, "repair")
-    def log(m): j["log"] += m + "\n"
+    meter = BuildMeter(j, base_credits=0)
+    deadline = time.time() + _bounded_env_int(
+        "FLUXO_REPAIR_DEADLINE_SECONDS", 120, 10, 240
+    )
+
+    def log(message):
+        j["log"] += message + "\n"
+
+    def cancelled() -> bool:
+        if j.get("cancel"):
+            return True
+        if time.time() >= deadline:
+            j["cancel"] = True
+            j.setdefault("error", "temps imparti atteint")
+            log("Temps imparti atteint : aucune nouvelle correction n'est lancée.")
+            return True
+        return False
+
+    context = {
+        "state": j,
+        "meter": meter,
+        "phase": "fix",
+        "role": "repair",
+        "deadline": deadline,
+        "max_calls": _bounded_env_int("FLUXO_REPAIR_LLM_MAX_CALLS", 6, 1, 12),
+        "max_attempts": _bounded_env_int(
+            "FLUXO_REPAIR_PROVIDER_ATTEMPTS", 1, 1, 2
+        ),
+        "calls": 0,
+    }
+    previous = getattr(_LLM_CALL_CONTEXT, "value", None)
+    had_previous = hasattr(_LLM_CALL_CONTEXT, "value")
+    _LLM_CALL_CONTEXT.value = context
+    exec_report: list[dict] = []
     try:
         if not wf.get("nodes"):
-            j["log"] += "Aucune automatisation à réparer.\n"
+            log("Aucune automatisation à réparer.")
             j["error"] = "Workflow vide."
-            j["done"] = True
-            _finish_job_trace(job, j, "repair")
-            return
-        log("Vérification structurelle...")
-        wf, fixes = repair(wf, validate(wf, _catalog()))
-        nfill = _autofill_urls(wf, sources or [])
-        if nfill:
-            log(f"{nfill} adresse(s) de source rétablie(s) depuis la vérification.")
-        nbadurl = _clear_malformed_http_origins(wf)
-        if nbadurl:
-            log(f"{nbadurl} URL(s) sans domaine retirée(s) : le domaine du compte sera demandé, "
-                "jamais inventé.")
-        nofgl = _fix_ofgl_urls(wf)
-        if nofgl:
-            log(f"{nofgl} appel(s) OFGL corrigé(s) (dataset et syntaxe refine).")
-        nctx = _carry_context(wf)
-        if nctx:
-            log(f"{nctx} référence(s) réparée(s) : valeur portée depuis le node source (contexte).")
-        if _apply_traced_fix(wf, _fix_canonical_field_refs,
-                             "dataflow_canonical_field"):
-            log("Contrat de données réparé : référence alignée sur le champ amont prouvé.")
-        if _apply_traced_fix(wf, _fix_unmerged_code_inputs,
-                             "dataflow_unmerged_inputs"):
-            log("Flux multi-sources réparé : Merge append ajouté avant l'agrégateur.")
-        nrss = _fix_rss_httprequest(wf)
-        if nrss:
-            log(f"{nrss} flux RSS branché(s) correctement (rssFeedRead au lieu de httpRequest).")
-        # si n8n connecté : on récupère les sorties RÉELLES du dernier run pour
-        # traverser les nodes à COMPTE (OAuth) et compléter le traitement d'après
-        seed = None
-        if n8n and n8n.get("url") and n8n.get("id"):
-            seed = n8n_run_outputs(n8n["url"], n8n.get("key", ""), n8n["id"])
-            if seed:
-                log(f"Sorties réelles du dernier run n8n récupérées ({len(seed)} étapes) "
-                    f", complétion des étapes après vos comptes.")
-        log("Exécution du workflow complet sur données réelles + réparation...")
-        exec_report = _chain_verify_repair(wf, log, seed=seed)
-        j["exec"] = exec_report
-        if n8n and n8n.get("url") and n8n.get("id"):
-            log("Lecture de la dernière exécution réelle dans votre n8n...")
-            j["live"] = _repair_from_live(wf, n8n, log)
-        j["workflow"] = wf
-        j["modules"] = describe_modules(wf)
-        outdir = EVAL / "outputs" / "repair"
-        outdir.mkdir(parents=True, exist_ok=True)
-        (outdir / "pm_repair.json").write_text(json.dumps(wf))
-        try:
-            gp = subprocess.run([sys.executable, str(EVAL / "setup_guide.py"),
-                                 str(outdir / "pm_repair.json")],
-                                capture_output=True, text=True, timeout=60)
-            j["guide"] = gp.stdout
-        except Exception:  # noqa: BLE001
-            j["guide"] = ""
-        n_ok = sum(1 for e in exec_report if e.get("status") == "ok")
-        n_bad = sum(1 for e in exec_report if e.get("status") in ("crash", "empty", "undefined"))
-        log(f"Terminé. {len(fixes)} correction(s) de structure, {n_ok} étape(s) "
-            f"validée(s) sur données réelles"
-            + (f", {n_bad} à revoir." if n_bad else "."))
-        j["costs"] = {"gen": 0, "verif": 30, "fix": len(fixes) * 5}
-    except Exception as e:  # noqa: BLE001
-        j["log"] += f"\nErreur: {e}"
+        else:
+            if cancelled():
+                j["workflow"] = copy.deepcopy(wf)
+                j["modules"] = describe_modules(wf)
+                return
+            log("Vérification structurelle...")
+            wf, fixes = repair(wf, validate(wf, _catalog()))
+            nfill = _autofill_urls(wf, sources or [])
+            if nfill:
+                log(f"{nfill} adresse(s) de source rétablie(s) depuis la vérification.")
+            nbadurl = _clear_malformed_http_origins(wf)
+            if nbadurl:
+                log(f"{nbadurl} URL(s) sans domaine retirée(s) : le domaine du compte "
+                    "sera demandé, jamais inventé.")
+            nofgl = _fix_ofgl_urls(wf)
+            if nofgl:
+                log(f"{nofgl} appel(s) OFGL corrigé(s) (dataset et syntaxe refine).")
+            nctx = _carry_context(wf)
+            if nctx:
+                log(f"{nctx} référence(s) réparée(s) : valeur portée depuis le node "
+                    "source (contexte).")
+            if _apply_traced_fix(wf, _fix_canonical_field_refs,
+                                 "dataflow_canonical_field"):
+                log("Contrat de données réparé : référence alignée sur le champ amont prouvé.")
+            if _apply_traced_fix(wf, _fix_unmerged_code_inputs,
+                                 "dataflow_unmerged_inputs"):
+                log("Flux multi-sources réparé : Merge append ajouté avant l'agrégateur.")
+            nrss = _fix_rss_httprequest(wf)
+            if nrss:
+                log(f"{nrss} flux RSS branché(s) correctement "
+                    "(rssFeedRead au lieu de httpRequest).")
+
+            # Si n8n est connecté, la lecture reste bornée par le même délai. Aucun
+            # appel fournisseur ne part une fois le délai ou le budget atteint.
+            seed = None
+            if not cancelled() and n8n and n8n.get("url") and n8n.get("id"):
+                seed = n8n_run_outputs(n8n["url"], n8n.get("key", ""), n8n["id"])
+                if seed:
+                    log(f"Sorties réelles du dernier run n8n récupérées ({len(seed)} "
+                        "étapes), complétion des étapes après vos comptes.")
+            if not cancelled():
+                log("Exécution du workflow complet sur données réelles + réparation...")
+                exec_report = _chain_verify_repair(
+                    wf,
+                    log,
+                    max_fix=_bounded_env_int("FLUXO_REPAIR_MAX_PASSES", 6, 1, 12),
+                    seed=seed,
+                    meter=meter,
+                    deadline=deadline,
+                    cancelled=cancelled,
+                )
+            j["exec"] = exec_report
+            if not cancelled() and n8n and n8n.get("url") and n8n.get("id"):
+                log("Lecture de la dernière exécution réelle dans votre n8n...")
+                j["live"] = _repair_from_live(
+                    wf,
+                    n8n,
+                    log,
+                    meter=meter,
+                    deadline=deadline,
+                    cancelled=cancelled,
+                    max_fixes=_bounded_env_int("FLUXO_REPAIR_LIVE_FIXES", 2, 0, 4),
+                )
+            j["workflow"] = wf
+            j["modules"] = describe_modules(wf)
+            try:
+                j["guide"] = build_guide(wf)
+            except Exception:  # noqa: BLE001
+                j["guide"] = ""
+            n_ok = sum(1 for row in exec_report if row.get("status") == "ok")
+            n_bad = sum(1 for row in exec_report
+                        if row.get("status") in ("crash", "empty", "undefined"))
+            log(f"Terminé. {len(fixes)} correction(s) de structure, {n_ok} étape(s) "
+                "validée(s) sur données réelles"
+                + (f", {n_bad} à revoir." if n_bad else "."))
+    except Exception as exc:  # noqa: BLE001
+        j["log"] += f"\nErreur: {exc}"
         import traceback as _tb
         print("TRACE BUILD:", _tb.format_exc()[-1200:], flush=True)
-        j["costs"] = {"gen": 0, "verif": 0, "fix": 0}
-    j["done"] = True
-    _finish_job_trace(job, j, "repair")
+    finally:
+        if had_previous:
+            _LLM_CALL_CONTEXT.value = previous
+        else:
+            try:
+                del _LLM_CALL_CONTEXT.value
+            except AttributeError:
+                pass
+        meter.verif_nodes(len(exec_report))
+        meter.mark("gen")
+        meter.mark("verif")
+        meter.mark("fix")
+        j["done"] = True
+        _finish_job_trace(job, j, "repair")
 
 
 def _preserve_untouched_values(base_wf: dict, wf: dict, instruction: str,
@@ -8467,14 +9199,8 @@ def run_modify(job: str, base_wf: dict, instruction: str, answers: str = "") -> 
             ["Aucun champ visible n'a changé (ajustement interne uniquement)."]
         j["workflow"] = wf
         j["modules"] = describe_modules(wf)
-        outdir = EVAL / "outputs" / "modify"
-        outdir.mkdir(parents=True, exist_ok=True)
-        (outdir / "pm_mod.json").write_text(json.dumps(wf))
         try:
-            gp = subprocess.run([sys.executable, str(EVAL / "setup_guide.py"),
-                                 str(outdir / "pm_mod.json")],
-                                capture_output=True, text=True, timeout=60)
-            j["guide"] = gp.stdout
+            j["guide"] = build_guide(wf)
         except Exception:  # noqa: BLE001
             j["guide"] = ""
         log("Modification appliquée et vérifiée." if not n_bad
@@ -8497,7 +9223,8 @@ _JOB_STATUS_FIELDS = (
     "dry_run", "policy", "deliverable", "draft_available", "quality_status",
     "quarantined", "confirmations", "bench_incident", "needs_input",
     "delivery_metrics", "gate_off", "node_unavailable", "difficulty",
-    "runtime_plan", "lifecycle",
+    "runtime_plan", "lifecycle", "billing_status",
+    "credit_usage", "credit_exhausted", "credit_overrun", "billing_incident",
 )
 
 
@@ -8546,10 +9273,69 @@ class H(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
         return host in {"localhost", "127.0.0.1", "::1"}
 
+    def _client_ip(self) -> str:
+        """Return the single, validated rate-limit identity for this request."""
+        return _safe_client_ip(
+            self.client_address[0], self.headers.get("X-Forwarded-For")
+        )
+
     @staticmethod
     def _auth_config() -> dict:
         """Expose only the public Google client ID required by Google Identity."""
         return {"google_client_id": str(os.environ.get("FLUXO_OAUTH_GOOGLE_CLIENT_ID") or "")}
+
+    def _reserve_job_or_error(self, job: str, workspace_id: str, kind: str) -> dict | None:
+        """Reserve a job budget or emit the stable HTTP billing contract."""
+        try:
+            return _reserve_job_budget(job, workspace_id, kind)
+        except InsufficientCredits:
+            try:
+                status = credit_status(workspace_id)
+            except BillingError:
+                status = None
+            payload = {
+                "ok": False,
+                "error": "credits_insuffisants",
+                "message": "Crédits insuffisants pour lancer cette opération.",
+            }
+            if status is not None:
+                payload["credits"] = status
+            self._send(payload, code=402, headers={"Cache-Control": "no-store"})
+        except BillingError:
+            self._send({"error": "comptabilisation des crédits indisponible",
+                        "code": "billing_unavailable"},
+                       code=503, headers={"Cache-Control": "no-store"})
+        return None
+
+    def _paid_llm_or_error(self, workspace_id: str, route: str, operation):
+        """Execute a synchronous paid route or emit the stable billing failure."""
+        try:
+            result, state = _run_metered_llm_request(workspace_id, route, operation)
+            if isinstance(result, dict):
+                # Keep the browser display consistent with the authoritative ledger
+                # immediately after every synchronous paid operation.  Never expose
+                # the reservation ID, internal budget or workspace identifier.
+                result = dict(result)
+                result["billing_status"] = state.get("billing_status")
+            return True, result
+        except InsufficientCredits:
+            try:
+                status = credit_status(workspace_id)
+            except BillingError:
+                status = None
+            payload = {
+                "ok": False,
+                "error": "credits_insuffisants",
+                "message": "Crédits insuffisants pour lancer cette opération.",
+            }
+            if status is not None:
+                payload["credits"] = status
+            self._send(payload, code=402, headers={"Cache-Control": "no-store"})
+        except BillingError:
+            self._send({"error": "comptabilisation des crédits indisponible",
+                        "code": "billing_unavailable"},
+                       code=503, headers={"Cache-Control": "no-store"})
+        return False, None
 
     def _redirect(self, location: str) -> None:
         """Redirect only to the fixed Google consent endpoint created by the server."""
@@ -8581,6 +9367,21 @@ class H(BaseHTTPRequestHandler):
             session = self._session()
             self._send({"authenticated": bool(session), "account": session})
             return
+        if path == "/api/credits":
+            session = self._session()
+            if not session:
+                self._send({"error": "connexion Fluxo requise"}, code=401,
+                           headers={"Cache-Control": "no-store"})
+                return
+            try:
+                status = credit_status(session["workspace_id"])
+            except BillingError:
+                self._send({"error": "comptabilisation des crédits indisponible"},
+                           code=503, headers={"Cache-Control": "no-store"})
+            else:
+                self._send({"ok": True, "credits": status},
+                           headers={"Cache-Control": "no-store"})
+            return
         if path == "/api/oauth/google/start":
             session = self._session()
             if not session:
@@ -8593,18 +9394,29 @@ class H(BaseHTTPRequestHandler):
                 self._oauth_page("Connexion Google indisponible", str(exc), 503)
             return
         if path == "/api/oauth/google/callback":
+            session = self._session()
+            if not session:
+                self._oauth_page(
+                    "Connexion Fluxo requise",
+                    "Reconnectez-vous à Fluxo puis recommencez la connexion Google.",
+                    401,
+                )
+                return
             query = {key: values[0] for key, values in
                      urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
             try:
-                complete_google_workspace_connection(query)
+                complete_google_workspace_connection(
+                    query, expected_workspace_id=session["workspace_id"]
+                )
             except OAuthConfigurationError as exc:
                 self._oauth_page("Connexion Google non terminée", str(exc), 400)
             else:
                 self._oauth_page("Compte Google connecté", "La connexion a été chiffrée et liée à votre espace Fluxo.")
             return
-        if path == "/": path = "/index.html"
-        f = SITE / path.lstrip("/")
-        if f.exists() and f.is_file():
+        if path == "/":
+            path = "/index.html"
+        f = _static_file(path)
+        if f is not None:
             ct = ("text/html" if f.suffix == ".html" else
                   "text/css" if f.suffix == ".css" else
                   "application/javascript" if f.suffix == ".js" else "text/plain")
@@ -8614,14 +9426,13 @@ class H(BaseHTTPRequestHandler):
 
     def _handle_transcribe(self, n):
         """Dictée vocale : audio brut -> Whisper -> {"ok":true,"text":…}. Appel payant,
-        protégé par _rate_check (et le basic-auth global). lang lu dans ?lang=fr."""
-        if not self._session():
+        protégé par le ledger et le rate-limit. ``lang`` est lu dans ``?lang=fr``."""
+        session = self._session()
+        if not session:
             self._send({"ok": False, "error": "connexion Fluxo requise"}, code=401)
             return
         audio = self.rfile.read(n) if n else b""
-        xff = self.headers.get("X-Forwarded-For")
-        ip = (xff.split(",")[0].strip() if xff else self.client_address[0])
-        ok, msg = _rate_check(ip)
+        ok, msg = _rate_check(self._client_ip())
         if not ok:
             self._send({"ok": False, "error": msg}, code=429)
             return
@@ -8632,11 +9443,38 @@ class H(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
         lang = "".join(c for c in (q.get("lang", ["fr"])[0] or "fr")[:5]
                        if c.isalnum()) or "fr"
-        text, err = _transcribe(audio, self.headers.get("Content-Type", ""), lang)
+        reservation = _new_job_id("transcribe")
+        billing = self._reserve_job_or_error(
+            reservation, session["workspace_id"], "request"
+        )
+        if billing is None:
+            return
+        state = {
+            "workspace_id": session["workspace_id"],
+            "credit_reservation_id": reservation,
+            "credit_budget": billing["credit_budget"],
+            "billing_status": billing["billing_status"],
+            "costs": {"total": 0},
+        }
+        provider_available = bool(
+            os.environ.get("GROQ_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        )
+        try:
+            text, err = _transcribe(audio, self.headers.get("Content-Type", ""), lang)
+            if provider_available:
+                state["costs"]["total"] = _bounded_env_int(
+                    "FLUXO_TRANSCRIBE_CREDITS", 20, 1,
+                    max(1, int(state["credit_budget"])),
+                )
+        finally:
+            _settle_job_credits(state)
+        public_billing = state.get("billing_status")
         if err:
-            self._send({"ok": False, "error": err}, code=502)
+            self._send({"ok": False, "error": err,
+                        "billing_status": public_billing}, code=502)
         else:
-            self._send({"ok": True, "text": text})
+            self._send({"ok": True, "text": text,
+                        "billing_status": public_billing})
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -8661,9 +9499,7 @@ class H(BaseHTTPRequestHandler):
                 return
         # GARDE ANTI-ABUS : limite les endpoints qui coûtent un appel LLM
         if p in _EXPENSIVE:
-            xff = self.headers.get("X-Forwarded-For")
-            ip = (xff.split(",")[0].strip() if xff else self.client_address[0])
-            ok, msg = _rate_check(ip)
+            ok, msg = _rate_check(self._client_ip())
             if not ok:
                 self._send({"error": msg}, code=429)
                 return
@@ -8815,54 +9651,87 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/questions":
                 # Demande complexe -> modèle plus solide (Flash sous-questionne, Léo
                 # 23/07) ; demande simple -> Flash (rapide, pas cher).
-                _qm = SONNET if wants_deep_questions(body.get("ask", "")) else FLASH
-                raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
-                arr = extract_json_array(raw)
-                arr = ensure_resource_questions(_ctx(body), arr)
-                arr = normalize_question_options(arr)
-                if arr:
-                    self._send({"questions": arr})
-                else:  # repli texte si le JSON casse
-                    t = _gen_capped(Q_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
-                    self._send({"text": t.strip()})
+                def _questions_response():
+                    _qm = SONNET if wants_deep_questions(body.get("ask", "")) else FLASH
+                    raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
+                    arr = extract_json_array(raw)
+                    arr = ensure_resource_questions(_ctx(body), arr)
+                    arr = normalize_question_options(arr)
+                    if arr:
+                        return {"questions": arr}
+                    # Repli texte si le JSON casse, dans la même réservation bornée.
+                    text = _gen_capped(Q_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
+                    return {"text": text.strip()}
+
+                ok, payload = self._paid_llm_or_error(
+                    session["workspace_id"], p, _questions_response
+                )
+                if ok:
+                    self._send(payload)
             elif p == "/api/plan":
-                t = _gen_capped(PLAN_PROMPT.format(
-                    ask=_ctx(body), answers=body.get("answers", "")), FLASH, cap=90)
-                self._send({"text": t.strip()})
+                ok, payload = self._paid_llm_or_error(
+                    session["workspace_id"], p,
+                    lambda: {"text": _gen_capped(PLAN_PROMPT.format(
+                        ask=_ctx(body), answers=body.get("answers", "")),
+                        FLASH, cap=90).strip()},
+                )
+                if ok:
+                    self._send(payload)
             elif p == "/api/connectors":
-                raw = _gen_capped(CONNECT_JSON_PROMPT.format(
-                    ask=_ctx(body), answers=body.get("answers", "")), FLASH, cap=90)
-                arr = extract_json_array(raw)
-                self._send({"connectors": arr,
-                            "eta": _eta(body.get("answers", "") + raw)})
+                def _connectors_response():
+                    raw = _gen_capped(CONNECT_JSON_PROMPT.format(
+                        ask=_ctx(body), answers=body.get("answers", "")), FLASH, cap=90)
+                    return {"connectors": extract_json_array(raw),
+                            "eta": _eta(body.get("answers", "") + raw)}
+
+                ok, payload = self._paid_llm_or_error(
+                    session["workspace_id"], p, _connectors_response
+                )
+                if ok:
+                    self._send(payload)
             elif p == "/api/build":
                 job = _new_job_id("job")
+                billing = self._reserve_job_or_error(job, session["workspace_id"], "build")
+                if billing is None:
+                    return
                 JOBS[job] = {"log": "Démarrage de l'usine...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
                              "exec": [], "deliverable": False,
-                             "workspace_id": session["workspace_id"]}
+                             "workspace_id": session["workspace_id"], **billing}
                 _cn8n = None
                 if body.get("n8n_url") and body.get("api_key"):
                     _cn8n = {"url": body["n8n_url"], "key": body["api_key"]}
-                threading.Thread(target=run_build, args=(
-                    job, body["ask"], body.get("answers", ""),
-                    body.get("plan", ""), body.get("sources") or [], _cn8n,
-                    body.get("policy", "current")),
-                    daemon=True).start()
+                try:
+                    _start_job_thread(job, run_build, (
+                        job, body["ask"], body.get("answers", ""),
+                        body.get("plan", ""), body.get("sources") or [], _cn8n,
+                        body.get("policy", "current")))
+                except Exception:  # noqa: BLE001
+                    self._send({"error": "la construction n'a pas pu démarrer",
+                                "code": "worker_unavailable"}, code=503)
+                    return
                 self._send({"job": job})
             elif p == "/api/repair":
                 job = _new_job_id("repair")
+                billing = self._reserve_job_or_error(job, session["workspace_id"], "repair")
+                if billing is None:
+                    return
                 JOBS[job] = {"log": "Analyse de l'automatisation...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
                              "exec": [], "live": None,
-                             "workspace_id": session["workspace_id"]}
+                             "workspace_id": session["workspace_id"], **billing}
                 n8n = None
                 if body.get("n8n_url") and body.get("id"):
                     n8n = {"url": body["n8n_url"], "key": body.get("api_key", ""),
                            "id": body["id"]}
-                threading.Thread(target=run_repair, args=(
-                    job, body.get("workflow") or {},
-                    body.get("sources") or [], n8n), daemon=True).start()
+                try:
+                    _start_job_thread(job, run_repair, (
+                        job, body.get("workflow") or {},
+                        body.get("sources") or [], n8n))
+                except Exception:  # noqa: BLE001
+                    self._send({"error": "la réparation n'a pas pu démarrer",
+                                "code": "worker_unavailable"}, code=503)
+                    return
                 self._send({"job": job})
             elif p == "/api/status":
                 j = _workspace_job(body.get("job", ""), session["workspace_id"])
@@ -8918,8 +9787,13 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/diagnose":
                 self._send({"issues": diagnose(body.get("workflow") or {})})
             elif p == "/api/source-check":
-                self._send({"sources": source_check(
-                    body.get("ask", ""), body.get("answers", ""))})
+                ok, payload = self._paid_llm_or_error(
+                    session["workspace_id"], p,
+                    lambda: {"sources": source_check(
+                        body.get("ask", ""), body.get("answers", ""))},
+                )
+                if ok:
+                    self._send(payload)
             elif p == "/api/verify-source-key":
                 # l'utilisateur fournit une clé -> on appelle la source AVEC, on détecte
                 # le style d'auth, et on renvoie la VRAIE forme (pour construire la suite)
@@ -8970,23 +9844,37 @@ class H(BaseHTTPRequestHandler):
                                            body.get("config") or {}))
             elif p == "/api/export-make":
                 # génère un blueprint Make NATIF (repli transpileur) + points à vérifier
-                bp, caveats, mode = build_make_native(body.get("workflow") or {},
-                                                      body.get("goal") or "",
-                                                      body.get("zone") or "eu2")
-                fname = (bp.get("name") or "scenario").replace(" ", "_")[:40] + "-make.json"
-                self._send({"ok": True, "blueprint": bp, "caveats": caveats,
-                            "mode": mode, "filename": fname})
+                def _make_export_response():
+                    bp, caveats, mode = build_make_native(
+                        body.get("workflow") or {}, body.get("goal") or "",
+                        body.get("zone") or "eu2"
+                    )
+                    fname = ((bp.get("name") or "scenario").replace(" ", "_")[:40]
+                             + "-make.json")
+                    return {"ok": True, "blueprint": bp, "caveats": caveats,
+                            "mode": mode, "filename": fname}
+
+                ok, payload = self._paid_llm_or_error(
+                    session["workspace_id"], p, _make_export_response
+                )
+                if ok:
+                    self._send(payload)
             elif p == "/api/export-zapier":
                 # guide de montage Zapier (pas de déploiement : Zapier n'a pas d'API de Zap)
                 self._send({"ok": True, **wf_to_zapier_guide(body.get("workflow") or {})})
             elif p == "/api/make-deploy":
                 # crée le scénario dans le Make de l'utilisateur (jeton fourni par le client)
                 cfg = body.get("config") or {}
-                self._send(deploy_to_make(cfg.get("zone") or "eu2",
-                                          cfg.get("token") or "",
-                                          body.get("workflow") or {},
-                                          cfg.get("teamId"),
-                                          body.get("goal") or ""))
+                ok, payload = self._paid_llm_or_error(
+                    session["workspace_id"], p,
+                    lambda: deploy_to_make(
+                        cfg.get("zone") or "eu2", cfg.get("token") or "",
+                        body.get("workflow") or {}, cfg.get("teamId"),
+                        body.get("goal") or ""
+                    ),
+                )
+                if ok:
+                    self._send(payload)
             elif p == "/api/n8n-list":
                 # IMPORT : liste des workflows du n8n de l'utilisateur (nom/id/actif
                 # uniquement) — proxy nécessaire, le navigateur ne peut pas appeler
@@ -9018,6 +9906,23 @@ class H(BaseHTTPRequestHandler):
                         "connections": w.get("connections", {}),
                         "settings": w.get("settings", {})}})
             elif p == "/api/n8n-update":
+                update_id = str(body.get("id") or "")
+                allow_private = _private_n8n_pair_allowed(
+                    body.get("n8n_url", ""), body.get("api_key", "")
+                )
+                try:
+                    editor_origin = n8n_base(
+                        body.get("n8n_url", ""), allow_private=allow_private,
+                        resolve=not allow_private,
+                    )
+                except ValueError:
+                    self._send({"ok": False,
+                                "error": "adresse n8n refusée par la politique de sécurité"},
+                               code=400)
+                    return
+                if not _N8N_OPAQUE_ID.fullmatch(update_id):
+                    self._send({"ok": False, "error": "identifiant n8n invalide"}, code=400)
+                    return
                 wf = sanitize_wf(body.get("workflow") or {})
                 # MÊME RÉCONCILIATION QUE DEPLOY (rapport Léo 19/07 : la mise à jour
                 # en place perdait les comptes rattachés -> « Missing required
@@ -9031,10 +9936,10 @@ class H(BaseHTTPRequestHandler):
                 except Exception:  # noqa: BLE001
                     pass
                 st, d = n8n_api(body["n8n_url"], body["api_key"], "PUT",
-                                f"/workflows/{body['id']}", wf)
+                                f"/workflows/{update_id}", wf)
                 self._send({"ok": st in (200, 201),
                             "error": (d.get("message") or "")[:200] if st not in (200, 201) else "",
-                            "editor": n8n_base(body["n8n_url"]) + f"/workflow/{body['id']}"})
+                            "editor": editor_origin + f"/workflow/{update_id}"})
             elif p == "/api/modify-questions":
                 wf = body.get("workflow") or {}
                 summary = "\n".join(
@@ -9050,36 +9955,52 @@ class H(BaseHTTPRequestHandler):
                 _placed = placed_values(wf)
                 _known_txt = "\n".join(
                     f"- {k} = {str(v)[:60]}" for k, v in _known.items() if v) or "(aucune)"
-                raw = _gen_capped(MODIFY_Q_PROMPT.format(
-                    summary=summary, placed=_placed, known=_known_txt,
-                    diagnosis=diag_txt,
-                    instruction=body.get("instruction", "")), FLASH, cap=90)
-                _qs = extract_json_array(raw)
-                _ka = dict(_known)
-                if "@" in _placed:
-                    _ka.setdefault("email", True)
-                if "chatId" in _placed:
-                    _ka.setdefault("chat_id", True)
-                if "channel" in _placed.lower():
-                    _ka.setdefault("channel", True)
-                _qs = filter_known_questions(_qs, _ka, body.get("instruction", ""))
-                _qs = normalize_question_options(_qs)
-                self._send({"questions": _qs})
+                def _modify_questions_response():
+                    raw = _gen_capped(MODIFY_Q_PROMPT.format(
+                        summary=summary, placed=_placed, known=_known_txt,
+                        diagnosis=diag_txt,
+                        instruction=body.get("instruction", "")), FLASH, cap=90)
+                    questions = extract_json_array(raw)
+                    known_answers = dict(_known)
+                    if "@" in _placed:
+                        known_answers.setdefault("email", True)
+                    if "chatId" in _placed:
+                        known_answers.setdefault("chat_id", True)
+                    if "channel" in _placed.lower():
+                        known_answers.setdefault("channel", True)
+                    questions = filter_known_questions(
+                        questions, known_answers, body.get("instruction", "")
+                    )
+                    return {"questions": normalize_question_options(questions)}
+
+                ok, payload = self._paid_llm_or_error(
+                    session["workspace_id"], p, _modify_questions_response
+                )
+                if ok:
+                    self._send(payload)
             elif p == "/api/modify":
                 job = _new_job_id("mod")
+                billing = self._reserve_job_or_error(job, session["workspace_id"], "modify")
+                if billing is None:
+                    return
                 JOBS[job] = {"log": "Démarrage de la modification...\n",
                              "done": False, "costs": None, "workflow": {},
                              "modules": [], "guide": "",
-                             "workspace_id": session["workspace_id"]}
+                             "workspace_id": session["workspace_id"], **billing}
                 _kn = body.get("known") or {}
                 _ans = body.get("answers", "")
                 if _kn.get("email") and "@" not in (_ans + body.get("instruction", "")):
                     _ans += f"\n(email connu du client : {_kn['email']})"
                 if _kn.get("chat_id"):
                     _ans += f"\nchat ID Telegram à utiliser: {_kn['chat_id']}"
-                threading.Thread(target=run_modify, args=(
-                    job, body.get("workflow") or {}, body.get("instruction", ""),
-                    _ans), daemon=True).start()
+                try:
+                    _start_job_thread(job, run_modify, (
+                        job, body.get("workflow") or {}, body.get("instruction", ""),
+                        _ans))
+                except Exception:  # noqa: BLE001
+                    self._send({"error": "la modification n'a pas pu démarrer",
+                                "code": "worker_unavailable"}, code=503)
+                    return
                 self._send({"job": job})
             elif p == "/api/deploy":
                 j = (_workspace_job(body.get("job", ""), session["workspace_id"])
@@ -9101,19 +10022,25 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/deploy-managed":
                 # Same delivery gate as the normal endpoint, but the n8n authority
                 # stays server-side.  The browser cannot learn the n8n API key or its
-                # editor URL in this mode.
-                j = (_workspace_job(body.get("job", ""), session["workspace_id"])
-                     if body.get("job") else {})
-                if body.get("job") and j is None:
+                # editor URL in this mode.  A browser-supplied workflow is never an
+                # authority: only the immutable copy held by the successful server job
+                # can reach managed n8n.
+                managed_job = str(body.get("job") or "").strip()
+                if not managed_job:
+                    self._send({"ok": False,
+                                "error": "job de construction certifié requis"}, code=400)
+                    return
+                j = _workspace_job(managed_job, session["workspace_id"])
+                if j is None:
                     self._send({"ok": False, "error": "job introuvable dans cet espace"}, code=404)
                     return
-                if body.get("job") and j.get("deliverable") is False:
+                if j.get("deliverable") is not True:
                     self._send({"ok": False, "error":
                                 "déploiement refusé : ce build n'a pas franchi la "
                                 "passe finale zéro-erreur"}, code=409)
                     return
                 config = managed_n8n_config()
-                wf = body.get("workflow") or j.get("workflow") or {}
+                wf = copy.deepcopy(j.get("workflow") or {})
                 workspace_id = session["workspace_id"]
                 if not config:
                     self._send({"ok": False, "error": "infrastructure Fluxo non configurée"},
@@ -9133,12 +10060,18 @@ class H(BaseHTTPRequestHandler):
                     if body.get("id"):
                         try:
                             _deterministic_reheal(wf)
-                            _idx = _client_cred_index(config["url"], config["key"])
-                            _fix_service_substitution(wf, _idx)
-                            reconcile_credentials(config["url"], config["key"], wf)
-                            attach_managed_workspace_google_credentials(wf, workspace_id)
                         except Exception:  # noqa: BLE001
                             pass
+                        binding = bind_managed_workspace_credentials(wf, workspace_id)
+                        if not binding["ok"]:
+                            self._send({
+                                "ok": False,
+                                "category": "client_resource",
+                                "error": ("un ou plusieurs comptes requis ne sont pas "
+                                          "connectés à cet espace Fluxo"),
+                                "missing_resources": binding["missing"],
+                            }, code=409)
+                            return
                         status, response = n8n_api(config["url"], config["key"], "PUT",
                                                     f"/workflows/{body['id']}", wf)
                         deployed = {"ok": status in (200, 201), "id": body["id"],

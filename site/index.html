@@ -262,7 +262,8 @@
 (function(){
   const u=localStorage.fluxo_user; if(!u) return;
   const name=localStorage.fluxo_name||u.split('@')[0];
-  const credits=(+(localStorage.credits||8000)).toLocaleString('fr-FR');
+  const cached=window.FluxoCredits&&window.FluxoCredits.cached();
+  const credits=cached?cached.available.toLocaleString('fr-FR'):'…';
   document.getElementById('pRight').innerHTML=
     '<a class="hd-link" href="projets.html">Mes automatisations</a>'+
     '<a class="hd-credits" href="credits.html">'+credits+' crédits</a>'+
@@ -273,6 +274,9 @@
     '<a href="profil.html#affil">Programme d\'affiliation</a>'+
     '<a class="danger" id="pLogout">Se déconnecter</a></div></span>';
   document.getElementById('pLogout').onclick=()=>{ localStorage.removeItem('fluxo_user'); location.reload(); };
+  if(window.FluxoCredits) window.FluxoCredits.refresh().then(c=>{
+    const el=document.querySelector('.hd-credits'); if(el) el.textContent=c.available.toLocaleString('fr-FR')+' crédits';
+  }).catch(()=>{});
   // CONNECTÉ : « Commencer » et « Démo en direct » sont des appels à l'inscription,
   // on les remplace partout par des actions de son espace.
   document.querySelectorAll('a.pill, a.pill-white, a.pill-sm').forEach(a=>{

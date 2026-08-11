@@ -18,10 +18,14 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import ssl
 import subprocess
 import sys
 import urllib.request
+
+try:
+    from .tls_context import verified_tls_context
+except ImportError:  # direct script execution
+    from tls_context import verified_tls_context
 
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
@@ -33,7 +37,7 @@ from fix_loop import llm_repair, normalize_connections  # noqa: E402
 from telemetry import config_issues, execution_report  # noqa: E402
 from validator import validate, repair, _catalog  # noqa: E402
 
-_CTX = ssl._create_unverified_context()
+_CTX = verified_tls_context()
 RUNID = "REALRUN0OBSERV01"  # real_run.py's fixed workflow id
 
 

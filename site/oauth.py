@@ -274,25 +274,31 @@ def complete_google_local_pilot(query: Mapping[str, str],
                                 env: Mapping[str, str] | None = None,
                                 data_dir: pathlib.Path | None = None) -> None:
     """Validate state, exchange Google code and encrypt the local pilot token."""
-    record, ciphertext = _complete_google_connection(query, env, data_dir)
-    if record["owner"] != "local_pilot":
-        raise OAuthConfigurationError("Cette autorisation Google n'appartient pas au pilote local.")
+    _record, ciphertext = _complete_google_connection(
+        query, expected_owner="local_pilot", env=env, data_dir=data_dir,
+    )
     _atomic_write(_vault_path(data_dir), json.dumps({"v": 1, "ciphertext": ciphertext}) + "\n")
 
 
 def complete_google_workspace_connection(query: Mapping[str, str],
+                                         *, expected_workspace_id: str,
                                          env: Mapping[str, str] | None = None,
                                          data_dir: pathlib.Path | None = None) -> str:
     """Complete consent and persist a token encrypted under its workspace owner.
 
+    ``expected_workspace_id`` must come from the authenticated HttpOnly session,
+    never from the callback query or browser storage.  The pending state is
+    consumed and its owner is compared before Google sees the authorization
+    code, closing login-CSRF and cross-workspace token binding.
+
     The caller gets only the workspace identifier.  The token stays encrypted
     and is never returned to HTTP handlers or browser JavaScript.
     """
-    record, ciphertext = _complete_google_connection(query, env, data_dir)
-    owner = str(record.get("owner") or "")
-    if not owner.startswith("workspace:"):
-        raise OAuthConfigurationError("Cette autorisation Google n'appartient pas à un espace Fluxo.")
-    workspace_id = owner.split(":", 1)[1]
+    workspace_id = str(expected_workspace_id or "").strip()
+    expected_owner = f"workspace:{workspace_id}" if workspace_id and len(workspace_id) <= 128 else ""
+    _record, ciphertext = _complete_google_connection(
+        query, expected_owner=expected_owner, env=env, data_dir=data_dir,
+    )
     path = _workspace_vault_path(data_dir)
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
@@ -307,16 +313,19 @@ def complete_google_workspace_connection(query: Mapping[str, str],
 
 
 def _complete_google_connection(query: Mapping[str, str],
+                                *, expected_owner: str,
                                 env: Mapping[str, str] | None = None,
                                 data_dir: pathlib.Path | None = None) -> tuple[dict[str, Any], str]:
-    """Validate state, exchange code and encrypt a token for an opaque owner."""
+    """Consume state, verify its opaque owner, then exchange and encrypt.
+
+    A known state is one-time even when the callback is denied, incomplete, or
+    presented under another workspace.  This prevents a rejected callback URL
+    from being replayed after changing sessions.
+    """
     values = _require_google_config(env)
-    if query.get("error"):
-        raise OAuthConfigurationError("Autorisation Google refusée ou annulée.")
     state = str(query.get("state") or "")
-    code = str(query.get("code") or "")
-    if not state or not code:
-        raise OAuthConfigurationError("Retour OAuth Google incomplet.")
+    if not state or len(state) > 512:
+        raise OAuthConfigurationError("État OAuth expiré ou invalide : recommencez la connexion.")
     with _STATE_LOCK:
         pending = _load_pending_states(data_dir)
         _purge_expired_states(pending, int(time.time()))
@@ -324,6 +333,23 @@ def _complete_google_connection(query: Mapping[str, str],
         _save_pending_states(pending, data_dir)
     if not record:
         raise OAuthConfigurationError("État OAuth expiré ou invalide : recommencez la connexion.")
+    actual_owner = record.get("owner")
+    owner_matches = bool(
+        expected_owner
+        and isinstance(actual_owner, str)
+        and secrets.compare_digest(
+            actual_owner.encode("utf-8"), expected_owner.encode("utf-8"),
+        )
+    )
+    if not owner_matches:
+        raise OAuthConfigurationError(
+            "Cette autorisation Google n'appartient pas à cet espace Fluxo."
+        )
+    if query.get("error"):
+        raise OAuthConfigurationError("Autorisation Google refusée ou annulée.")
+    code = str(query.get("code") or "")
+    if not code or len(code) > 20_000:
+        raise OAuthConfigurationError("Retour OAuth Google incomplet.")
     token = _exchange_google_code(code, values)
     plaintext = json.dumps({
         "provider": "google", "owner": record["owner"],

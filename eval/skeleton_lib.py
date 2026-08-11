@@ -5,9 +5,9 @@ de laisser le modèle écrire 700 lignes à blanc (taux de base ~40%), on lui do
 GRAPHE QUI S'EXÉCUTE DÉJÀ TOUT-VERT et on lui demande seulement de l'adapter à la demande
 (valeurs métier). On démarre d'un truc qui tourne -> le taux de « premier coup » monte.
 
-Un squelette n'entre ici QUE prouvé (exécuté en réel sans erreur). Les credentials sont
-génériques (id vidé) : la réconciliation au déploiement les branche sur les comptes du
-client. Chaque build livré tout-vert peut enrichir la bibliothèque -> guérison partagée.
+Un squelette n'entre ici QUE prouvé (exécuté en réel sans erreur) ET issu d'une source
+explicitement curée, jamais d'un build client. Les credentials sont génériques (id vidé) :
+la réconciliation au déploiement les branche sur les comptes du client.
 """
 from __future__ import annotations
 
@@ -74,10 +74,13 @@ def _signature(wf: dict) -> list:
                    for n in (wf.get("nodes") or []) if n.get("type")})
 
 
-def store_skeleton_auto(ask: str, wf: dict, max_lib: int = 40) -> bool:
-    """PROMOTION AUTOMATIQUE : un build livré RÉELLEMENT tout-vert (exécuté, idempotent,
-    structure saine) devient un squelette réutilisable, sans intervention. La bibliothèque
-    « assembler plutôt qu'écrire » grossit toute seule au fil des livraisons.
+def store_skeleton_auto(ask: str, wf: dict, max_lib: int = 40, *,
+                        trusted_curated: bool = False) -> bool:
+    """Promote an explicitly curated, non-customer workflow into shared skeletons.
+
+    The default is fail-closed: customer prompts/workflows must not enter a global
+    library. Benchmark/template certification callers must cross the explicit
+    ``trusted_curated`` boundary after their own provenance checks.
 
     Garde-fous (ne jamais polluer) :
     - déduplication par SIGNATURE structurelle : une seule entrée par forme de graphe ;
@@ -87,6 +90,8 @@ def store_skeleton_auto(ask: str, wf: dict, max_lib: int = 40) -> bool:
     - bibliothèque plafonnée (retire le plus gros squelette auto, moins réutilisable).
 
     Retourne True si un squelette a été ajouté/remplacé."""
+    if not trusted_curated:
+        return False
     sig = _signature(wf)
     if len(sig) < 3:
         return False

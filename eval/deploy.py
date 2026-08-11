@@ -19,15 +19,19 @@ from __future__ import annotations
 
 import json
 import pathlib
-import ssl
 import sys
 import time
 import urllib.request
 
+try:
+    from .tls_context import verified_tls_context
+except ImportError:  # direct script execution
+    from tls_context import verified_tls_context
+
 HERE = pathlib.Path(__file__).parent
 BASE = "http://127.0.0.1:5679"
 KEY_FILE = HERE.parent / ".n8n_server_key"
-_CTX = ssl._create_unverified_context()
+_CTX = verified_tls_context()
 
 OWNER = {"email": "eval@n8n-verified.local", "firstName": "Eval",
          "lastName": "Owner", "password": "EvalOwner123!"}

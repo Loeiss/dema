@@ -32,7 +32,7 @@
     <b style="font-size:15px">Votre abonnement</b>
     <div class="costline"><span>Formule</span><span>Pro</span></div>
     <div class="costline"><span>Prix</span><span>29 € / mois</span></div>
-    <div class="costline"><span>Crédits inclus</span><span>8 000 / mois</span></div>
+    <div class="costline"><span>Crédits inclus</span><span id="allowanceLine">… / mois</span></div>
     <div class="costline"><span>Dépassement</span><span>5 € les 1 000 crédits</span></div>
     <div class="costline"><span>Renouvellement</span><span>le 1er du mois</span></div>
   </div>
@@ -59,8 +59,8 @@
 
   <div style="text-align:center;margin-top:20px">
     <button onclick="topup()">Recharger des crédits</button>
-    <button class="secondary" onclick="reset()">Réinitialiser (démo)</button>
     <button class="secondary" id="resumeAfterCredits" onclick="resumeFlow()" hidden>Reprendre mon automatisation</button>
+    <p class="small" id="creditStatus" style="margin-top:10px;color:var(--muted)"></p>
   </div>
 </div>
 
@@ -75,23 +75,32 @@
 .fill{height:100%;background:var(--accent);border-radius:8px;transition:width .5s}
 </style>
 
+<script src="layout.js"></script>
 <script>
 if(!localStorage.fluxo_user){ location.href='connexion.html'; }
-const TOTAL = 8000;
-const bal = Math.max(0, +(localStorage.credits || TOTAL));
 const requestedReturn = new URLSearchParams(location.search).get('return') || '';
 const returnAfterCredits = /^app\.html(?:\?.*)?$/.test(requestedReturn) ? requestedReturn : '';
 const fmt = n => n.toLocaleString('fr-FR');
-document.getElementById('balance').textContent = fmt(bal);
-document.getElementById('navCredits').textContent = fmt(bal) + ' crédits';
-document.getElementById('fill').style.width = Math.round(100*bal/TOTAL) + '%';
-document.getElementById('ofTotal').textContent = fmt(bal) + ' sur ' + fmt(TOTAL) + ' crédits ce mois';
+function renderCredits(c, cached){
+  if(!c) return;
+  const total=Math.max(1,c.allowance||0), bal=Math.max(0,c.available||0);
+  document.getElementById('balance').textContent=fmt(bal);
+  const nav=document.getElementById('navCredits'); if(nav) nav.textContent=fmt(bal)+' crédits';
+  document.getElementById('fill').style.width=Math.max(0,Math.min(100,Math.round(100*bal/total)))+'%';
+  document.getElementById('ofTotal').textContent=fmt(bal)+' disponibles sur '+fmt(c.allowance||0)+' crédits ce mois';
+  document.getElementById('allowanceLine').textContent=fmt(c.allowance||0)+' / mois';
+  document.getElementById('creditStatus').textContent=cached?'Actualisation du solde sécurisé…':'';
+}
+const cached=window.FluxoCredits&&window.FluxoCredits.cached();
+if(cached) renderCredits(cached,true);
+if(window.FluxoCredits){
+  window.FluxoCredits.refresh().then(c=>renderCredits(c,false)).catch(()=>{
+    document.getElementById('creditStatus').textContent='Impossible de vérifier le solde pour le moment. Réessayez avant de lancer une construction.';
+  });
+}
 if(returnAfterCredits) document.getElementById('resumeAfterCredits').hidden=false;
 function topup(){ toast('Le paiement sera disponible au lancement. En attente de la mise en ligne.'); }
 function resumeFlow(){ location.href=returnAfterCredits || 'app.html'; }
-function reset(){ localStorage.credits = TOTAL; returnAfterCredits ? resumeFlow() : location.reload(); }
 </script>
-
-<script src="layout.js"></script>
 </body>
 </html>

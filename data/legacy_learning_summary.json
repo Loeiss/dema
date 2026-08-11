@@ -1,0 +1,91 @@
+{
+  "learned_recipes": {
+    "entries": 124,
+    "top_node_types": {
+      "agent": 33,
+      "code": 408,
+      "gmail": 112,
+      "gmailtrigger": 10,
+      "googledrive": 42,
+      "googlegemini": 9,
+      "googlesheets": 110,
+      "httprequest": 189,
+      "if": 162,
+      "lmchatopenai": 41,
+      "merge": 23,
+      "noop": 7,
+      "quickbooks": 11,
+      "respondtowebhook": 54,
+      "rssfeedread": 18,
+      "scheduletrigger": 47,
+      "set": 101,
+      "slack": 34,
+      "wait": 21,
+      "webhook": 71
+    }
+  },
+  "lessons": {
+    "entries": 255,
+    "issues": 378,
+    "status_counts": {
+      "config": 137,
+      "crash": 5,
+      "empty": 13,
+      "empty_field": 12,
+      "error": 42,
+      "live": 97,
+      "logique": 1,
+      "runtime": 3,
+      "structure": 4,
+      "substance": 49,
+      "undefined": 15
+    }
+  },
+  "note": "Aggregate counts only; raw customer-capable artifacts removed. This file is not executable training data.",
+  "repair_pairs": {
+    "class_counts": {
+      "_fix_cred_variant": 2,
+      "_fix_default_timezone": 16,
+      "_fix_filter_options": 1,
+      "_fix_gmail_get": 11,
+      "_fix_ia_retry": 37,
+      "_fix_idempotent_storage": 19,
+      "_fix_malformed_idem_search": 3,
+      "_fix_model_agnostic_structure": 9,
+      "_fix_read_masquerade": 1,
+      "_fix_search_always_output": 20,
+      "_fix_source_resilience": 12,
+      "_w": 52
+    },
+    "entries": 183
+  },
+  "schema_version": 1,
+  "skeletons": {
+    "auto_entries": 173,
+    "distinct_signatures": 173,
+    "entries": 174,
+    "top_node_types": {
+      "@n8n/n8n-nodes-langchain.agent": 35,
+      "@n8n/n8n-nodes-langchain.lmchatgooglegemini": 43,
+      "@n8n/n8n-nodes-langchain.outputparserstructured": 13,
+      "n8n-nodes-base.aggregate": 13,
+      "n8n-nodes-base.code": 89,
+      "n8n-nodes-base.gmail": 31,
+      "n8n-nodes-base.googledrive": 17,
+      "n8n-nodes-base.googlesheets": 25,
+      "n8n-nodes-base.httprequest": 64,
+      "n8n-nodes-base.if": 59,
+      "n8n-nodes-base.manualtrigger": 70,
+      "n8n-nodes-base.merge": 34,
+      "n8n-nodes-base.noop": 21,
+      "n8n-nodes-base.respondtowebhook": 35,
+      "n8n-nodes-base.scheduletrigger": 31,
+      "n8n-nodes-base.set": 106,
+      "n8n-nodes-base.slack": 15,
+      "n8n-nodes-base.splitout": 20,
+      "n8n-nodes-base.switch": 13,
+      "n8n-nodes-base.webhook": 49
+    }
+  },
+  "source": "legacy_global_learning_redacted_2026-08-11"
+}

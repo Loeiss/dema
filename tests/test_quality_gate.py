@@ -199,19 +199,33 @@ def test_failed_build_exposes_and_renders_its_downloadable_draft():
     assert "Télécharger le brouillon JSON" in source
 
 
-def test_credit_topup_resyncs_the_open_builder_and_returns_to_plan():
-    """A tab opened at zero credits must see a top-up without being reloaded."""
+def test_server_credit_ledger_is_authoritative_in_the_frontend():
+    """Browser storage may cache display state but must never authorize spending."""
     app = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
     credits = (ROOT / "site" / "credits.html").read_text(encoding="utf-8")
+    layout = (ROOT / "site" / "layout.js").read_text(encoding="utf-8")
 
-    assert "function syncCreditsFromStorage()" in app
-    assert "window.addEventListener('focus', syncCreditsFromStorage)" in app
-    assert "async function build(){\n  syncCreditsFromStorage();" in app
+    assert "async function syncCreditsFromServer()" in app
+    assert "if(!await requirePaidCredits(4)) return;" in app
+    assert "if(!await requirePaidCredits(7))" in app
+    assert "if(!await requirePaidCredits(6))" in app
+    assert "if(r.status===402)" in app
+    assert "if(d.billing_status) applyServerCredits(d.billing_status);" in app
+    assert "if(e&&e.billing)" in app
+    assert "Crédits insuffisants.</b> <a href=\"credits.html?return=app.html\"" in app
+    assert "localStorage.credits" not in app
+    assert "localStorage.credits" not in credits
+    assert "localStorage.credits" not in layout
+    browser_sources = "\n".join(
+        path.read_text(encoding="utf-8") for path in (ROOT / "site").glob("*.html")
+    )
+    assert "localStorage.credits" not in browser_sources
     assert "credits.html?return=app.html" in app
     assert "saveWizard({step:step||4, done:false})" in app
-    assert "goToCredits(2)" in app
     assert "Reprendre mon automatisation" in credits
-    assert "returnAfterCredits ? resumeFlow() : location.reload()" in credits
+    assert "Réinitialiser (démo)" not in credits
+    assert "fetch('/api/credits'" in layout
+    assert "Le cache sert uniquement" in layout
 
 
 def test_server_refuses_a_revoked_n8n_key_before_serving(monkeypatch):
@@ -320,13 +334,12 @@ def test_provider_quota_is_environment_confirmation_not_a_red_workflow_node():
     }
 
 
-def test_client_dry_run_triggers_https_webhook_with_a_valid_context(monkeypatch):
-    """The self-hosted n8n certificate must not prevent the proof execution."""
+def test_client_dry_run_triggers_validated_https_webhook_without_redirect(monkeypatch):
+    """The proof webhook uses the same validated, no-redirect n8n boundary."""
     import time
-    import urllib.request
 
     srv = _server()
-    seen = {"contexts": [], "urls": [], "deleted": False}
+    seen = {"urls": [], "deleted": False}
 
     def api(_url, _key, method, path, payload=None):
         if method == "POST" and path == "/workflows":
@@ -348,15 +361,15 @@ def test_client_dry_run_triggers_https_webhook_with_a_valid_context(monkeypatch)
         def __exit__(self, *_args):
             return False
 
-    def urlopen(_request, **kwargs):
-        seen["contexts"].append(kwargs.get("context"))
+    def urlopen(_request, **_kwargs):
         seen["urls"].append(str(_request))
         return Response()
 
     monkeypatch.setattr(srv, "n8n_api", api)
     monkeypatch.setattr(srv, "_client_cred_index", lambda *_: {})
     monkeypatch.setattr(srv, "reconcile_credentials", lambda *_: [])
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(srv, "_public_n8n_host", lambda *_args: None)
+    monkeypatch.setattr(srv, "_open_n8n_no_redirect", urlopen)
     monkeypatch.setattr(time, "sleep", lambda *_: None)
     wf = {"nodes": [
         {"id": "t", "name": "Départ", "type": "n8n-nodes-base.manualTrigger",
@@ -372,7 +385,6 @@ def test_client_dry_run_triggers_https_webhook_with_a_valid_context(monkeypatch)
     )
 
     assert result["ok"] is True and result["statut"] == "success"
-    assert seen["contexts"] and seen["contexts"][0] is not None
     assert seen["urls"][0].startswith("https://n8n.test/webhook/fluxo-dry-")
     assert "/home/workflows/" not in seen["urls"][0]
     assert seen["deleted"] is True

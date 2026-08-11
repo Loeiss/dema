@@ -20,11 +20,15 @@ import json
 import os
 import pathlib
 import re
-import ssl
 import sys
 import time
 import urllib.request
 import uuid
+
+try:
+    from .tls_context import verified_tls_context
+except ImportError:  # direct script execution (python3 eval/output_judge.py)
+    from tls_context import verified_tls_context
 
 HERE = pathlib.Path(__file__).parent
 
@@ -45,7 +49,7 @@ def _load_dotenv(path: pathlib.Path) -> None:
 
 _load_dotenv(HERE.parent / ".env")
 GOLDEN = json.load(open(HERE / "golden_creds.json"))
-CTX = ssl._create_unverified_context()
+CTX = verified_tls_context()
 B = GOLDEN["n8n_url"].rstrip("/") + "/api/v1"
 
 HOLLOW_PATTERNS = [

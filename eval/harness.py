@@ -26,12 +26,16 @@ import os
 import pathlib
 import re
 import socket
-import ssl
 import time
 import urllib.request
 
+try:
+    from .tls_context import verified_tls_context
+except ImportError:  # direct script execution
+    from tls_context import verified_tls_context
+
 HERE = pathlib.Path(__file__).parent
-_CTX = ssl._create_unverified_context()
+_CTX = verified_tls_context()
 socket.setdefaulttimeout(240)  # borne dure: un appel LLM ne peut plus bloquer 100 min
 
 SYSTEM = (

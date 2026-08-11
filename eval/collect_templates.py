@@ -16,15 +16,19 @@ from __future__ import annotations
 
 import json
 import pathlib
-import ssl
 import sys
 import time
 import urllib.request
 
+try:
+    from .tls_context import verified_tls_context
+except ImportError:  # direct script execution
+    from tls_context import verified_tls_context
+
 BASE = "https://api.n8n.io/api/templates"
 HDRS = {"Accept": "application/json",
         "User-Agent": "n8n-verified-research/0.1 (read-only)"}
-_CTX = ssl._create_unverified_context()
+_CTX = verified_tls_context()
 OUT = pathlib.Path(__file__).parent.parent / "data" / "templates"
 
 N_TARGET = int(sys.argv[1]) if len(sys.argv) > 1 else 500
