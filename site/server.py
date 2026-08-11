@@ -162,12 +162,21 @@ from billing import (BillingError, InsufficientCredits, credit_status,  # noqa: 
                      settle_credits)
 from integrations.pipedream import (PipedreamProvider,  # noqa: E402
                                     public_status as pipedream_public_status)
+from integrations.composio import (ComposioProvider,  # noqa: E402
+                                   public_status as composio_public_status)
+from integrations.oomol import (OOMOLProvider,  # noqa: E402
+                                public_status as oomol_public_status)
+from integrations.managed_auth import (PILOT_APPS, PROVIDERS, canonical_app,  # noqa: E402
+                                       provider_name, public_account,
+                                       safe_connect_link)
 from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E402
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
                                ManagedRuntimeError, PipedreamRuntimeWorker)
 
 
 _PIPEDREAM_PROVIDER: PipedreamProvider | None = None
+_COMPOSIO_PROVIDER: ComposioProvider | None = None
+_OOMOL_PROVIDER: OOMOLProvider | None = None
 _AUTOMATION_STORE: AutomationStore | None = None
 _PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
 _PIPEDREAM_ACCOUNT_ID = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
@@ -198,6 +207,65 @@ def _pipedream_provider() -> PipedreamProvider:
     if _PIPEDREAM_PROVIDER is None:
         _PIPEDREAM_PROVIDER = PipedreamProvider.from_env()
     return _PIPEDREAM_PROVIDER
+
+
+def _composio_provider() -> ComposioProvider:
+    """Return one process-local Composio client without exposing its API key."""
+    global _COMPOSIO_PROVIDER
+    if _COMPOSIO_PROVIDER is None:
+        _COMPOSIO_PROVIDER = ComposioProvider.from_env()
+    return _COMPOSIO_PROVIDER
+
+
+def _oomol_provider() -> OOMOLProvider:
+    """Return one process-local OOMOL ProjectConnector client."""
+    global _OOMOL_PROVIDER
+    if _OOMOL_PROVIDER is None:
+        _OOMOL_PROVIDER = OOMOLProvider.from_env()
+    return _OOMOL_PROVIDER
+
+
+def _managed_auth_provider(provider: str):
+    """Resolve only an explicitly selected provider; never fail over silently."""
+    provider_id = provider_name(provider)
+    if provider_id == "composio":
+        return _composio_provider()
+    if provider_id == "oomol":
+        return _oomol_provider()
+    return _pipedream_provider()
+
+
+def _managed_auth_statuses() -> list[dict[str, Any]]:
+    """Normalize browser-safe capabilities across all configured vaults."""
+    statuses = {
+        "composio": composio_public_status(),
+        "oomol": oomol_public_status(),
+        "pipedream": pipedream_public_status(),
+    }
+    result = []
+    for provider_id in PROVIDERS:
+        raw = statuses[provider_id]
+        result.append({
+            "provider": provider_id,
+            "label": str(raw.get("label") or provider_id.title())[:80],
+            "ready": raw.get("ready") is True,
+            "environment": str(raw.get("environment") or "invalid")[:24],
+            "mode": "managed_auth",
+            "connect": raw.get("connect", True) is True,
+            "accounts": raw.get("accounts", True) is True,
+            "disconnect": raw.get("disconnect", provider_id != "oomol") is True,
+            "execution_certified": raw.get("execution_certified") is True,
+        })
+    return result
+
+
+def _default_managed_auth_provider(statuses: list[dict[str, Any]]) -> str | None:
+    """Choose a UI default only; each mutation still carries an explicit provider."""
+    configured = str(os.environ.get("FLUXO_MANAGED_AUTH_DEFAULT") or "").strip().lower()
+    ready = {str(status["provider"]) for status in statuses if status.get("ready") is True}
+    if configured in ready:
+        return configured
+    return next((provider for provider in PROVIDERS if provider in ready), None)
 
 
 def _automation_store() -> AutomationStore:
@@ -9592,6 +9660,121 @@ class H(BaseHTTPRequestHandler):
                 self._send({"questions": PROFILE_QUESTIONS})
             elif p == "/api/oauth/status":
                 self._send(public_oauth_status(workspace_id=session["workspace_id"]))
+            elif p == "/api/integrations/status":
+                statuses = _managed_auth_statuses()
+                self._send({
+                    "providers": statuses,
+                    "default_provider": _default_managed_auth_provider(statuses),
+                    "pilot_apps": list(PILOT_APPS),
+                }, headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/connect":
+                try:
+                    provider_id = provider_name(body.get("provider"))
+                    app = canonical_app(body.get("app"))
+                except ValueError as exc:
+                    self._send({"error": str(exc)}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                if not _integration_rate_check(session["workspace_id"], "connect"):
+                    self._send({"error": "trop de tentatives de connexion, réessayez plus tard"},
+                               code=429, headers={"Cache-Control": "no-store"})
+                    return
+                status = next(item for item in _managed_auth_statuses()
+                              if item["provider"] == provider_id)
+                if status.get("ready") is not True:
+                    self._send({"error": "ce coffre d’intégrations n’est pas configuré"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    link = _managed_auth_provider(provider_id).create_connect_link(
+                        session["workspace_id"], app,
+                    )
+                except Exception:  # noqa: BLE001 - provider bodies may contain customer data
+                    self._send({"error": "connexion d’application momentanément indisponible"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                if not safe_connect_link(provider_id, app, link):
+                    self._send({"error": "lien de connexion fournisseur refusé"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"connect_link_url": link, "provider": provider_id},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/accounts":
+                try:
+                    provider_id = provider_name(body.get("provider"))
+                except ValueError as exc:
+                    self._send({"error": str(exc)}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                if not _integration_rate_check(session["workspace_id"], "accounts"):
+                    self._send({"error": "trop de vérifications, réessayez plus tard"},
+                               code=429, headers={"Cache-Control": "no-store"})
+                    return
+                status = next(item for item in _managed_auth_statuses()
+                              if item["provider"] == provider_id)
+                if status.get("ready") is not True:
+                    self._send({"error": "ce coffre d’intégrations n’est pas configuré"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    raw_accounts = _managed_auth_provider(provider_id).list_accounts(
+                        session["workspace_id"]
+                    )
+                    accounts = [public for raw in raw_accounts
+                                if isinstance(raw, dict)
+                                for public in [public_account(provider_id, raw)]
+                                if public is not None]
+                except Exception:  # noqa: BLE001 - never reflect upstream account bodies
+                    self._send({"error": "comptes connectés momentanément indisponibles"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"accounts": accounts, "provider": provider_id},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/disconnect":
+                try:
+                    provider_id = provider_name(body.get("provider"))
+                except ValueError as exc:
+                    self._send({"ok": False, "error": str(exc)}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                account_id = str(body.get("account_id") or "")
+                if not account_id or len(account_id) > 240 \
+                        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,239}", account_id):
+                    self._send({"ok": False, "error": "compte invalide"}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                if not _integration_rate_check(session["workspace_id"], "disconnect"):
+                    self._send({"ok": False, "error": "trop de demandes, réessayez plus tard"},
+                               code=429, headers={"Cache-Control": "no-store"})
+                    return
+                status = next(item for item in _managed_auth_statuses()
+                              if item["provider"] == provider_id)
+                if status.get("disconnect") is not True:
+                    self._send({
+                        "ok": False,
+                        "error": "ce fournisseur ne publie pas encore de révocation API ; déconnectez le compte depuis son tableau de bord",
+                    }, code=501, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    provider = _managed_auth_provider(provider_id)
+                    owned = {str(account.get("id") or "")
+                             for account in provider.list_accounts(session["workspace_id"])
+                             if isinstance(account, dict)}
+                    if account_id not in owned:
+                        self._send({"ok": False, "error": "compte introuvable dans cet espace"},
+                                   code=404, headers={"Cache-Control": "no-store"})
+                        return
+                    provider.delete_account(session["workspace_id"], account_id)
+                except LookupError:
+                    self._send({"ok": False, "error": "compte introuvable dans cet espace"},
+                               code=404, headers={"Cache-Control": "no-store"})
+                    return
+                except Exception:  # noqa: BLE001 - never expose provider response bodies
+                    self._send({"ok": False, "error": "déconnexion momentanément indisponible"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "provider": provider_id},
+                           headers={"Cache-Control": "no-store"})
             elif p == "/api/integrations/pipedream/status":
                 status = pipedream_public_status()
                 self._send({

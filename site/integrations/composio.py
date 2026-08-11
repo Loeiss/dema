@@ -1,0 +1,287 @@
+"""Composio Managed Auth adapter with strict workspace isolation.
+
+Fluxo never requests or returns credential state.  It uses Composio Connect
+Links, lists accounts by an opaque workspace-derived user id, and verifies that
+same owner again before deletion.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+import ssl
+import threading
+from typing import Any, Callable, Mapping, Sequence
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+
+from .managed_auth import canonical_from_provider, provider_app
+
+
+API_ORIGIN = "https://backend.composio.dev"
+MAX_RESPONSE_BYTES = 2_000_000
+Transport = Callable[[str, str, Mapping[str, str], bytes | None, float], tuple[int, Any]]
+
+
+class ComposioConfigurationError(RuntimeError):
+    """Raised for unsafe or incomplete server configuration."""
+
+
+class ComposioAPIError(RuntimeError):
+    """Secret-free provider error."""
+
+    def __init__(self, category: str, status_code: int | None = None):
+        self.category = category
+        self.status_code = status_code
+        super().__init__(f"Composio indisponible ({category})")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _environment(value: Any) -> str:
+    environment = str(value or "development").strip().lower()
+    if environment not in {"development", "production"}:
+        raise ComposioConfigurationError("COMPOSIO_ENVIRONMENT invalide")
+    return environment
+
+
+def _public_origin(value: Any, environment: str) -> str:
+    origin = str(value or "").strip().rstrip("/")
+    parsed = urlsplit(origin)
+    local = (parsed.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ComposioConfigurationError("origine Fluxo invalide") from exc
+    if (
+        not origin or parsed.username or parsed.password or parsed.query or parsed.fragment
+        or parsed.path not in {"", "/"} or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname or (port is not None and not 1 <= port <= 65535)
+        or (parsed.scheme != "https" and not (environment == "development" and local))
+        or "\\" in origin or any(ord(char) < 32 for char in origin)
+    ):
+        raise ComposioConfigurationError("origine Fluxo HTTPS requise")
+    return origin
+
+
+@dataclass(frozen=True)
+class ComposioConfig:
+    api_key: str = field(repr=False)
+    environment: str
+    public_base_url: str
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "ComposioConfig":
+        values = os.environ if env is None else env
+        key = str(values.get("COMPOSIO_API_KEY") or "").strip()
+        if not key or len(key) > 2_000 or any(ord(char) < 33 for char in key):
+            raise ComposioConfigurationError("COMPOSIO_API_KEY absente ou invalide")
+        environment = _environment(values.get("COMPOSIO_ENVIRONMENT"))
+        return cls(key, environment, _public_origin(values.get("FLUXO_PUBLIC_BASE_URL"), environment))
+
+
+def public_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    try:
+        config = ComposioConfig.from_env(env)
+    except ComposioConfigurationError:
+        raw = str((os.environ if env is None else env).get("COMPOSIO_ENVIRONMENT") or "development").lower()
+        return {
+            "provider": "composio", "label": "Composio", "ready": False,
+            "environment": raw if raw in {"development", "production"} else "invalid",
+            "mode": "managed_auth", "connect": True, "accounts": True,
+            "disconnect": True, "execution_certified": False,
+        }
+    return {
+        "provider": "composio", "label": "Composio", "ready": True,
+        "environment": config.environment, "mode": "managed_auth",
+        "connect": True, "accounts": True, "disconnect": True,
+        "execution_certified": False,
+    }
+
+
+def _transport(method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float) -> tuple[int, Any]:
+    request = Request(url, data=body, method=method, headers=dict(headers))
+    try:
+        import certifi
+        context = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        context = ssl.create_default_context()
+    opener = build_opener(_NoRedirect(), HTTPSHandler(context=context))
+    try:
+        with opener.open(request, timeout=timeout) as response:  # nosec B310: pinned HTTPS origin
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ComposioAPIError("response_too_large", response.status)
+            try:
+                return int(response.status), json.loads(raw or b"{}")
+            except json.JSONDecodeError as exc:
+                raise ComposioAPIError("invalid_response", response.status) from exc
+    except HTTPError as exc:
+        category = "auth" if exc.code in {401, 403} else "rate_limit" if exc.code == 429 else "not_found" if exc.code == 404 else "upstream"
+        raise ComposioAPIError(category, int(exc.code)) from None
+    except (URLError, TimeoutError, OSError):
+        raise ComposioAPIError("network") from None
+
+
+def _external_user_id(workspace_id: str) -> str:
+    value = str(workspace_id or "").strip()
+    if not value or len(value) > 200:
+        raise ValueError("workspace_id invalide")
+    return "fxc_" + hashlib.sha256(f"fluxo:composio:v1:{value}".encode()).hexdigest()
+
+
+def _safe_link(value: Any) -> str:
+    link = str(value or "").strip()
+    parsed = urlsplit(link)
+    if (
+        not link or len(link) > 25_000 or parsed.scheme != "https"
+        or (parsed.hostname or "").lower().rstrip(".") != "connect.composio.dev"
+        or parsed.username or parsed.password or parsed.port not in {None, 443}
+        or not parsed.path.startswith("/link/") or len(parsed.path) > 1_000
+        or parsed.fragment or "\\" in link or any(ord(char) < 32 for char in link)
+    ):
+        raise ComposioAPIError("invalid_connect_link")
+    return link
+
+
+class ComposioProvider:
+    """Small REST client for the documented v3.1 Managed Auth lifecycle."""
+
+    def __init__(self, config: ComposioConfig, *, transport: Transport | None = None, timeout: float = 20.0):
+        self.config = config
+        self._transport = transport or _transport
+        self._timeout = timeout
+        self._auth_configs: dict[str, str] = {}
+        self._auth_config_lock = threading.Lock()
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None, **kwargs: Any) -> "ComposioProvider":
+        return cls(ComposioConfig.from_env(env), **kwargs)
+
+    def public_status(self) -> dict[str, Any]:
+        return public_status({
+            "COMPOSIO_API_KEY": self.config.api_key,
+            "COMPOSIO_ENVIRONMENT": self.config.environment,
+            "FLUXO_PUBLIC_BASE_URL": self.config.public_base_url,
+        })
+
+    def _request(self, method: str, path: str, *, query: Mapping[str, Any] | None = None, payload: Mapping[str, Any] | None = None) -> Any:
+        url = API_ORIGIN + path
+        if query:
+            pairs: list[tuple[str, Any]] = []
+            for key, value in query.items():
+                if value is None:
+                    continue
+                if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+                    pairs.extend((key, item) for item in value)
+                else:
+                    pairs.append((key, value))
+            url += "?" + urlencode(pairs)
+        headers = {"Accept": "application/json", "x-api-key": self.config.api_key}
+        body = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(dict(payload), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+        status, response = self._transport(method, url, headers, body, self._timeout)
+        if not 200 <= int(status) < 300 or not isinstance(response, (dict, list)):
+            raise ComposioAPIError("request_rejected", int(status))
+        return response
+
+    def _managed_auth_config(self, native_app: str) -> str:
+        cached = self._auth_configs.get(native_app)
+        if cached:
+            return cached
+        with self._auth_config_lock:
+            cached = self._auth_configs.get(native_app)
+            if cached:
+                return cached
+            response = self._request("GET", "/api/v3.1/auth_configs", query={
+                "toolkit_slug": native_app, "is_composio_managed": "true", "limit": 50,
+            })
+            rows = response.get("items") if isinstance(response, Mapping) else None
+            candidates = []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, Mapping):
+                    continue
+                toolkit = row.get("toolkit") if isinstance(row.get("toolkit"), Mapping) else {}
+                if (
+                    str(toolkit.get("slug") or "") == native_app
+                    and row.get("is_composio_managed") is True
+                    and str(row.get("status") or "ENABLED").upper() == "ENABLED"
+                    and str(row.get("id") or "")
+                ):
+                    candidates.append(str(row["id"]))
+            if len(candidates) > 1:
+                raise ComposioAPIError("ambiguous_auth_config")
+            if not candidates:
+                created = self._request("POST", "/api/v3.1/auth_configs", payload={
+                    "toolkit": {"slug": native_app},
+                    "auth_config": {"type": "use_composio_managed_auth", "credentials": {}, "restrict_to_following_tools": []},
+                })
+                auth_config = created.get("auth_config") if isinstance(created, Mapping) else None
+                config_id = str(auth_config.get("id") or "") if isinstance(auth_config, Mapping) else ""
+                managed = auth_config.get("is_composio_managed") if isinstance(auth_config, Mapping) else False
+                if not config_id or managed is not True:
+                    raise ComposioAPIError("invalid_auth_config")
+            else:
+                config_id = candidates[0]
+            if len(config_id) > 240:
+                raise ComposioAPIError("invalid_auth_config")
+            self._auth_configs[native_app] = config_id
+            return config_id
+
+    def create_connect_link(self, workspace_id: str, app: str) -> str:
+        native = provider_app("composio", app)
+        response = self._request("POST", "/api/v3.1/connected_accounts/link", payload={
+            "auth_config_id": self._managed_auth_config(native),
+            "user_id": _external_user_id(workspace_id),
+            "callback_url": f"{self.config.public_base_url}/profil.html?integration=connected&vault=composio",
+        })
+        return _safe_link(response.get("redirect_url") if isinstance(response, Mapping) else None)
+
+    def list_accounts(self, workspace_id: str, app: str | None = None) -> list[dict[str, Any]]:
+        user_id = _external_user_id(workspace_id)
+        native = provider_app("composio", app) if app is not None else None
+        response = self._request("GET", "/api/v3.1/connected_accounts", query={
+            "user_ids": [user_id], "toolkit_slugs": [native] if native else None,
+            "limit": 100, "account_type": "PRIVATE",
+        })
+        rows = response.get("items") if isinstance(response, Mapping) else None
+        if not isinstance(rows, list):
+            raise ComposioAPIError("invalid_response")
+        result = []
+        for row in rows:
+            if not isinstance(row, Mapping) or str(row.get("user_id") or "") != user_id:
+                continue
+            toolkit = row.get("toolkit") if isinstance(row.get("toolkit"), Mapping) else {}
+            native_app = str(toolkit.get("slug") or "")
+            if canonical_from_provider("composio", native_app) is None:
+                continue
+            account_id = str(row.get("id") or "")
+            if not account_id or len(account_id) > 240:
+                continue
+            status = str(row.get("status") or "").upper()
+            result.append({
+                "id": account_id, "name": str(row.get("alias") or "Compte autorisé")[:160],
+                "app": native_app, "healthy": status == "ACTIVE",
+                "dead": status in {"FAILED", "REVOKED", "EXPIRED", "DELETED"},
+                "disconnect_supported": True,
+            })
+        return result
+
+    def delete_account(self, workspace_id: str, account_id: str) -> None:
+        value = str(account_id or "")
+        if not value or len(value) > 240:
+            raise ValueError("account_id invalide")
+        owned = {str(account["id"]) for account in self.list_accounts(workspace_id)}
+        if value not in owned:
+            raise LookupError("compte introuvable dans cet espace")
+        self._request("DELETE", f"/api/v3.1/connected_accounts/{quote(value, safe='')}", query={"revoke_on_delete": "true"})
+
+    def execute_action(self, *args: Any, **kwargs: Any) -> Any:
+        raise ComposioAPIError("execution_not_certified")

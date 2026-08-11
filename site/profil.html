@@ -76,6 +76,7 @@
         <p class="small" id="integrationConnectStatus" style="margin:6px 0 12px">Vérification du coffre d'intégrations…</p>
         <div id="integrationAccounts"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="integrationProviderSelect" aria-label="Coffre OAuth" style="max-width:190px" onchange="refreshIntegrationAccounts()"></select>
           <select id="integrationAppSelect" aria-label="Application à connecter" style="max-width:220px">
             <option value="google_drive">Google Drive</option>
             <option value="google_sheets">Google Sheets</option>
@@ -281,6 +282,7 @@ async function refreshGoogleOAuthStatus(){
 }
 function connectGoogleOAuth(){ location.assign('/api/oauth/google/start'); }
 
+let integrationProviders=[];
 function renderIntegrationAccounts(accounts){
   const zone=$('integrationAccounts');
   if(!zone) return;
@@ -290,22 +292,44 @@ function renderIntegrationAccounts(accounts){
   }
   zone.innerHTML=accounts.map(a=>{
     const accountId=encodeURIComponent(String(a.id||'')).replace(/'/g,'%27');
+    const provider=encodeURIComponent(String(a.provider||'')).replace(/'/g,'%27');
+    const vault=(integrationProviders.find(p=>p.provider===a.provider)||{}).label||a.provider||'coffre';
+    const action=a.disconnect_supported
+      ? '<button class="ghost" style="font-size:13px;color:#c0392b" onclick="disconnectIntegrationAccount(decodeURIComponent(\''+provider+'\'),decodeURIComponent(\''+accountId+'\'))">Déconnecter</button>'
+      : '<span class="small muted">Révocation depuis '+esc(vault)+'</span>';
     return '<div class="member" style="margin:0 0 10px">'
       +'<div style="flex:1"><b>'+esc(a.app_label||a.app||'Application')+'</b>'
-      +'<div class="small">'+esc(a.name||'Compte autorisé')+(a.healthy===false?' · reconnexion nécessaire':' · connecté')+'</div></div>'
-      +'<button class="ghost" style="font-size:13px;color:#c0392b" onclick="disconnectIntegrationAccount(decodeURIComponent(\''+accountId+'\'))">Déconnecter</button>'
+      +'<div class="small">'+esc(a.name||'Compte autorisé')+' · '+esc(vault)+(a.healthy===false?' · reconnexion nécessaire':' · connecté')+'</div></div>'
+      +action
       +'</div>';
   }).join('');
 }
 async function refreshIntegrationStatus(){
-  const card=$('integrationConnectCard'), label=$('integrationConnectStatus'), button=$('integrationConnectButton');
+  const card=$('integrationConnectCard'), label=$('integrationConnectStatus'), button=$('integrationConnectButton'), selector=$('integrationProviderSelect');
   if(!card || !label || !button) return;
   try{
-    const status=await api('integrations/pipedream/status',{});
+    const status=await api('integrations/status',{});
     if(status.error) throw new Error(status.error);
-    if(!status.configured){ card.hidden=true; return; }
+    integrationProviders=(status.providers||[]).filter(p=>p&&p.ready);
+    if(!integrationProviders.length){ card.hidden=true; return; }
     card.hidden=false;
-    const result=await api('integrations/pipedream/accounts',{});
+    const previous=selector.value;
+    selector.innerHTML=integrationProviders.map(p=>'<option value="'+esc(p.provider)+'">Coffre : '+esc(p.label)+'</option>').join('');
+    selector.value=integrationProviders.some(p=>p.provider===previous)?previous:(status.default_provider||integrationProviders[0].provider);
+    await refreshIntegrationAccounts();
+  }catch(_){
+    card.hidden=false;
+    label.textContent='Le coffre d’intégrations est momentanément indisponible.';
+    button.disabled=true;
+  }
+}
+async function refreshIntegrationAccounts(){
+  const label=$('integrationConnectStatus'), button=$('integrationConnectButton'), selector=$('integrationProviderSelect');
+  const provider=selector&&selector.value;
+  if(!provider) return;
+  try{
+    button.disabled=false;
+    const result=await api('integrations/accounts',{provider});
     if(result.error) throw new Error(result.error);
     const accounts=Array.isArray(result.accounts)?result.accounts:[];
     label.textContent=accounts.length
@@ -313,18 +337,18 @@ async function refreshIntegrationStatus(){
       : 'Connectez Google, HubSpot, Notion, Slack ou une autre application.';
     renderIntegrationAccounts(accounts);
   }catch(_){
-    card.hidden=false;
-    label.textContent='Le coffre d’intégrations est momentanément indisponible.';
+    label.textContent='Les comptes de ce coffre sont momentanément indisponibles.';
     button.disabled=true;
   }
 }
 async function connectIntegrationAccount(){
-  const button=$('integrationConnectButton'), selector=$('integrationAppSelect');
+  const button=$('integrationConnectButton'), selector=$('integrationAppSelect'), providerSelector=$('integrationProviderSelect');
   const app=selector&&selector.value;
-  if(!app){ toast('Choisissez une application à connecter.'); return; }
+  const provider=providerSelector&&providerSelector.value;
+  if(!app||!provider){ toast('Choisissez une application et un coffre.'); return; }
   button.disabled=true;
   try{
-    const result=await api('integrations/pipedream/connect',{app});
+    const result=await api('integrations/connect',{provider,app});
     if(!result.connect_link_url) throw new Error(result.error||'Lien de connexion absent');
     location.assign(result.connect_link_url);
   }catch(_){
@@ -332,10 +356,10 @@ async function connectIntegrationAccount(){
     toast('La connexion de l’application est momentanément indisponible.');
   }
 }
-async function disconnectIntegrationAccount(accountId){
+async function disconnectIntegrationAccount(provider,accountId){
   if(!await fluxoConfirm('Cette application ne pourra plus être utilisée par les automatisations de cet espace.', {title:'Déconnecter cette application ?', danger:true, okText:'Déconnecter'})) return;
-  const result=await api('integrations/pipedream/disconnect',{account_id:accountId});
-  if(result.ok){ toast('Application déconnectée.'); refreshIntegrationStatus(); }
+  const result=await api('integrations/disconnect',{provider,account_id:accountId});
+  if(result.ok){ toast('Application déconnectée.'); refreshIntegrationAccounts(); }
   else toast(result.error||'La déconnexion n’a pas abouti.');
 }
 

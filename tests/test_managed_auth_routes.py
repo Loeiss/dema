@@ -1,0 +1,157 @@
+"""Unified managed-auth HTTP routes never trust browser tenant/provider state."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import pathlib
+import threading
+from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+ROOT = pathlib.Path(__file__).parent.parent
+
+
+def _server():
+    spec = importlib.util.spec_from_file_location("srv_managed_auth_http", ROOT / "site" / "server.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _post(base, path, payload=None, cookie="fluxo_session=session-a"):
+    request = Request(
+        f"{base}{path}", data=json.dumps(payload or {}).encode(), method="POST",
+        headers={"Content-Type": "application/json", "Cookie": cookie},
+    )
+    try:
+        with urlopen(request, timeout=5) as response:  # nosec B310: loopback test server
+            return response.status, dict(response.headers), json.loads(response.read())
+    except HTTPError as response:
+        return response.code, dict(response.headers), json.loads(response.read())
+
+
+def _serve(srv):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, f"http://127.0.0.1:{httpd.server_port}"
+
+
+class FakeProvider:
+    def __init__(self, provider):
+        self.provider = provider
+        self.calls = []
+
+    def create_connect_link(self, workspace_id, app):
+        self.calls.append(("connect", workspace_id, app))
+        if self.provider == "composio":
+            return "https://connect.composio.dev/link/ln_safe"
+        if self.provider == "oomol":
+            return "https://accounts.google.com/o/oauth2/v2/auth?client_id=safe"
+        return "https://pipedream.com/_static/connect.html?token=short&connectLink=true&app=gmail"
+
+    def list_accounts(self, workspace_id):
+        self.calls.append(("list", workspace_id))
+        native = "googledrive" if self.provider in {"composio", "oomol"} else "google_drive"
+        return [{
+            "id": "ca_owned", "name": "Compte A", "app": native,
+            "healthy": True, "dead": False,
+            "disconnect_supported": self.provider != "oomol",
+            "credentials": {"token": "never-return"},
+        }]
+
+    def delete_account(self, workspace_id, account_id):
+        self.calls.append(("delete", workspace_id, account_id))
+
+
+def _statuses():
+    return [{
+        "provider": provider, "label": provider.title(), "ready": True,
+        "environment": "development", "mode": "managed_auth", "connect": True,
+        "accounts": True, "disconnect": provider != "oomol",
+        "execution_certified": False,
+    } for provider in ("composio", "oomol", "pipedream")]
+
+
+def test_unified_routes_require_explicit_provider_and_use_session_workspace(monkeypatch):
+    srv = _server()
+    providers = {name: FakeProvider(name) for name in ("composio", "oomol", "pipedream")}
+    monkeypatch.setattr(srv, "current_session", lambda token: {"workspace_id": "workspace-a"} if token == "session-a" else None)
+    monkeypatch.setattr(srv, "_managed_auth_statuses", _statuses)
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda name: providers[name])
+    httpd, base = _serve(srv)
+    try:
+        status, headers, result = _post(base, "/api/integrations/status")
+        assert status == 200 and result["default_provider"] == "composio"
+        assert all(item["execution_certified"] is False for item in result["providers"])
+        assert headers["Cache-Control"] == "no-store"
+
+        status, _headers, result = _post(base, "/api/integrations/connect", {
+            "provider": "composio", "app": "gmail", "workspace_id": "workspace-attacker",
+        })
+        assert status == 200 and result["provider"] == "composio"
+        assert providers["composio"].calls == [("connect", "workspace-a", "gmail")]
+        assert providers["oomol"].calls == []
+
+        status, _headers, result = _post(base, "/api/integrations/accounts", {"provider": "composio"})
+        assert status == 200
+        assert result["accounts"][0]["app"] == "google_drive"
+        assert result["accounts"][0]["provider"] == "composio"
+        assert "never-return" not in str(result)
+
+        status, _headers, result = _post(base, "/api/integrations/connect", {"app": "gmail"})
+        assert status == 400 and "connect_link_url" not in result
+        status, _headers, _result = _post(base, "/api/integrations/status", cookie="")
+        assert status == 401
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_disconnect_is_owned_and_oomol_fails_closed_without_public_revoke(monkeypatch):
+    srv = _server()
+    providers = {name: FakeProvider(name) for name in ("composio", "oomol", "pipedream")}
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_managed_auth_statuses", _statuses)
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda name: providers[name])
+    httpd, base = _serve(srv)
+    try:
+        status, _headers, result = _post(base, "/api/integrations/disconnect", {
+            "provider": "oomol", "account_id": "ca_owned",
+        })
+        assert status == 501 and result["ok"] is False
+        assert providers["oomol"].calls == []
+
+        status, _headers, result = _post(base, "/api/integrations/disconnect", {
+            "provider": "composio", "account_id": "ca_other",
+        })
+        assert status == 404 and result["ok"] is False
+        assert not any(call[0] == "delete" for call in providers["composio"].calls)
+
+        status, _headers, result = _post(base, "/api/integrations/disconnect", {
+            "provider": "composio", "account_id": "ca_owned",
+        })
+        assert status == 200 and result == {"ok": True, "provider": "composio"}
+        assert ("delete", "workspace-a", "ca_owned") in providers["composio"].calls
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_http_boundary_rejects_provider_redirect_subdomain_attack(monkeypatch):
+    srv = _server()
+    evil = FakeProvider("composio")
+    evil.create_connect_link = lambda *_args: "https://connect.composio.dev.evil.test/link/x"
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_managed_auth_statuses", _statuses)
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda _name: evil)
+    httpd, base = _serve(srv)
+    try:
+        status, _headers, result = _post(base, "/api/integrations/connect", {
+            "provider": "composio", "app": "gmail",
+        })
+        assert status == 502 and "connect_link_url" not in result
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
