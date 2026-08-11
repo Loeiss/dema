@@ -50,7 +50,10 @@ class FakeTransport:
             return 200, {
                 "token": "short-connect-token",
                 "expires_at": "2030-01-01T00:00:00Z",
-                "connect_link_url": "https://pipedream.com/connect?token=short-connect-token",
+                "connect_link_url": (
+                    "https://pipedream.com/_static/connect.html"
+                    "?token=short-connect-token&connectLink=true"
+                ),
             }
         if "/accounts?" in url:
             return 200, {"data": [{
@@ -73,6 +76,7 @@ class FakeTransport:
                 "key": "google_sheets-get-values",
                 "version": "0.4.2",
                 "configurable_props": [{"name": "googleSheets", "type": "app"}],
+                "annotations": {"readOnlyHint": True, "destructiveHint": False},
             }}
         if url.endswith("/actions/run"):
             return 200, {"ret": [{"company": "Fluxo"}], "exports": {}, "os": []}
@@ -88,7 +92,7 @@ def _provider():
         read_action_allowlist={("google_sheets-get-values", "0.4.2")},
     )
     # Create once so the fake knows the opaque workspace identity used later.
-    provider.create_connect_link("workspace-a")
+    provider.create_connect_link("workspace-a", "google_sheets")
     return provider, transport
 
 
@@ -121,6 +125,9 @@ def test_connect_token_is_workspace_derived_short_lived_and_least_privilege():
     assert payload["expires_in"] == 600
     assert payload["scope"] == CONNECT_SCOPE
     assert payload["allowed_origins"] == ["http://localhost:8800"]
+    assert "app=google_sheets" in provider.create_connect_link(
+        "workspace-a", "google_sheets"
+    )
     assert "*" not in SERVER_SCOPE.split()
     oauth_call = transport.calls[0]
     assert oauth_call["payload"]["scope"] == SERVER_SCOPE
@@ -200,4 +207,83 @@ def test_unpinned_action_and_untrusted_connect_redirect_are_rejected():
 
     evil = PipedreamProvider.from_env(_env(), transport=EvilTransport())
     with pytest.raises(PipedreamAPIError, match="invalid_connect_link"):
-        evil.create_connect_link("workspace-a")
+        evil.create_connect_link("workspace-a", "google_sheets")
+
+
+def test_connect_link_requires_and_safely_encodes_an_explicit_app():
+    provider, _transport = _provider()
+    with pytest.raises(ValueError, match="app"):
+        provider.create_connect_link("workspace-a", "../google_drive")
+    with pytest.raises(ValueError, match="app"):
+        provider.create_connect_link("workspace-a", "")
+
+
+@pytest.mark.parametrize("link", [
+    "https://pipedream.com/connect?token=short&connectLink=true",
+    "https://connect.pipedream.com/_static/connect.html?token=short&connectLink=true",
+    "https://pipedream.com/_static/connect.html?token=short",
+    "https://pipedream.com/_static/connect.html?token=short&connectLink=true#fragment",
+])
+def test_connect_link_rejects_any_non_official_hosted_contract(link):
+    class ChangedLinkTransport(FakeTransport):
+        def __call__(self, method, url, headers, body, timeout):
+            if url.endswith("/v1/oauth/token"):
+                return super().__call__(method, url, headers, body, timeout)
+            if url.endswith("/tokens"):
+                return 200, {
+                    "token": "short", "expires_at": "2030-01-01T00:00:00Z",
+                    "connect_link_url": link,
+                }
+            return super().__call__(method, url, headers, body, timeout)
+
+    provider = PipedreamProvider.from_env(
+        _env(), transport=ChangedLinkTransport(),
+    )
+    with pytest.raises(PipedreamAPIError, match="invalid_connect_link"):
+        provider.create_connect_link("workspace-a", "google_drive")
+
+
+def test_execute_rechecks_exact_version_and_live_read_annotations():
+    class ChangedDefinitionTransport(FakeTransport):
+        def __init__(self, *, version="0.4.2", annotations=None):
+            super().__init__()
+            self.version = version
+            self.annotations = annotations or {
+                "readOnlyHint": True, "destructiveHint": False,
+            }
+
+        def __call__(self, method, url, headers, body, timeout):
+            if "/actions/google_sheets-get-values?" in url:
+                return 200, {"data": {
+                    "key": "google_sheets-get-values",
+                    "version": self.version,
+                    "configurable_props": [{"name": "googleSheets", "type": "app"}],
+                    "annotations": self.annotations,
+                }}
+            return super().__call__(method, url, headers, body, timeout)
+
+    changed = ChangedDefinitionTransport(version="0.4.3")
+    provider = PipedreamProvider.from_env(
+        _env(), transport=changed,
+        read_action_allowlist={("google_sheets-get-values", "0.4.2")},
+    )
+    with pytest.raises(PipedreamAPIError, match="component_contract_mismatch"):
+        provider.execute_action(
+            "workspace-a", "google_sheets-get-values", "0.4.2",
+            None, {"spreadsheetId": "sheet-1"},
+        )
+    assert not any(call["url"].endswith("/actions/run") for call in changed.calls)
+
+    write_changed = ChangedDefinitionTransport(annotations={
+        "readOnlyHint": False, "destructiveHint": True,
+    })
+    provider = PipedreamProvider.from_env(
+        _env(), transport=write_changed,
+        read_action_allowlist={("google_sheets-get-values", "0.4.2")},
+    )
+    with pytest.raises(PipedreamAPIError, match="action_read_contract_changed"):
+        provider.execute_action(
+            "workspace-a", "google_sheets-get-values", "0.4.2",
+            None, {"spreadsheetId": "sheet-1"},
+        )
+    assert not any(call["url"].endswith("/actions/run") for call in write_changed.calls)

@@ -33,13 +33,16 @@ def _post(base, path, payload=None, cookie="fluxo_session=session-a"):
 
 
 class FakeProvider:
-    def __init__(self, link="https://pipedream.com/connect?token=short-lived"):
+    def __init__(self, link=(
+        "https://pipedream.com/_static/connect.html"
+        "?token=short-lived&connectLink=true&app=google_drive"
+    )):
         self.link = link
         self.workspaces = []
         self.deleted = []
 
-    def create_connect_link(self, workspace_id):
-        self.workspaces.append(workspace_id)
+    def create_connect_link(self, workspace_id, app):
+        self.workspaces.append((workspace_id, app))
         return self.link
 
     def list_accounts(self, workspace_id):
@@ -73,13 +76,21 @@ def test_routes_use_session_workspace_ignore_posted_identity_and_strip_secrets(m
     monkeypatch.setattr(srv, "_pipedream_provider", lambda: fake)
     httpd, base = _serve(srv)
     try:
+        status, headers, result = _post(base, "/api/integrations/pipedream/status")
+        assert status == 200
+        assert headers["Cache-Control"] == "no-store"
+        assert result["pilot_apps"] == [
+            "google_drive", "google_sheets", "gmail", "hubspot", "notion", "slack",
+        ]
+
         status, headers, result = _post(base, "/api/integrations/pipedream/connect", {
             "workspace_id": "workspace-b", "external_user_id": "attacker-choice",
+            "app": "google_drive",
         })
         assert status == 200
         assert result["connect_link_url"].startswith("https://pipedream.com/")
         assert headers["Cache-Control"] == "no-store"
-        assert fake.workspaces == ["workspace-a"]
+        assert fake.workspaces == [("workspace-a", "google_drive")]
 
         status, _headers, result = _post(base, "/api/integrations/pipedream/accounts")
         assert status == 200
@@ -125,7 +136,8 @@ def test_routes_require_fluxo_session_and_reject_untrusted_connect_host(monkeypa
         "ready": True, "environment": "development", "mode": "managed_auth",
     })
     monkeypatch.setattr(srv, "_pipedream_provider", lambda: FakeProvider(
-        "https://pipedream.com.evil.test/connect"
+        "https://pipedream.com.evil.test/_static/connect.html"
+        "?token=short&connectLink=true&app=google_drive"
     ))
     httpd, base = _serve(srv)
     try:
@@ -134,7 +146,9 @@ def test_routes_require_fluxo_session_and_reject_untrusted_connect_host(monkeypa
         )
         assert status == 401
 
-        status, _headers, result = _post(base, "/api/integrations/pipedream/connect")
+        status, _headers, result = _post(
+            base, "/api/integrations/pipedream/connect", {"app": "google_drive"}
+        )
         assert status == 502
         assert "connect_link_url" not in result
     finally:
@@ -150,10 +164,34 @@ def test_connect_route_has_a_workspace_quota_before_upstream_call(monkeypatch):
     monkeypatch.setattr(srv, "_pipedream_provider", lambda: fake)
     httpd, base = _serve(srv)
     try:
-        status, headers, result = _post(base, "/api/integrations/pipedream/connect")
+        status, headers, result = _post(
+            base, "/api/integrations/pipedream/connect", {"app": "google_drive"}
+        )
         assert status == 429
         assert headers["Cache-Control"] == "no-store"
         assert "connect_link_url" not in result
+        assert fake.workspaces == []
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_connect_route_requires_a_valid_explicit_app(monkeypatch):
+    srv = _server()
+    fake = FakeProvider()
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_pipedream_provider", lambda: fake)
+    httpd, base = _serve(srv)
+    try:
+        for payload in (
+            {}, {"app": "../notion"}, {"app": "Google Drive"}, {"app": "airtable"},
+        ):
+            status, headers, result = _post(
+                base, "/api/integrations/pipedream/connect", payload
+            )
+            assert status == 400
+            assert headers["Cache-Control"] == "no-store"
+            assert "connect_link_url" not in result
         assert fake.workspaces == []
     finally:
         httpd.shutdown()

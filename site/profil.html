@@ -75,7 +75,17 @@
         <b style="font-size:15px">Applications connectées · pilote</b>
         <p class="small" id="integrationConnectStatus" style="margin:6px 0 12px">Vérification du coffre d'intégrations…</p>
         <div id="integrationAccounts"></div>
-        <button class="secondary" id="integrationConnectButton" onclick="connectIntegrationAccount()">Connecter une application</button>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="integrationAppSelect" aria-label="Application à connecter" style="max-width:220px">
+            <option value="google_drive">Google Drive</option>
+            <option value="google_sheets">Google Sheets</option>
+            <option value="gmail">Gmail</option>
+            <option value="hubspot">HubSpot</option>
+            <option value="notion">Notion</option>
+            <option value="slack">Slack</option>
+          </select>
+          <button class="secondary" id="integrationConnectButton" onclick="connectIntegrationAccount()">Connecter cette application</button>
+        </div>
       </div>
       <p class="small" style="margin-top:12px;color:var(--muted)">Les autorisations passent toujours par la fenêtre officielle de l’application. Fluxo ne montre jamais les jetons dans le navigateur ; les applications qui ne sont pas encore proposées ici restent provisoirement gérées dans n8n.</p>
     </section>
@@ -303,10 +313,12 @@ async function refreshIntegrationStatus(){
   }
 }
 async function connectIntegrationAccount(){
-  const button=$('integrationConnectButton');
+  const button=$('integrationConnectButton'), selector=$('integrationAppSelect');
+  const app=selector&&selector.value;
+  if(!app){ toast('Choisissez une application à connecter.'); return; }
   button.disabled=true;
   try{
-    const result=await api('integrations/pipedream/connect',{});
+    const result=await api('integrations/pipedream/connect',{app});
     if(!result.connect_link_url) throw new Error(result.error||'Lien de connexion absent');
     location.assign(result.connect_link_url);
   }catch(_){

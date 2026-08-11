@@ -59,6 +59,8 @@ from intake import (CONNECT_JSON_PROMPT, FREE_TEXT_RULE, MODIFY_Q_PROMPT,  # noq
                     SOURCE_PROMPT, ensure_resource_questions, filter_known_questions, placed_values,
                     normalize_question_options, wants_deep_questions)
 from model_routing import assess_workflow_difficulty  # noqa: E402
+from runtime_selector import (default_runtime_profiles, parse_action_contracts,  # noqa: E402
+                              planning_payload as runtime_planning_payload)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -79,6 +81,18 @@ from integrations.pipedream import (PipedreamProvider,  # noqa: E402
 
 _PIPEDREAM_PROVIDER: PipedreamProvider | None = None
 _PIPEDREAM_ACCOUNT_ID = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
+_PIPEDREAM_APP_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
+# Fluxo exposes only this reviewed pilot subset, regardless of the much larger
+# Pipedream registry. Keep it in the same order as the profile selector.
+_PIPEDREAM_PILOT_APPS = (
+    "google_drive",
+    "google_sheets",
+    "gmail",
+    "hubspot",
+    "notion",
+    "slack",
+)
+_PIPEDREAM_PILOT_APP_SET = frozenset(_PIPEDREAM_PILOT_APPS)
 _INTEGRATION_RATE_LOG: dict[tuple[str, str], list[float]] = {}
 _INTEGRATION_RATE_LOCK = threading.Lock()
 _INTEGRATION_LIMITS = {
@@ -94,6 +108,48 @@ def _pipedream_provider() -> PipedreamProvider:
     if _PIPEDREAM_PROVIDER is None:
         _PIPEDREAM_PROVIDER = PipedreamProvider.from_env()
     return _PIPEDREAM_PROVIDER
+
+
+def _build_runtime_plan(checklist: dict, client_n8n: dict | None) -> dict:
+    """Route checklist steps before generation without authorizing execution.
+
+    At this stage the checklist has service names but no exact action/effect
+    contracts. The selector can therefore target the existing n8n compiler, or
+    block when n8n is unavailable; it cannot silently opt into Pipedream, code
+    or browser execution. Exact provider routing happens later from the neutral
+    IR, once the step owns a certified, version-pinned contract.
+    """
+    # The golden validation bench and the customer's execution runtime are two
+    # different trust boundaries. A benchmark key alone must never advertise a
+    # deployable n8n runtime; ``client_n8n`` already contains the managed config
+    # when managed mode is explicitly enabled by run_build().
+    n8n_ready = bool(
+        client_n8n
+        and str(client_n8n.get("url") or "").strip()
+        and str(client_n8n.get("key") or "").strip()
+    )
+    pipedream_ready = pipedream_public_status().get("ready") is True
+    try:
+        read_actions = parse_action_contracts(
+            os.environ.get("PIPEDREAM_READ_ACTIONS", "")
+        )
+    except ValueError:
+        # A malformed allow-list is a configuration incident, never a reason to
+        # widen provider permissions or guess a component version.
+        pipedream_ready = False
+        read_actions = frozenset()
+    profiles = default_runtime_profiles(
+        n8n_ready=n8n_ready,
+        pipedream_ready=pipedream_ready,
+        pipedream_read_actions=read_actions,
+    )
+    payload = runtime_planning_payload(checklist, profiles)
+    payload["readiness"] = {
+        "n8n_runtime": n8n_ready,
+        "n8n_validation_bench": bool(str(os.environ.get("N8N_API_KEY") or "").strip()),
+        "pipedream_runtime": pipedream_ready,
+    }
+    return payload
 
 
 def _public_pipedream_account(raw: dict) -> dict | None:
@@ -124,17 +180,34 @@ def _public_pipedream_account(raw: dict) -> dict | None:
 
 
 def _safe_pipedream_connect_link(link: str) -> bool:
-    """Only allow the browser to leave Fluxo for an official HTTPS host."""
+    """Only expose the exact hosted Connect Link contract to the browser."""
     import urllib.parse
     try:
-        parsed = urllib.parse.urlsplit(str(link or ""))
+        raw = str(link or "").strip()
+        if not raw or len(raw) > 25_000 or "\\" in raw \
+                or any(ord(char) < 32 for char in raw):
+            return False
+        parsed = urllib.parse.urlsplit(raw)
         host = (parsed.hostname or "").lower().rstrip(".")
+        params = urllib.parse.parse_qs(
+            parsed.query,
+            keep_blank_values=True,
+            max_num_fields=50,
+        )
         return (
             parsed.scheme == "https"
             and not parsed.username
             and not parsed.password
             and parsed.port in {None, 443}
-            and (host == "pipedream.com" or host.endswith(".pipedream.com"))
+            and host == "pipedream.com"
+            and parsed.path == "/_static/connect.html"
+            and not parsed.fragment
+            and len(params.get("token", [])) == 1
+            and bool(params["token"][0])
+            and len(params["token"][0]) <= 20_000
+            and params.get("connectLink") == ["true"]
+            and len(params.get("app", [])) == 1
+            and bool(_PIPEDREAM_APP_SLUG.fullmatch(params["app"][0]))
         )
     except (TypeError, ValueError):
         return False
@@ -6896,6 +6969,60 @@ def _finish_job_trace(job: str, state: dict, kind: str) -> None:
         pass
 
 
+def _observe_build_lifecycle(job: str, state: dict, issues: list[dict]) -> dict:
+    """Feed the final n8n verdict into the provider-neutral lifecycle loop.
+
+    n8n nodes may write, so failures are conservatively labelled ``write``.
+    Consequently an external outage is recorded and deferred, never replayed
+    automatically by this path.
+    """
+    try:
+        from execution_router import ExecutionStatus  # noqa: E402
+        from lifecycle import ExecutionObservation, LifecycleMonitor  # noqa: E402
+        from repair_router import classify_issue, history_class_stats  # noqa: E402
+
+        workspace_id = str(state.get("workspace_id") or "system-bench")[:200]
+        automation_id = str(state.get("automation_id") or job)[:200]
+        monitor = LifecycleMonitor()
+        rows = list(issues or [])
+        if not rows and state.get("bench_incident"):
+            rows = [{
+                "node": "workflow",
+                "status": "error",
+                "msg": str(state.get("bench_incident"))[:200],
+            }]
+        if not rows and state.get("deliverable") is True:
+            rows = [{"node": "workflow", "status": "ok", "msg": ""}]
+
+        counts: dict[str, int] = {}
+        stats = history_class_stats()
+        for index, issue in enumerate(rows):
+            succeeded = str(issue.get("status") or "").lower() == "ok" \
+                and state.get("deliverable") is True
+            repair_class = None if succeeded else _route_build_issue(issue)
+            decision = monitor.observe(
+                ExecutionObservation(
+                    workspace_id=workspace_id,
+                    automation_id=automation_id,
+                    build_id=job,
+                    step_id=str(issue.get("node") or f"workflow-{index}")[:200],
+                    provider="n8n",
+                    status=(ExecutionStatus.SUCCEEDED if succeeded
+                            else ExecutionStatus.FAILED),
+                    effect="write",
+                    error_category=(None if succeeded else classify_issue(issue)),
+                    repair_class=repair_class,
+                ),
+                issue=issue,
+                class_stats=stats,
+            )
+            key = f"{decision.owner.value}:{decision.action.value}"
+            counts[key] = counts.get(key, 0) + 1
+        return {"ok": True, "events": len(rows), "decisions": counts}
+    except Exception:  # noqa: BLE001 - incident is surfaced without leaking details
+        return {"ok": False, "events": 0, "incident": "monitoring_unavailable"}
+
+
 def _idem_violations(wf: dict, lvr2: dict | None) -> list:
     """Verdict de la SECONDE exécution : (a) toute erreur réelle ; (b) tout nœud de
     création de stockage qui a TOURNÉ au run 2 (la ressource existait déjà : il aurait
@@ -7029,6 +7156,41 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                              + "\n- ".join(_lignes))
         except Exception:  # noqa: BLE001
             exigences = ""
+        # ROUTAGE PROVIDER PAR ÉTAPE, AVANT GÉNÉRATION. Le cahier des charges
+        # n'établit encore ni opération exacte ni effet : ce plan choisit donc
+        # seulement une cible de compilation, jamais une permission d'exécuter.
+        # Pipedream exigera plus tard component@version certifié ; code et
+        # navigateur restent fermés jusqu'à leurs runners isolés.
+        try:
+            _runtime_plan = _build_runtime_plan(_ck, client_n8n)
+            j["runtime_plan"] = _runtime_plan
+            _runtime_decisions = _runtime_plan.get("decisions") or []
+            _runtime_targets = sorted({
+                str(decision.get("selected"))
+                for decision in _runtime_decisions
+                if decision.get("selected")
+            })
+            if _runtime_plan.get("blocked_steps"):
+                log("Routage runtime : aucune cible certifiée pour "
+                    f"{len(_runtime_plan['blocked_steps'])} étape(s) ; "
+                    "le build restera un brouillon sans exécution provider.")
+            elif _runtime_targets:
+                log("Routage runtime par étape : " + ", ".join(_runtime_targets)
+                    + " (planification seulement, exécution soumise aux portes finales).")
+        except Exception:  # noqa: BLE001
+            # L'indisponibilité du planificateur ne doit jamais contourner une
+            # gate existante. On expose un état fermé et poursuit seulement la
+            # génération du brouillon n8n historique.
+            j["runtime_plan"] = {
+                "version": "1",
+                "mode": "planning",
+                "executable": False,
+                "decisions": [],
+                "blocked_steps": ["workflow"],
+                "error": "runtime_planner_unavailable",
+            }
+            log("Routage runtime indisponible : génération n8n en brouillon, "
+                "aucune exécution provider autorisée par le routeur.")
         shape = _shape_block(sources or [])
         if shape:
             log("Forme réelle des données récupérée, le traitement sera écrit dessus.")
@@ -7871,6 +8033,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 report.append(rec)
                 _seen_report.add(sig)
         j["exec"] = report
+        j["lifecycle"] = _observe_build_lifecycle(job, j, bad)
+        if not j["lifecycle"].get("ok"):
+            log("Incident de suivi : le verdict final n'a pas pu être versé au "
+                "moniteur de cycle de vie.")
         # Aperçu de diagnostic ; le front ne le sauvegarde pas quand ``error`` existe.
         j["workflow"] = wf
         j["modules"] = describe_modules(wf)
@@ -8331,6 +8497,7 @@ _JOB_STATUS_FIELDS = (
     "dry_run", "policy", "deliverable", "draft_available", "quality_status",
     "quarantined", "confirmations", "bench_incident", "needs_input",
     "delivery_metrics", "gate_off", "node_unavailable", "difficulty",
+    "runtime_plan", "lifecycle",
 )
 
 
@@ -8526,8 +8693,15 @@ class H(BaseHTTPRequestHandler):
                     "configured": bool(status.get("ready")),
                     "environment": status.get("environment"),
                     "mode": status.get("mode"),
+                    "pilot_apps": list(_PIPEDREAM_PILOT_APPS),
                 }, headers={"Cache-Control": "no-store"})
             elif p == "/api/integrations/pipedream/connect":
+                app = str(body.get("app") or "").strip()
+                if not _PIPEDREAM_APP_SLUG.fullmatch(app) \
+                        or app not in _PIPEDREAM_PILOT_APP_SET:
+                    self._send({"error": "application à connecter invalide"}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
                 if not _integration_rate_check(session["workspace_id"], "connect"):
                     self._send({"error": "trop de tentatives de connexion, réessayez plus tard"},
                                code=429, headers={"Cache-Control": "no-store"})
@@ -8537,7 +8711,9 @@ class H(BaseHTTPRequestHandler):
                                code=503, headers={"Cache-Control": "no-store"})
                     return
                 try:
-                    link = _pipedream_provider().create_connect_link(session["workspace_id"])
+                    link = _pipedream_provider().create_connect_link(
+                        session["workspace_id"], app,
+                    )
                 except Exception:  # noqa: BLE001 - never reflect provider details
                     self._send({"error": "connexion d’application momentanément indisponible"},
                                code=502, headers={"Cache-Control": "no-store"})

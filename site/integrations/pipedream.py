@@ -7,7 +7,7 @@ workspace on the server; callers cannot supply an ``external_user_id``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -17,23 +17,24 @@ import threading
 import time
 from typing import Any, Callable, Iterable, Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 
 API_ORIGIN = "https://api.pipedream.com"
-SERVER_SCOPE = " ".join((
-    "connect:tokens:create",
-    "connect:accounts:read",
-    "connect:accounts:write",
-    "connect:actions:*",
-))
+# Pipedream documents granular Connect scopes, but its live action discovery
+# endpoints currently return 403 with ``connect:actions:*`` while accepting
+# ``connect:*``. This remains bounded to the Connect project (never the
+# workspace-wide ``*`` scope) and is still narrowed again by Fluxo's exact
+# read-action allow-list before any action can run.
+SERVER_SCOPE = "connect:*"
 CONNECT_SCOPE = "connect:accounts:read connect:accounts:write"
 CONNECT_TTL_SECONDS = 600
 MAX_RESPONSE_BYTES = 2_000_000
 
 _PROJECT_RE = re.compile(r"^proj_[A-Za-z0-9]+$")
 _ACCOUNT_RE = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
+_APP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 _COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,180}$")
 _VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z.-]+)?$")
 _DYNAMIC_PROPS_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
@@ -104,9 +105,9 @@ def _public_origin(value: Any, environment: str) -> str:
 class PipedreamConfig:
     """Validated server-only configuration."""
 
-    client_id: str
-    client_secret: str
-    project_id: str
+    client_id: str = field(repr=False)
+    client_secret: str = field(repr=False)
+    project_id: str = field(repr=False)
     environment: str
     public_base_url: str
 
@@ -190,8 +191,11 @@ def _default_transport(
             else "request_rejected"
         )
         raise PipedreamAPIError(category, int(exc.code)) from None
-    except (URLError, TimeoutError, OSError) as exc:
-        raise PipedreamAPIError("network") from exc
+    except (URLError, TimeoutError, OSError):
+        # urllib exceptions can contain request details. The fixed endpoint is
+        # safe, but retaining the provider exception as ``__cause__`` creates a
+        # future logging footgun if headers or query parameters ever change.
+        raise PipedreamAPIError("network") from None
 
 
 def _workspace_external_id(workspace_id: str) -> str:
@@ -204,17 +208,68 @@ def _workspace_external_id(workspace_id: str) -> str:
 
 def _trusted_connect_link(value: Any) -> str:
     link = str(value or "").strip()
-    parsed = urlsplit(link)
-    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not link or len(link) > 25_000 or "\\" in link \
+            or any(ord(char) < 32 for char in link):
+        raise PipedreamAPIError("invalid_connect_link")
+    try:
+        parsed = urlsplit(link)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        params = parse_qsl(
+            parsed.query,
+            keep_blank_values=True,
+            max_num_fields=50,
+        )
+        port = parsed.port
+    except (TypeError, ValueError):
+        raise PipedreamAPIError("invalid_connect_link") from None
+    values: dict[str, list[str]] = {}
+    for key, item in params:
+        values.setdefault(key, []).append(item)
+    apps = values.get("app", [])
     if (
         parsed.scheme != "https"
         or parsed.username
         or parsed.password
-        or (parsed.port not in {None, 443})
-        or not (hostname == "pipedream.com" or hostname.endswith(".pipedream.com"))
+        or port not in {None, 443}
+        or hostname != "pipedream.com"
+        or parsed.path != "/_static/connect.html"
+        or parsed.fragment
+        or len(values.get("token", [])) != 1
+        or not values["token"][0]
+        or len(values["token"][0]) > 20_000
+        or values.get("connectLink") != ["true"]
+        or len(apps) > 1
+        or (apps and not _APP_RE.fullmatch(apps[0]))
     ):
         raise PipedreamAPIError("invalid_connect_link")
     return link
+
+
+def _app_slug(value: Any) -> str:
+    """Return one exact Pipedream app slug suitable for a Connect Link."""
+    app = str(value or "").strip()
+    if not _APP_RE.fullmatch(app):
+        raise ValueError("app doit être un identifiant Pipedream explicite")
+    return app
+
+
+def _connect_link_for_app(value: Any, app: Any) -> str:
+    """Bind a trusted Connect Link to an exact app without string concatenation."""
+    link = _trusted_connect_link(value)
+    slug = _app_slug(app)
+    parsed = urlsplit(link)
+    query = [(key, item) for key, item in parse_qsl(
+        parsed.query, keep_blank_values=True,
+    ) if key != "app"]
+    query.append(("app", slug))
+    bound = urlunsplit((
+        parsed.scheme,
+        parsed.netloc,
+        parsed.path,
+        urlencode(query, doseq=True),
+        parsed.fragment,
+    ))
+    return _trusted_connect_link(bound)
 
 
 def _pinned_component(component_key: str, version: str) -> tuple[str, str]:
@@ -378,8 +433,9 @@ class PipedreamProvider:
     def _connect_path(self) -> str:
         return f"/v1/connect/{self.config.project_id}"
 
-    def create_connect_token(self, workspace_id: str) -> dict[str, str]:
-        """Create a ten-minute account-only Connect token for one workspace."""
+    def create_connect_token(self, workspace_id: str, app: str) -> dict[str, str]:
+        """Create a ten-minute account-only Connect token for one app/workspace."""
+        app_slug = _app_slug(app)
         response = self._request(
             "POST",
             f"{self._connect_path}/tokens",
@@ -397,14 +453,14 @@ class PipedreamProvider:
             raise PipedreamAPIError("invalid_response")
         token = str(response.get("token") or "")
         expires_at = str(response.get("expires_at") or "")
-        link = _trusted_connect_link(response.get("connect_link_url"))
+        link = _connect_link_for_app(response.get("connect_link_url"), app_slug)
         if not token or len(token) > 20_000 or not expires_at:
             raise PipedreamAPIError("invalid_connect_token")
         return {"token": token, "expires_at": expires_at, "connect_link_url": link}
 
-    def create_connect_link(self, workspace_id: str) -> str:
-        """Return only the hosted Connect Link; the server token remains private."""
-        return self.create_connect_token(workspace_id)["connect_link_url"]
+    def create_connect_link(self, workspace_id: str, app: str) -> str:
+        """Return an app-bound hosted link; the server token remains private."""
+        return self.create_connect_token(workspace_id, app)["connect_link_url"]
 
     @staticmethod
     def _public_account(raw: Mapping[str, Any], external_id: str) -> dict[str, Any] | None:
@@ -488,7 +544,14 @@ class PipedreamProvider:
         )
         if not isinstance(response, dict):
             raise PipedreamAPIError("invalid_response")
-        return dict(response.get("data") or response)
+        definition = response.get("data") or response
+        if not isinstance(definition, Mapping):
+            raise PipedreamAPIError("invalid_response")
+        result = dict(definition)
+        if str(result.get("key") or result.get("id") or "") != key \
+                or str(result.get("version") or "") != version:
+            raise PipedreamAPIError("component_contract_mismatch")
+        return result
 
     @staticmethod
     def _app_prop_name(definition: Mapping[str, Any]) -> str | None:
@@ -534,6 +597,11 @@ class PipedreamProvider:
             raise ValueError("dynamic_props_id invalide")
 
         definition = self.retrieve_action(key, version)
+        annotations = definition.get("annotations")
+        if not isinstance(annotations, Mapping) \
+                or annotations.get("readOnlyHint") is not True \
+                or annotations.get("destructiveHint") is not False:
+            raise PipedreamAPIError("action_read_contract_changed")
         app_prop = self._app_prop_name(definition)
         if account_ref is not None:
             if not _ACCOUNT_RE.fullmatch(str(account_ref)):

@@ -36,6 +36,10 @@ les API Connect officielles et des identifiants de comptes opaques.
 4. Utiliser **Connecter une application**. Fluxo crée côté serveur un jeton
    Connect de dix minutes, limité aux opérations de connexion de comptes.
 
+Le serveur limite ce pilote aux six applications affichées dans le profil :
+Google Drive, Google Sheets, Gmail, HubSpot, Notion et Slack. Un slug valide
+mais absent de cette liste est refusé avant tout appel Pipedream.
+
 Le navigateur ne reçoit jamais le client secret Pipedream, un access token
 serveur, un token OAuth Google/HubSpot/Notion, ni l'identifiant d'un autre
 espace. Il reçoit seulement le lien de connexion court prévu par Pipedream.
@@ -85,6 +89,24 @@ après audit Fluxo. Sans ce contrat serveur, le routeur et l'adaptateur refusent
 tous les deux l'exécution. Les étapes `code` et `browser` sont représentables
 dans l'IR, mais restent non exécutables tant que leurs runtimes isolés avec
 capture des effets ne sont pas branchés.
+
+## Limite de privilèges du spike
+
+Le jeton serveur demande actuellement `connect:*` : les endpoints d'actions
+Pipedream ont refusé le scope granulaire documenté `connect:actions:*` pendant
+le test réel. Ce wildcard reste borné au projet Connect (jamais au workspace
+Pipedream entier) et est toléré **uniquement pour le spike/pilote de
+développement**. Ce n'est ni une autorisation générale donnée au moteur ni une
+certification de production. Le Connect token remis au navigateur est
+distinct, expire après dix minutes et reste limité à
+`connect:accounts:read connect:accounts:write`.
+
+Même avec un provider configuré et un compte connecté, `/actions/run` reste
+fermé sauf si le plan runtime sélectionne Pipedream, si l'effet est `read` et
+si le couple composant/version figure dans la liste serveur pré-auditée. Les
+écritures restent capturées. L'exécution de production reste non certifiée tant
+que l'acceptance réelle, la garantie d'exécution de version et les conditions
+contractuelles Pipedream ne sont pas fermées.
 
 ## Critères avant bascule depuis n8n
 
