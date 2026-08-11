@@ -107,6 +107,7 @@ def test_public_status_requires_complete_safe_configuration_without_leaking_ids(
         "ready": True,
         "environment": "development",
         "mode": "managed_auth",
+        "writes_ready": False,
     }
     assert "server-secret" not in str(ready)
     assert "proj_" not in str(ready)
@@ -287,3 +288,104 @@ def test_execute_rechecks_exact_version_and_live_read_annotations():
             None, {"spreadsheetId": "sheet-1"},
         )
     assert not any(call["url"].endswith("/actions/run") for call in write_changed.calls)
+
+
+class ProductionTransport(FakeTransport):
+    def __call__(self, method, url, headers, body, timeout):
+        payload = json.loads(body) if body else None
+        if "/actions/google_sheets-upsert-row?" in url:
+            self.calls.append({
+                "method": method, "url": url, "headers": dict(headers),
+                "payload": payload, "timeout": timeout,
+            })
+            return 200, {"data": {
+                "key": "google_sheets-upsert-row",
+                "version": "0.1.20",
+                "configurable_props": [{
+                    "name": "googleSheets", "type": "app", "app": "google_sheets",
+                }],
+                "annotations": {"readOnlyHint": False, "destructiveHint": True},
+            }}
+        if url.endswith("/v1/connect/components/props"):
+            self.calls.append({
+                "method": method, "url": url, "headers": dict(headers),
+                "payload": payload, "timeout": timeout,
+            })
+            return 200, {"dynamicProps": {
+                "id": "dyp_contractA",
+                "configurableProps": [
+                    {"name": "googleSheets", "type": "app"},
+                    {"name": "sheetId", "type": "string"},
+                ],
+            }}
+        return super().__call__(method, url, headers, body, timeout)
+
+
+def _production_provider(*, enabled=True):
+    transport = ProductionTransport()
+    provider = PipedreamProvider.from_env(
+        _env(PIPEDREAM_ENVIRONMENT="production", FLUXO_PUBLIC_BASE_URL="https://app.fluxo.test"),
+        transport=transport,
+        clock=lambda: 1000.0,
+        write_action_allowlist={("google_sheets-upsert-row", "0.1.20")},
+        writes_enabled=enabled,
+    )
+    provider.create_connect_link("workspace-a", "google_sheets")
+    return provider, transport
+
+
+def test_production_write_requires_exact_allowlist_environment_and_account_app():
+    provider, transport = _production_provider()
+    result = provider.execute_certified_action(
+        "workspace-a", "google_sheets-upsert-row", "0.1.20", "apn_accountA",
+        {
+            "sheetId": "sheet_identifier_123", "worksheetId": 0,
+            "insert": ["42"], "column": "A", "value": "42", "updates": {"A": "42"},
+        },
+        effect="write", execution_mode="production", expected_app="google_sheets",
+    )
+    assert result["ret"] == [{"company": "Fluxo"}]
+    run = next(call for call in transport.calls if call["url"].endswith("/actions/run"))
+    assert run["payload"]["configured_props"]["googleSheets"] == {
+        "authProvisionId": "apn_accountA",
+    }
+
+    disabled, disabled_transport = _production_provider(enabled=False)
+    with pytest.raises(PipedreamAPIError, match="writes_not_enabled"):
+        disabled.execute_certified_action(
+            "workspace-a", "google_sheets-upsert-row", "0.1.20", "apn_accountA",
+            {"sheetId": "x"}, effect="write", execution_mode="production",
+            expected_app="google_sheets",
+        )
+    assert not any(call["url"].endswith("/actions/run") for call in disabled_transport.calls)
+
+    with pytest.raises(PipedreamAPIError, match="action_app_contract_changed"):
+        provider.execute_certified_action(
+            "workspace-a", "google_sheets-upsert-row", "0.1.20", "apn_accountA",
+            {"sheetId": "x"}, effect="write", execution_mode="production",
+            expected_app="hubspot",
+        )
+
+
+def test_dynamic_props_reload_is_versioned_and_tenant_bound():
+    provider, transport = _production_provider()
+    result = provider.reload_action_props(
+        "workspace-a", "google_sheets-upsert-row", "0.1.20", "apn_accountA",
+        {"sheetId": "sheet_identifier_123"}, expected_app="google_sheets",
+    )
+    assert result == {
+        "dynamic_props_id": "dyp_contractA",
+        "prop_names": ["googleSheets", "sheetId"],
+    }
+    call = next(call for call in transport.calls
+                if call["url"].endswith("/v1/connect/components/props"))
+    assert call["payload"]["version"] == "0.1.20"
+    assert call["payload"]["configured_props"]["googleSheets"] == {
+        "authProvisionId": "apn_accountA",
+    }
+    with pytest.raises(ValueError, match="coffre Fluxo"):
+        provider.reload_action_props(
+            "workspace-a", "google_sheets-upsert-row", "0.1.20", "apn_accountA",
+            {"googleSheets": {"authProvisionId": "apn_other"}},
+            expected_app="google_sheets",
+        )

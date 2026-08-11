@@ -90,6 +90,12 @@ tous les deux l'exécution. Les étapes `code` et `browser` sont représentables
 dans l'IR, mais restent non exécutables tant que leurs runtimes isolés avec
 capture des effets ne sont pas branchés.
 
+Une exception de production strictement bornée existe maintenant pour la
+famille HubSpot « Appelé » → upsert Sheets → récapitulatif Gmail. Elle ne passe
+pas par le routeur sandbox générique : elle possède son catalogue exact, son
+worker durable, ses gates d'écriture et son outbox. Voir
+`docs/PIPEDREAM_MANAGED_RUNTIME.md`.
+
 ## Limite de privilèges du spike
 
 Le jeton serveur demande actuellement `connect:*` : les endpoints d'actions
@@ -101,12 +107,12 @@ certification de production. Le Connect token remis au navigateur est
 distinct, expire après dix minutes et reste limité à
 `connect:accounts:read connect:accounts:write`.
 
-Même avec un provider configuré et un compte connecté, `/actions/run` reste
-fermé sauf si le plan runtime sélectionne Pipedream, si l'effet est `read` et
-si le couple composant/version figure dans la liste serveur pré-auditée. Les
-écritures restent capturées. L'exécution de production reste non certifiée tant
-que l'acceptance réelle, la garantie d'exécution de version et les conditions
-contractuelles Pipedream ne sont pas fermées.
+Dans le routeur général, `/actions/run` reste fermé sauf si le plan sélectionne
+Pipedream, si l'effet est `read` et si le couple composant/version figure dans
+la liste serveur pré-auditée. Les écritures générales restent capturées. La
+seule exception est la tranche gérée documentée ci-dessus ; son activation
+réelle reste bloquée jusqu'au test avec trois comptes de pilote et au passage
+Pipedream Production.
 
 ## Critères avant bascule depuis n8n
 

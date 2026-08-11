@@ -37,7 +37,7 @@ _ACCOUNT_RE = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
 _APP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 _COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,180}$")
 _VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z.-]+)?$")
-_DYNAMIC_PROPS_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+_DYNAMIC_PROPS_RE = re.compile(r"^dyp_[A-Za-z0-9_-]{1,180}$")
 _UNPINNED = {"latest", "current", "stable", "next", "main", "master", "head"}
 
 Transport = Callable[
@@ -140,6 +140,7 @@ def public_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     try:
         config = PipedreamConfig.from_env(values)
         _read_action_allowlist(values.get("PIPEDREAM_READ_ACTIONS"))
+        _write_action_allowlist(values.get("PIPEDREAM_WRITE_ACTIONS"))
     except PipedreamConfigurationError:
         raw_environment = str(values.get("PIPEDREAM_ENVIRONMENT") or "development").lower()
         environment = raw_environment if raw_environment in {"development", "production"} else "invalid"
@@ -149,6 +150,7 @@ def public_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "ready": False,
             "environment": environment,
             "mode": "managed_auth",
+            "writes_ready": False,
         }
     return {
         "provider": "pipedream",
@@ -156,6 +158,11 @@ def public_status(env: Mapping[str, str] | None = None) -> dict[str, Any]:
         "ready": True,
         "environment": config.environment,
         "mode": "managed_auth",
+        "writes_ready": bool(
+            config.environment == "production"
+            and _enabled(values.get("FLUXO_PIPEDREAM_WRITES_ENABLED"))
+            and _write_action_allowlist(values.get("PIPEDREAM_WRITE_ACTIONS"))
+        ),
     }
 
 
@@ -168,9 +175,14 @@ def _default_transport(
 ) -> tuple[int, Any]:
     """Perform one verified-TLS JSON call with redirects disabled."""
     request = Request(url, data=body, method=method, headers=dict(headers))
+    try:
+        import certifi
+        tls_context = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        tls_context = ssl.create_default_context()
     opener = build_opener(
         _NoRedirect(),
-        HTTPSHandler(context=ssl.create_default_context()),
+        HTTPSHandler(context=tls_context),
     )
     try:
         with opener.open(request, timeout=timeout) as response:  # nosec B310: fixed HTTPS host
@@ -282,8 +294,8 @@ def _pinned_component(component_key: str, version: str) -> tuple[str, str]:
     return key, pinned
 
 
-def _read_action_allowlist(value: Any) -> frozenset[tuple[str, str]]:
-    """Parse exact, audited read contracts from a server-only setting."""
+def _action_allowlist(value: Any, setting: str) -> frozenset[tuple[str, str]]:
+    """Parse exact, audited contracts from a server-only setting."""
     contracts: set[tuple[str, str]] = set()
     for raw in str(value or "").split(","):
         item = raw.strip()
@@ -291,16 +303,28 @@ def _read_action_allowlist(value: Any) -> frozenset[tuple[str, str]]:
             continue
         if "@" not in item:
             raise PipedreamConfigurationError(
-                "PIPEDREAM_READ_ACTIONS doit contenir composant@version exacte"
+                f"{setting} doit contenir composant@version exacte"
             )
         component_key, version = item.rsplit("@", 1)
         try:
             contracts.add(_pinned_component(component_key, version))
         except ValueError as exc:
             raise PipedreamConfigurationError(
-                "PIPEDREAM_READ_ACTIONS contient un contrat invalide"
+                f"{setting} contient un contrat invalide"
             ) from exc
     return frozenset(contracts)
+
+
+def _read_action_allowlist(value: Any) -> frozenset[tuple[str, str]]:
+    return _action_allowlist(value, "PIPEDREAM_READ_ACTIONS")
+
+
+def _write_action_allowlist(value: Any) -> frozenset[tuple[str, str]]:
+    return _action_allowlist(value, "PIPEDREAM_WRITE_ACTIONS")
+
+
+def _enabled(value: Any) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes"}
 
 
 def _contains_auth_reference(value: Any) -> bool:
@@ -326,6 +350,8 @@ class PipedreamProvider:
         clock: Callable[[], float] = time.time,
         timeout: float = 20.0,
         read_action_allowlist: Iterable[tuple[str, str]] | None = None,
+        write_action_allowlist: Iterable[tuple[str, str]] | None = None,
+        writes_enabled: bool | None = None,
     ):
         self.config = config
         self._transport = transport or _default_transport
@@ -338,6 +364,22 @@ class PipedreamProvider:
                            for key, version in read_action_allowlist)
         )
         self._read_actions = configured_contracts
+        configured_writes = (
+            _write_action_allowlist(os.environ.get("PIPEDREAM_WRITE_ACTIONS"))
+            if write_action_allowlist is None
+            else frozenset(_pinned_component(key, version)
+                           for key, version in write_action_allowlist)
+        )
+        overlap = configured_contracts & configured_writes
+        if overlap:
+            raise PipedreamConfigurationError(
+                "une action Pipedream ne peut pas etre certifiee read et write"
+            )
+        self._write_actions = configured_writes
+        self._writes_enabled = (
+            _enabled(os.environ.get("FLUXO_PIPEDREAM_WRITES_ENABLED"))
+            if writes_enabled is None else bool(writes_enabled)
+        )
         self._token = ""
         self._token_expires_at = 0.0
         self._token_lock = threading.Lock()
@@ -354,6 +396,14 @@ class PipedreamProvider:
             kwargs["read_action_allowlist"] = _read_action_allowlist(
                 values.get("PIPEDREAM_READ_ACTIONS")
             )
+        if "write_action_allowlist" not in kwargs:
+            kwargs["write_action_allowlist"] = _write_action_allowlist(
+                values.get("PIPEDREAM_WRITE_ACTIONS")
+            )
+        if "writes_enabled" not in kwargs:
+            kwargs["writes_enabled"] = _enabled(
+                values.get("FLUXO_PIPEDREAM_WRITES_ENABLED")
+            )
         return cls(PipedreamConfig.from_env(values), **kwargs)
 
     def public_status(self) -> dict[str, Any]:
@@ -364,12 +414,21 @@ class PipedreamProvider:
             "ready": True,
             "environment": self.config.environment,
             "mode": "managed_auth",
+            "writes_ready": bool(
+                self.config.environment == "production"
+                and self._writes_enabled
+                and self._write_actions
+            ),
         }
 
     def effect_for_action(self, component_key: str, component_version: str) -> str | None:
         """Return a trusted effect only for an exact contract audited by Fluxo."""
         key, version = _pinned_component(component_key, component_version)
-        return "read" if (key, version) in self._read_actions else None
+        if (key, version) in self._read_actions:
+            return "read"
+        if (key, version) in self._write_actions:
+            return "write"
+        return None
 
     def _request(
         self,
@@ -554,7 +613,7 @@ class PipedreamProvider:
         return result
 
     @staticmethod
-    def _app_prop_name(definition: Mapping[str, Any]) -> str | None:
+    def _app_prop_contract(definition: Mapping[str, Any]) -> tuple[str | None, str | None]:
         props = definition.get("configurable_props") or definition.get("configurableProps") or []
         for prop in props if isinstance(props, list) else []:
             if not isinstance(prop, Mapping):
@@ -562,59 +621,184 @@ class PipedreamProvider:
             prop_type = str(prop.get("type") or "").lower()
             name = str(prop.get("name") or "")
             if (prop_type == "app" or prop_type.endswith("_app")) and _COMPONENT_RE.fullmatch(name):
-                return name
-        return None
+                app = str(prop.get("app") or "").strip()
+                return name, app if _APP_RE.fullmatch(app) else None
+        return None, None
 
-    def execute_action(
+    @staticmethod
+    def _app_prop_name(definition: Mapping[str, Any]) -> str | None:
+        """Compatibility helper retained for the read-only sandbox adapter."""
+        return PipedreamProvider._app_prop_contract(definition)[0]
+
+    def resolve_account(
+        self,
+        workspace_id: str,
+        app: str,
+        requested_ref: str | None = None,
+    ) -> dict[str, Any]:
+        """Resolve one healthy, app-matching account owned by this workspace."""
+        app_slug = _app_slug(app)
+        if requested_ref is not None and not _ACCOUNT_RE.fullmatch(str(requested_ref)):
+            raise ValueError("account_ref invalide")
+        accounts = [
+            account for account in self.list_accounts(workspace_id, app_slug)
+            if account.get("app") == app_slug
+            and account.get("healthy") is True
+            and account.get("dead") is not True
+        ]
+        if requested_ref is not None:
+            matches = [account for account in accounts if account.get("id") == requested_ref]
+            if len(matches) != 1:
+                raise LookupError("compte sain introuvable dans cet espace")
+            return matches[0]
+        if not accounts:
+            raise LookupError("aucun compte sain pour cette application")
+        if len(accounts) != 1:
+            raise PipedreamAPIError("ambiguous_account")
+        return accounts[0]
+
+    @staticmethod
+    def _json_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(inputs, Mapping):
+            raise ValueError("inputs doit être un objet")
+        if _contains_auth_reference(inputs):
+            raise ValueError("authProvisionId doit venir du coffre Fluxo")
+        try:
+            return json.loads(json.dumps(dict(inputs), allow_nan=False))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("inputs JSON invalides") from exc
+
+    def _configured_props(
+        self,
+        workspace_id: str,
+        definition: Mapping[str, Any],
+        account_ref: str | None,
+        inputs: Mapping[str, Any],
+        *,
+        expected_app: str | None = None,
+    ) -> tuple[dict[str, Any], str | None]:
+        configured_props = self._json_inputs(inputs)
+        dynamic_props_id = configured_props.pop("_dynamic_props_id", None)
+        if dynamic_props_id is not None and not _DYNAMIC_PROPS_RE.fullmatch(str(dynamic_props_id)):
+            raise ValueError("dynamic_props_id invalide")
+        app_prop, definition_app = self._app_prop_contract(definition)
+        if expected_app is not None:
+            expected_app = _app_slug(expected_app)
+            if definition_app is not None and definition_app != expected_app:
+                raise PipedreamAPIError("action_app_contract_changed")
+        effective_app = expected_app or definition_app
+        if app_prop:
+            if effective_app:
+                account = self.resolve_account(workspace_id, effective_app, account_ref)
+                account_ref = str(account["id"])
+            elif account_ref is not None:
+                if not _ACCOUNT_RE.fullmatch(str(account_ref)):
+                    raise ValueError("account_ref invalide")
+                owned = {account["id"] for account in self.list_accounts(workspace_id)}
+                if account_ref not in owned:
+                    raise LookupError("compte introuvable dans cet espace")
+            else:
+                raise ValueError("cette action exige un compte connecté")
+            configured_props[app_prop] = {"authProvisionId": account_ref}
+        elif account_ref is not None:
+            raise PipedreamAPIError("action_account_contract")
+        return configured_props, str(dynamic_props_id) if dynamic_props_id is not None else None
+
+    def reload_action_props(
+        self,
+        workspace_id: str,
+        component_key: str,
+        component_version: str,
+        account_ref: str,
+        inputs: Mapping[str, Any],
+        *,
+        expected_app: str,
+    ) -> dict[str, Any]:
+        """Reload dynamic props for one exact component and tenant account."""
+        key, version = _pinned_component(component_key, component_version)
+        if self.effect_for_action(key, version) is None:
+            raise PipedreamAPIError("unverified_action_effect")
+        definition = self.retrieve_action(key, version)
+        configured_props, _unused = self._configured_props(
+            workspace_id, definition, account_ref, inputs, expected_app=expected_app,
+        )
+        response = self._request(
+            "POST",
+            "/v1/connect/components/props",
+            payload={
+                "id": key,
+                "version": version,
+                "external_user_id": _workspace_external_id(workspace_id),
+                "configured_props": configured_props,
+            },
+        )
+        if not isinstance(response, Mapping):
+            raise PipedreamAPIError("invalid_response")
+        data = response.get("data") if isinstance(response.get("data"), Mapping) else response
+        dynamic = data.get("dynamicProps") if isinstance(data, Mapping) else None
+        if not isinstance(dynamic, Mapping):
+            raise PipedreamAPIError("invalid_dynamic_props")
+        dynamic_id = str(dynamic.get("id") or "")
+        props = dynamic.get("configurableProps")
+        if not _DYNAMIC_PROPS_RE.fullmatch(dynamic_id) or not isinstance(props, list):
+            raise PipedreamAPIError("invalid_dynamic_props")
+        names = [
+            str(prop.get("name")) for prop in props
+            if isinstance(prop, Mapping) and _COMPONENT_RE.fullmatch(str(prop.get("name") or ""))
+        ]
+        return {"dynamic_props_id": dynamic_id, "prop_names": names[:200]}
+
+    @staticmethod
+    def _annotations_match(
+        definition: Mapping[str, Any], effect: str, expected_destructive: bool | None = None,
+    ) -> bool:
+        annotations = definition.get("annotations")
+        if not isinstance(annotations, Mapping):
+            return False
+        if effect == "read":
+            return annotations.get("readOnlyHint") is True \
+                and annotations.get("destructiveHint") is False
+        destructive = annotations.get("destructiveHint")
+        return annotations.get("readOnlyHint") is False \
+            and isinstance(destructive, bool) \
+            and (expected_destructive is None or destructive is expected_destructive)
+
+    def execute_certified_action(
         self,
         workspace_id: str,
         component_key: str,
         component_version: str,
         account_ref: str | None,
         inputs: Mapping[str, Any],
+        *,
+        effect: str,
+        execution_mode: str,
+        expected_app: str | None = None,
+        expected_destructive: bool | None = None,
     ) -> dict[str, Any]:
-        """Execute one pinned action after enforcing account ownership.
-
-        This method is intentionally not exposed as a public HTTP route. The
-        sandbox router calls it only for steps classified as ``read``.
-        """
+        """Execute an exact audited read/write through a closed production gate."""
         key, version = _pinned_component(component_key, component_version)
-        if self.effect_for_action(key, version) != "read":
-            # Pipedream annotations are hints, not a security boundary. Refuse
-            # before account lookup or actions/run unless Fluxo audited this
-            # exact component version as read-only.
+        normalized_effect = str(effect or "").strip().lower()
+        if normalized_effect not in {"read", "write"} \
+                or self.effect_for_action(key, version) != normalized_effect:
             raise PipedreamAPIError("unverified_action_effect")
-        if not isinstance(inputs, Mapping):
-            raise ValueError("inputs doit être un objet")
-        if _contains_auth_reference(inputs):
-            raise ValueError("authProvisionId doit venir du coffre Fluxo")
-        try:
-            configured_props = json.loads(json.dumps(dict(inputs), allow_nan=False))
-        except (TypeError, ValueError) as exc:
-            raise ValueError("inputs JSON invalides") from exc
-        dynamic_props_id = configured_props.pop("_dynamic_props_id", None)
-        if dynamic_props_id is not None and not _DYNAMIC_PROPS_RE.fullmatch(str(dynamic_props_id)):
-            raise ValueError("dynamic_props_id invalide")
+        if execution_mode not in {"sandbox", "production"}:
+            raise ValueError("execution_mode invalide")
+        if normalized_effect == "write" and not (
+            execution_mode == "production"
+            and self.config.environment == "production"
+            and self._writes_enabled
+        ):
+            raise PipedreamAPIError("writes_not_enabled")
 
         definition = self.retrieve_action(key, version)
-        annotations = definition.get("annotations")
-        if not isinstance(annotations, Mapping) \
-                or annotations.get("readOnlyHint") is not True \
-                or annotations.get("destructiveHint") is not False:
-            raise PipedreamAPIError("action_read_contract_changed")
-        app_prop = self._app_prop_name(definition)
-        if account_ref is not None:
-            if not _ACCOUNT_RE.fullmatch(str(account_ref)):
-                raise ValueError("account_ref invalide")
-            owned = {account["id"] for account in self.list_accounts(workspace_id)}
-            if account_ref not in owned:
-                raise LookupError("compte introuvable dans cet espace")
-            if not app_prop:
-                raise PipedreamAPIError("action_account_contract")
-            configured_props[app_prop] = {"authProvisionId": account_ref}
-        elif app_prop:
-            raise ValueError("cette action exige un compte connecté")
-
+        if not self._annotations_match(
+            definition, normalized_effect, expected_destructive,
+        ):
+            raise PipedreamAPIError(f"action_{normalized_effect}_contract_changed")
+        configured_props, dynamic_props_id = self._configured_props(
+            workspace_id, definition, account_ref, inputs, expected_app=expected_app,
+        )
         payload: dict[str, Any] = {
             "id": key,
             "version": version,
@@ -632,3 +816,26 @@ class PipedreamProvider:
             "ret": response.get("ret"),
             "stash_id": response.get("stash_id"),
         }
+
+    def execute_action(
+        self,
+        workspace_id: str,
+        component_key: str,
+        component_version: str,
+        account_ref: str | None,
+        inputs: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Execute one pinned action after enforcing account ownership.
+
+        This method is intentionally not exposed as a public HTTP route. The
+        sandbox router calls it only for steps classified as ``read``.
+        """
+        return self.execute_certified_action(
+            workspace_id,
+            component_key,
+            component_version,
+            account_ref,
+            inputs,
+            effect="read",
+            execution_mode="sandbox",
+        )

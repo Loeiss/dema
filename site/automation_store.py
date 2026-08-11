@@ -1,0 +1,604 @@
+"""Durable tenant-scoped state for Fluxo managed automations.
+
+The first production slice deliberately stores no provider token and no raw
+contact identifier.  Business configuration is encrypted at rest, while
+deduplication and outbox identifiers are keyed digests.  SQLite is sufficient
+for a single pilot worker; the public API of this module is intentionally small
+so Postgres can replace it without changing the runtime contract.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+import base64
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import re
+import sqlite3
+import time
+import uuid
+from typing import Any
+from datetime import datetime, timezone
+
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except ImportError:  # pragma: no cover - configuration fails closed
+    Fernet = None  # type: ignore[assignment,misc]
+    InvalidToken = Exception  # type: ignore[assignment,misc]
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+_OPAQUE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_STATES = {"draft", "active", "paused"}
+_RUN_STATES = {"running", "succeeded", "failed"}
+
+
+class AutomationStoreError(RuntimeError):
+    """Raised when durable automation state is unsafe or inconsistent."""
+
+
+def _opaque(value: Any, name: str) -> str:
+    result = str(value or "").strip()
+    if not _OPAQUE_RE.fullmatch(result):
+        raise AutomationStoreError(f"{name} invalide")
+    return result
+
+
+def _database_path(values: Mapping[str, str]) -> pathlib.Path:
+    configured = str(values.get("FLUXO_AUTOMATION_DB") or "").strip()
+    return pathlib.Path(configured) if configured else DATA / "fluxo_automations.sqlite3"
+
+
+def _cipher(values: Mapping[str, str]) -> Any:
+    if Fernet is None:
+        raise AutomationStoreError("cryptography est requis pour les automatisations")
+    raw = str(values.get("FLUXO_AUTOMATION_ENCRYPTION_KEY") or "").strip()
+    try:
+        return Fernet(raw.encode("ascii"))
+    except Exception as exc:  # noqa: BLE001
+        raise AutomationStoreError("clé de chiffrement des automatisations invalide") from exc
+
+
+def _digest_key(values: Mapping[str, str]) -> bytes:
+    raw = str(values.get("FLUXO_AUTOMATION_ENCRYPTION_KEY") or "").strip()
+    try:
+        decoded = base64.urlsafe_b64decode(raw.encode("ascii"))
+    except Exception as exc:  # noqa: BLE001
+        raise AutomationStoreError("clé de chiffrement des automatisations invalide") from exc
+    if len(decoded) != 32:
+        raise AutomationStoreError("clé de chiffrement des automatisations invalide")
+    return hashlib.sha256(b"fluxo-automation-digests-v1\0" + decoded).digest()
+
+
+class AutomationStore:
+    """Encrypted, workspace-scoped repository for managed runtime state."""
+
+    def __init__(
+        self,
+        env: Mapping[str, str] | None = None,
+        *,
+        clock: Any = time.time,
+    ) -> None:
+        self._env = dict(os.environ if env is None else env)
+        self._clock = clock
+        self._cipher = _cipher(self._env)
+        self._digest_secret = _digest_key(self._env)
+        self._path = _database_path(self._env)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._path.is_symlink():
+            raise AutomationStoreError("base automatisations symbolique refusée")
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA busy_timeout = 10000")
+        try:
+            self._path.chmod(0o600)
+            for suffix in ("-wal", "-shm"):
+                sidecar = pathlib.Path(f"{self._path}{suffix}")
+                if sidecar.exists():
+                    sidecar.chmod(0o600)
+        except OSError:
+            pass
+        return connection
+
+    def _initialize(self) -> None:
+        database = self._connect()
+        try:
+            database.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS managed_automations (
+                  id TEXT PRIMARY KEY,
+                  workspace_id TEXT NOT NULL,
+                  name TEXT NOT NULL,
+                  kind TEXT NOT NULL CHECK(kind = 'hubspot_called_to_sheets_gmail'),
+                  state TEXT NOT NULL CHECK(state IN ('draft','active','paused')),
+                  interval_seconds INTEGER NOT NULL CHECK(interval_seconds = 1800),
+                  config_ciphertext TEXT NOT NULL,
+                  next_run_at INTEGER NOT NULL,
+                  lease_until INTEGER,
+                  current_run_id TEXT,
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS managed_automation_due
+                  ON managed_automations(state,next_run_at,lease_until);
+                CREATE INDEX IF NOT EXISTS managed_automation_workspace
+                  ON managed_automations(workspace_id,created_at);
+
+                CREATE TABLE IF NOT EXISTS managed_runs (
+                  id TEXT PRIMARY KEY,
+                  automation_id TEXT NOT NULL REFERENCES managed_automations(id) ON DELETE CASCADE,
+                  workspace_id TEXT NOT NULL,
+                  scheduled_for INTEGER NOT NULL,
+                  state TEXT NOT NULL CHECK(state IN ('running','succeeded','failed')),
+                  started_at INTEGER NOT NULL,
+                  finished_at INTEGER,
+                  error_category TEXT,
+                  contacts_read INTEGER NOT NULL DEFAULT 0,
+                  rows_upserted INTEGER NOT NULL DEFAULT 0,
+                  emails_sent INTEGER NOT NULL DEFAULT 0,
+                  UNIQUE(automation_id, scheduled_for)
+                );
+                CREATE INDEX IF NOT EXISTS managed_runs_workspace
+                  ON managed_runs(workspace_id,started_at DESC);
+
+                CREATE TABLE IF NOT EXISTS managed_processed_contacts (
+                  automation_id TEXT NOT NULL REFERENCES managed_automations(id) ON DELETE CASCADE,
+                  contact_digest TEXT NOT NULL,
+                  version_digest TEXT NOT NULL,
+                  processed_at INTEGER NOT NULL,
+                  PRIMARY KEY(automation_id,contact_digest)
+                );
+
+                CREATE TABLE IF NOT EXISTS managed_outbox (
+                  automation_id TEXT NOT NULL REFERENCES managed_automations(id) ON DELETE CASCADE,
+                  effect_digest TEXT NOT NULL,
+                  state TEXT NOT NULL CHECK(state IN ('in_flight','sent','unknown')),
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL,
+                  PRIMARY KEY(automation_id,effect_digest)
+                );
+
+                CREATE TABLE IF NOT EXISTS managed_provider_usage (
+                  period TEXT NOT NULL,
+                  workspace_id TEXT NOT NULL,
+                  actions INTEGER NOT NULL CHECK(actions >= 0),
+                  updated_at INTEGER NOT NULL,
+                  PRIMARY KEY(period,workspace_id)
+                );
+                """
+            )
+        finally:
+            database.close()
+
+    def _encrypt(self, config: Mapping[str, Any]) -> str:
+        try:
+            plaintext = json.dumps(dict(config), separators=(",", ":"), allow_nan=False).encode()
+        except (TypeError, ValueError) as exc:
+            raise AutomationStoreError("configuration non JSON") from exc
+        if len(plaintext) > 100_000:
+            raise AutomationStoreError("configuration trop volumineuse")
+        return self._cipher.encrypt(plaintext).decode("ascii")
+
+    def _decrypt(self, ciphertext: str) -> dict[str, Any]:
+        try:
+            value = json.loads(self._cipher.decrypt(ciphertext.encode("ascii")).decode("utf-8"))
+        except (InvalidToken, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AutomationStoreError("configuration chiffrée illisible") from exc
+        if not isinstance(value, dict):
+            raise AutomationStoreError("configuration chiffrée invalide")
+        return value
+
+    def _digest(self, domain: str, *parts: str) -> str:
+        message = "\0".join((domain, *map(str, parts))).encode("utf-8")
+        return hmac.new(self._digest_secret, message, hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _positive_limit(value: Any, default: int, name: str) -> int:
+        try:
+            result = int(str(value if value not in {None, ""} else default))
+        except (TypeError, ValueError) as exc:
+            raise AutomationStoreError(f"{name} invalide") from exc
+        if not 1 <= result <= 10_000_000:
+            raise AutomationStoreError(f"{name} invalide")
+        return result
+
+    @staticmethod
+    def _public_automation(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "name": str(row["name"]),
+            "kind": str(row["kind"]),
+            "state": str(row["state"]),
+            "interval_seconds": int(row["interval_seconds"]),
+            "next_run_at": int(row["next_run_at"]),
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+
+    def create(
+        self,
+        workspace_id: str,
+        name: str,
+        config: Mapping[str, Any],
+        *,
+        activate: bool = False,
+    ) -> dict[str, Any]:
+        """Create one encrypted 30-minute automation for a workspace."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        title = str(name or "").strip()
+        if not title or len(title) > 160:
+            raise AutomationStoreError("nom invalide")
+        now = int(self._clock())
+        automation_id = str(uuid.uuid4())
+        state = "active" if activate else "draft"
+        database = self._connect()
+        try:
+            database.execute(
+                """INSERT INTO managed_automations(
+                       id,workspace_id,name,kind,state,interval_seconds,config_ciphertext,
+                       next_run_at,created_at,updated_at)
+                   VALUES(?,?,?,?,?,1800,?,?,?,?)""",
+                (
+                    automation_id, workspace, title, "hubspot_called_to_sheets_gmail",
+                    state, self._encrypt(config), now, now, now,
+                ),
+            )
+            row = database.execute(
+                "SELECT * FROM managed_automations WHERE id=?", (automation_id,),
+            ).fetchone()
+            assert row is not None
+            return self._public_automation(row)
+        finally:
+            database.close()
+
+    def list(self, workspace_id: str) -> list[dict[str, Any]]:
+        """List only safe metadata for the authenticated workspace."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        database = self._connect()
+        try:
+            rows = database.execute(
+                """SELECT * FROM managed_automations WHERE workspace_id=?
+                   ORDER BY created_at DESC,id""", (workspace,),
+            ).fetchall()
+            return [self._public_automation(row) for row in rows]
+        finally:
+            database.close()
+
+    def get(self, workspace_id: str, automation_id: str) -> dict[str, Any] | None:
+        """Return safe automation metadata when workspace ownership matches."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        identifier = _opaque(automation_id, "automation_id")
+        database = self._connect()
+        try:
+            row = database.execute(
+                "SELECT * FROM managed_automations WHERE id=? AND workspace_id=?",
+                (identifier, workspace),
+            ).fetchone()
+            return self._public_automation(row) if row is not None else None
+        finally:
+            database.close()
+
+    def private_config(self, workspace_id: str, automation_id: str) -> dict[str, Any]:
+        """Decrypt configuration for the trusted worker/activation boundary only."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        identifier = _opaque(automation_id, "automation_id")
+        database = self._connect()
+        try:
+            row = database.execute(
+                """SELECT config_ciphertext FROM managed_automations
+                   WHERE id=? AND workspace_id=?""", (identifier, workspace),
+            ).fetchone()
+            if row is None:
+                raise LookupError("automatisation introuvable")
+            return self._decrypt(str(row["config_ciphertext"]))
+        finally:
+            database.close()
+
+    def set_state(self, workspace_id: str, automation_id: str, state: str) -> dict[str, Any]:
+        """Activate or pause exactly one workspace-owned automation."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        identifier = _opaque(automation_id, "automation_id")
+        normalized = str(state or "").strip().lower()
+        if normalized not in {"active", "paused"}:
+            raise AutomationStoreError("état invalide")
+        now = int(self._clock())
+        database = self._connect()
+        try:
+            cursor = database.execute(
+                """UPDATE managed_automations SET state=?,updated_at=?,
+                       next_run_at=CASE WHEN ?='active' THEN ? ELSE next_run_at END
+                   WHERE id=? AND workspace_id=?""",
+                (normalized, now, normalized, now, identifier, workspace),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError("automatisation introuvable")
+            row = database.execute(
+                "SELECT * FROM managed_automations WHERE id=?", (identifier,),
+            ).fetchone()
+            assert row is not None
+            return self._public_automation(row)
+        finally:
+            database.close()
+
+    def assert_active(self, workspace_id: str, automation_id: str) -> None:
+        """Fail before a side effect when an operator paused the automation."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        identifier = _opaque(automation_id, "automation_id")
+        database = self._connect()
+        try:
+            row = database.execute(
+                """SELECT state FROM managed_automations
+                   WHERE id=? AND workspace_id=?""", (identifier, workspace),
+            ).fetchone()
+            if row is None:
+                raise LookupError("automatisation introuvable")
+            if str(row["state"]) != "active":
+                raise AutomationStoreError("automation_paused")
+        finally:
+            database.close()
+
+    def claim_due(self, *, lease_seconds: int = 300) -> dict[str, Any] | None:
+        """Atomically lease one due automation and return its decrypted config."""
+        if not 30 <= int(lease_seconds) <= 3600:
+            raise AutomationStoreError("durée de lease invalide")
+        now = int(self._clock())
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                """SELECT * FROM managed_automations
+                   WHERE state='active' AND next_run_at<=?
+                     AND (lease_until IS NULL OR lease_until<=?)
+                   ORDER BY next_run_at,id LIMIT 1""", (now, now),
+            ).fetchone()
+            if row is None:
+                database.execute("COMMIT")
+                return None
+            run_id = str(row["current_run_id"] or "")
+            if run_id:
+                run = database.execute(
+                    "SELECT * FROM managed_runs WHERE id=? AND state='running'", (run_id,),
+                ).fetchone()
+            else:
+                run = None
+            if run is None:
+                run_id = str(uuid.uuid4())
+                database.execute(
+                    """INSERT INTO managed_runs(
+                           id,automation_id,workspace_id,scheduled_for,state,started_at)
+                       VALUES(?,?,?,?,?,?)""",
+                    (run_id, row["id"], row["workspace_id"], row["next_run_at"], "running", now),
+                )
+            database.execute(
+                """UPDATE managed_automations SET lease_until=?,current_run_id=?,updated_at=?
+                   WHERE id=?""", (now + int(lease_seconds), run_id, now, row["id"]),
+            )
+            database.execute("COMMIT")
+            return {
+                "automation_id": str(row["id"]),
+                "workspace_id": str(row["workspace_id"]),
+                "run_id": run_id,
+                "scheduled_for": int(row["next_run_at"]),
+                "config": self._decrypt(str(row["config_ciphertext"])),
+            }
+        except Exception:
+            try:
+                database.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            raise
+        finally:
+            database.close()
+
+    def finish_run(
+        self,
+        workspace_id: str,
+        automation_id: str,
+        run_id: str,
+        *,
+        state: str,
+        error_category: str | None = None,
+        contacts_read: int = 0,
+        rows_upserted: int = 0,
+        emails_sent: int = 0,
+    ) -> None:
+        """Settle a leased run and schedule the next 30-minute slot."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        identifier = _opaque(automation_id, "automation_id")
+        run = _opaque(run_id, "run_id")
+        normalized = str(state or "")
+        if normalized not in _RUN_STATES - {"running"}:
+            raise AutomationStoreError("état final invalide")
+        counts = (contacts_read, rows_upserted, emails_sent)
+        if any(not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 1_000_000
+               for value in counts):
+            raise AutomationStoreError("compteur invalide")
+        category = str(error_category or "")[:80] or None
+        now = int(self._clock())
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                """SELECT a.next_run_at FROM managed_automations a
+                   JOIN managed_runs r ON r.automation_id=a.id
+                   WHERE a.id=? AND a.workspace_id=? AND r.id=? AND r.workspace_id=?
+                     AND r.state='running' AND a.current_run_id=?""",
+                (identifier, workspace, run, workspace, run),
+            ).fetchone()
+            if row is None:
+                raise LookupError("run actif introuvable")
+            next_run = int(row["next_run_at"])
+            while next_run <= now:
+                next_run += 1800
+            database.execute(
+                """UPDATE managed_runs SET state=?,finished_at=?,error_category=?,
+                       contacts_read=?,rows_upserted=?,emails_sent=? WHERE id=?""",
+                (normalized, now, category, *counts, run),
+            )
+            database.execute(
+                """UPDATE managed_automations SET next_run_at=?,lease_until=NULL,
+                       current_run_id=NULL,updated_at=? WHERE id=?""",
+                (next_run, now, identifier),
+            )
+            database.execute("COMMIT")
+        except Exception:
+            try:
+                database.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            raise
+        finally:
+            database.close()
+
+    def contact_is_current(
+        self, automation_id: str, contact_id: str, source_version: str,
+    ) -> bool:
+        """Check an HMAC-only contact/version marker."""
+        identifier = _opaque(automation_id, "automation_id")
+        contact = self._digest("contact", identifier, str(contact_id))
+        version = self._digest("version", identifier, str(source_version))
+        database = self._connect()
+        try:
+            row = database.execute(
+                """SELECT version_digest FROM managed_processed_contacts
+                   WHERE automation_id=? AND contact_digest=?""", (identifier, contact),
+            ).fetchone()
+            return row is not None and hmac.compare_digest(str(row["version_digest"]), version)
+        finally:
+            database.close()
+
+    def mark_contact_processed(
+        self, automation_id: str, contact_id: str, source_version: str,
+    ) -> None:
+        """Persist an HMAC-only marker after a successful idempotent upsert."""
+        identifier = _opaque(automation_id, "automation_id")
+        contact = self._digest("contact", identifier, str(contact_id))
+        version = self._digest("version", identifier, str(source_version))
+        database = self._connect()
+        try:
+            database.execute(
+                """INSERT INTO managed_processed_contacts(
+                       automation_id,contact_digest,version_digest,processed_at)
+                   VALUES(?,?,?,?)
+                   ON CONFLICT(automation_id,contact_digest) DO UPDATE SET
+                     version_digest=excluded.version_digest,
+                     processed_at=excluded.processed_at""",
+                (identifier, contact, version, int(self._clock())),
+            )
+        finally:
+            database.close()
+
+    def prepare_outbox(self, automation_id: str, business_key: str) -> str | None:
+        """Reserve one irreversible notification; existing keys are never retried."""
+        identifier = _opaque(automation_id, "automation_id")
+        digest = self._digest("outbox", identifier, str(business_key))
+        now = int(self._clock())
+        database = self._connect()
+        try:
+            cursor = database.execute(
+                """INSERT OR IGNORE INTO managed_outbox(
+                       automation_id,effect_digest,state,created_at,updated_at)
+                   VALUES(?,?,'in_flight',?,?)""", (identifier, digest, now, now),
+            )
+            return digest if cursor.rowcount == 1 else None
+        finally:
+            database.close()
+
+    def settle_outbox(self, automation_id: str, effect_digest: str, *, sent: bool) -> None:
+        """Mark a prepared notification sent or ambiguous; neither state retries."""
+        identifier = _opaque(automation_id, "automation_id")
+        digest = str(effect_digest or "")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise AutomationStoreError("outbox invalide")
+        database = self._connect()
+        try:
+            cursor = database.execute(
+                """UPDATE managed_outbox SET state=?,updated_at=?
+                   WHERE automation_id=? AND effect_digest=? AND state='in_flight'""",
+                ("sent" if sent else "unknown", int(self._clock()), identifier, digest),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError("outbox introuvable")
+        finally:
+            database.close()
+
+    def reserve_provider_action(self, workspace_id: str) -> dict[str, int | str]:
+        """Atomically consume one provider action under global and tenant caps.
+
+        A reservation is intentionally not refunded: a timed-out upstream call
+        may already have consumed a Pipedream credit.
+        """
+        workspace = _opaque(workspace_id, "workspace_id")
+        global_limit = self._positive_limit(
+            self._env.get("FLUXO_PIPEDREAM_MONTHLY_ACTION_LIMIT"), 9_000,
+            "limite Pipedream globale",
+        )
+        workspace_limit = self._positive_limit(
+            self._env.get("FLUXO_PIPEDREAM_WORKSPACE_ACTION_LIMIT"), 2_000,
+            "limite Pipedream workspace",
+        )
+        now = int(self._clock())
+        period = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m")
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            total = int(database.execute(
+                "SELECT COALESCE(SUM(actions),0) FROM managed_provider_usage WHERE period=?",
+                (period,),
+            ).fetchone()[0])
+            row = database.execute(
+                """SELECT actions FROM managed_provider_usage
+                   WHERE period=? AND workspace_id=?""", (period, workspace),
+            ).fetchone()
+            current = int(row["actions"]) if row is not None else 0
+            if total >= global_limit:
+                raise AutomationStoreError("provider_global_budget_exhausted")
+            if current >= workspace_limit:
+                raise AutomationStoreError("provider_workspace_budget_exhausted")
+            database.execute(
+                """INSERT INTO managed_provider_usage(period,workspace_id,actions,updated_at)
+                   VALUES(?,?,1,?) ON CONFLICT(period,workspace_id) DO UPDATE SET
+                     actions=actions+1,updated_at=excluded.updated_at""",
+                (period, workspace, now),
+            )
+            database.execute("COMMIT")
+            return {
+                "period": period,
+                "global_remaining": global_limit - total - 1,
+                "workspace_remaining": workspace_limit - current - 1,
+            }
+        except Exception:
+            try:
+                database.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            raise
+        finally:
+            database.close()
+
+    def list_runs(self, workspace_id: str, automation_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Return safe run telemetry scoped to one workspace and automation."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        identifier = _opaque(automation_id, "automation_id")
+        bounded = min(max(int(limit), 1), 100)
+        database = self._connect()
+        try:
+            rows = database.execute(
+                """SELECT r.id,r.scheduled_for,r.state,r.started_at,r.finished_at,
+                          r.error_category,r.contacts_read,r.rows_upserted,r.emails_sent
+                   FROM managed_runs r JOIN managed_automations a ON a.id=r.automation_id
+                   WHERE r.automation_id=? AND r.workspace_id=? AND a.workspace_id=?
+                   ORDER BY r.started_at DESC,r.id LIMIT ?""",
+                (identifier, workspace, workspace, bounded),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            database.close()

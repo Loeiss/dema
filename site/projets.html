@@ -228,6 +228,7 @@ function renderMain(){
         +'<button class="primary" onclick="startFromHome()">Créer</button></span></div>'
     +'</div>'
     +(buildBanner ? '<div class="sect-h">Automatisation en cours de création</div><div class="card-grid" style="margin-bottom:24px">'+buildBanner+'</div>' : '')
+    +'<div class="sect-h">Automatisations gérées par Fluxo</div><div id="managedAutomations" class="card" style="margin-bottom:24px"><span class="small">Chargement…</span></div>'
     +(all.length
       ? '<div class="sect-h">Reprendre une automatisation</div><div class="card-grid">'+recent+'</div>'
         +(all.length>6?'<p class="small" style="margin-top:14px">'+all.length+' au total, toutes dans le panneau de gauche.</p>':'')
@@ -235,6 +236,67 @@ function renderMain(){
   // brancher le micro sur le champ dicté (rendu dynamique -> on l'attache après coup)
   const mb=document.querySelector('[data-voice="homeAsk"]');
   if(mb && window.fluxoAttachVoice) window.fluxoAttachVoice(mb, document.getElementById('homeAsk'));
+  loadManagedAutomations();
+}
+
+async function managedApi(path, body={}){
+  const response=await fetch('/api/automations/pipedream/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await response.json().catch(()=>({error:'Réponse serveur invalide'}));
+  if(!response.ok) throw new Error(data.error||'Opération indisponible');
+  return data;
+}
+async function loadManagedAutomations(){
+  const host=document.getElementById('managedAutomations'); if(!host) return;
+  try{
+    const data=await managedApi('list'); const items=data.automations||[];
+    host.innerHTML=(items.length?items.map(a=>{
+      const active=a.state==='active'; const status=active?'Active':(a.state==='paused'?'En pause':'Brouillon');
+      return '<div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)">'
+        +'<div class="ic">↻</div><div style="flex:1"><b>'+esc(a.name||'Automatisation gérée')+'</b>'
+        +'<div class="small">Toutes les 30 minutes · '+esc(status)+'</div></div>'
+        +'<button class="secondary" style="padding:7px 12px" onclick="setManagedState(\''+esc(a.id)+'\',\''+(active?'paused':'active')+'\')">'+(active?'Mettre en pause':'Activer')+'</button>'
+        +'<button class="ghost" style="padding:7px 12px" onclick="showManagedRuns(\''+esc(a.id)+'\')">Historique</button></div>';
+    }).join(''):'<p class="small">Aucune automatisation gérée pour l’instant.</p>')
+      +'<details style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Créer le suivi HubSpot → Google Sheets → Gmail</summary>'
+      +'<p class="small">Fluxo cherche les contacts « Appelé », met à jour la feuille sans doublon et envoie un récapitulatif seulement si quelque chose a changé.</p>'
+      +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">'
+      +'<input id="managedName" placeholder="Nom de l’automatisation" value="Suivi des prospects appelés">'
+      +'<input id="managedRecipient" type="email" placeholder="Email du récapitulatif">'
+      +'<input id="managedSheet" placeholder="Identifiant de la feuille Google Sheets">'
+      +'<input id="managedWorksheet" type="number" min="0" value="0" placeholder="ID de l’onglet">'
+      +'<input id="managedProperty" value="hs_call_status" placeholder="Propriété HubSpot du statut">'
+      +'<input id="managedValue" value="Appelé" placeholder="Valeur recherchée"></div>'
+      +'<button class="primary" style="margin-top:12px" onclick="createManagedAutomation()">Créer le brouillon</button>'
+      +'<div id="managedMessage" class="small" style="margin-top:8px"></div></details>';
+  }catch(error){ host.innerHTML='<p class="small" style="color:#b42318">'+esc(error.message)+'</p>'; }
+}
+async function createManagedAutomation(){
+  const message=document.getElementById('managedMessage');
+  try{
+    await managedApi('create',{name:document.getElementById('managedName').value,config:{
+      status_property:document.getElementById('managedProperty').value,
+      status_value:document.getElementById('managedValue').value,
+      sheet_id:document.getElementById('managedSheet').value,
+      worksheet_id:Number(document.getElementById('managedWorksheet').value),
+      recipient:document.getElementById('managedRecipient').value
+    }});
+    if(message) message.textContent='Brouillon créé. Connectez HubSpot, Google Sheets et Gmail, puis cliquez sur Activer.';
+    await loadManagedAutomations();
+  }catch(error){ if(message) message.textContent=error.message; else toast(error.message); }
+}
+async function setManagedState(id,state){
+  try{ await managedApi('state',{automation_id:id,state}); await loadManagedAutomations(); }
+  catch(error){ toast(error.message); }
+}
+async function showManagedRuns(id){
+  try{
+    const data=await managedApi('runs',{automation_id:id}); const items=data.runs||[];
+    const summary=items.length?items.slice(0,8).map(r=>{
+      const when=new Date(Number(r.started_at||0)*1000).toLocaleString('fr-FR');
+      return when+' · '+(r.state==='succeeded'?'réussie':'échouée')+' · '+Number(r.rows_upserted||0)+' mise(s) à jour';
+    }).join('\n'):'Aucune exécution pour l’instant.';
+    alert(summary);
+  }catch(error){ toast(error.message); }
 }
 
 // ── Renommer une automatisation depuis la page de détail (édition en place) ──

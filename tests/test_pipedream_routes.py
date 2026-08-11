@@ -57,6 +57,42 @@ class FakeProvider:
     def delete_account(self, workspace_id, account_id):
         self.deleted.append((workspace_id, account_id))
 
+    def resolve_account(self, workspace_id, app, requested_ref=None):
+        self.workspaces.append((workspace_id, app, requested_ref))
+        return {"id": requested_ref or f"apn_owned_{app}", "app": app, "healthy": True}
+
+
+class FakeAutomationStore:
+    def __init__(self):
+        self.calls = []
+        self.config = {
+            "status_property": "hs_call_status", "status_value": "Appelé",
+            "sheet_id": "sheet_identifier_123", "worksheet_id": 0,
+            "recipient": "pilot@example.test", "key_column": "A",
+            "hubspot_account_ref": None, "google_sheets_account_ref": None,
+            "gmail_account_ref": None, "max_pages": 3,
+        }
+
+    def create(self, workspace_id, name, config, activate=False):
+        self.calls.append(("create", workspace_id, name, config, activate))
+        return {"id": "automation-a", "name": name, "state": "draft"}
+
+    def list(self, workspace_id):
+        self.calls.append(("list", workspace_id))
+        return [{"id": "automation-a", "name": "Suivi", "state": "draft"}]
+
+    def private_config(self, workspace_id, automation_id):
+        self.calls.append(("private", workspace_id, automation_id))
+        return dict(self.config)
+
+    def set_state(self, workspace_id, automation_id, state):
+        self.calls.append(("state", workspace_id, automation_id, state))
+        return {"id": automation_id, "name": "Suivi", "state": state}
+
+    def list_runs(self, workspace_id, automation_id):
+        self.calls.append(("runs", workspace_id, automation_id))
+        return []
+
 
 def _serve(srv):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.H)
@@ -196,3 +232,91 @@ def test_connect_route_requires_a_valid_explicit_app(monkeypatch):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_managed_automation_routes_are_session_scoped_and_activation_is_gated(monkeypatch):
+    srv = _server()
+    store = FakeAutomationStore()
+    provider = FakeProvider()
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_automation_store", lambda: store)
+    monkeypatch.setattr(srv, "_pipedream_provider", lambda: provider)
+    monkeypatch.setattr(srv, "pipedream_public_status", lambda: {
+        "ready": True, "environment": "development", "mode": "managed_auth",
+        "writes_ready": False,
+    })
+    monkeypatch.setattr(srv, "_managed_pipedream_runtime_ready", lambda: False)
+    httpd, base = _serve(srv)
+    try:
+        config = dict(store.config)
+        status, headers, result = _post(base, "/api/automations/pipedream/create", {
+            "workspace_id": "workspace-attacker", "name": "Suivi appels", "config": config,
+        })
+        assert status == 200 and result["automation"]["state"] == "draft"
+        assert headers["Cache-Control"] == "no-store"
+        assert store.calls[0][1] == "workspace-a"
+
+        status, _headers, result = _post(base, "/api/automations/pipedream/list", {
+            "workspace_id": "workspace-attacker",
+        })
+        assert status == 200 and len(result["automations"]) == 1
+        assert store.calls[-1] == ("list", "workspace-a")
+
+        status, _headers, result = _post(base, "/api/automations/pipedream/state", {
+            "automation_id": "automation-a", "state": "active",
+        })
+        assert status == 409
+        assert "production" in result["error"]
+        assert not any(call[0] == "state" for call in store.calls)
+
+        monkeypatch.setattr(srv, "pipedream_public_status", lambda: {
+            "ready": True, "environment": "production", "mode": "managed_auth",
+            "writes_ready": True,
+        })
+        monkeypatch.setattr(srv, "_managed_pipedream_runtime_ready", lambda: True)
+        status, _headers, result = _post(base, "/api/automations/pipedream/state", {
+            "automation_id": "automation-a", "state": "active",
+        })
+        assert status == 200 and result["automation"]["state"] == "active"
+        assert ("state", "workspace-a", "automation-a", "active") in store.calls
+        resolved = [entry for entry in provider.workspaces if isinstance(entry, tuple)
+                    and len(entry) == 3]
+        assert {entry[1] for entry in resolved} == {"hubspot", "google_sheets", "gmail"}
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_managed_automation_create_rejects_unknown_config_fields(monkeypatch):
+    srv = _server()
+    store = FakeAutomationStore()
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_automation_store", lambda: store)
+    httpd, base = _serve(srv)
+    try:
+        config = dict(store.config)
+        config["provider_token"] = "attacker-value"
+        status, headers, result = _post(
+            base, "/api/automations/pipedream/create", {"config": config},
+        )
+        assert status == 400
+        assert headers["Cache-Control"] == "no-store"
+        assert result == {"ok": False, "error": "configuration d’automatisation invalide"}
+        assert store.calls == []
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_managed_runtime_readiness_requires_all_exact_contracts(monkeypatch):
+    srv = _server()
+    monkeypatch.setattr(srv, "pipedream_public_status", lambda: {"writes_ready": True})
+    monkeypatch.setenv("FLUXO_AUTOMATION_ENCRYPTION_KEY", "configured-server-side")
+    monkeypatch.setenv("PIPEDREAM_READ_ACTIONS", "hubspot-search-crm@1.1.11")
+    monkeypatch.setenv(
+        "PIPEDREAM_WRITE_ACTIONS",
+        "google_sheets-upsert-row@0.1.20,gmail-send-email@0.3.2",
+    )
+    assert srv._managed_pipedream_runtime_ready() is True
+    monkeypatch.setenv("PIPEDREAM_WRITE_ACTIONS", "google_sheets-upsert-row@0.1.20")
+    assert srv._managed_pipedream_runtime_ready() is False

@@ -141,6 +141,8 @@ from intake import (CONNECT_JSON_PROMPT, FREE_TEXT_RULE, MODIFY_Q_PROMPT,  # noq
 from model_routing import assess_workflow_difficulty  # noqa: E402
 from runtime_selector import (default_runtime_profiles, parse_action_contracts,  # noqa: E402
                               planning_payload as runtime_planning_payload)
+from action_catalog import action_contracts_by_effect  # noqa: E402
+from automation_ir import Effect  # noqa: E402
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -160,9 +162,14 @@ from billing import (BillingError, InsufficientCredits, credit_status,  # noqa: 
                      settle_credits)
 from integrations.pipedream import (PipedreamProvider,  # noqa: E402
                                     public_status as pipedream_public_status)
+from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E402
+from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
+                               ManagedRuntimeError, PipedreamRuntimeWorker)
 
 
 _PIPEDREAM_PROVIDER: PipedreamProvider | None = None
+_AUTOMATION_STORE: AutomationStore | None = None
+_PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
 _PIPEDREAM_ACCOUNT_ID = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
 _PIPEDREAM_APP_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 # Fluxo exposes only this reviewed pilot subset, regardless of the much larger
@@ -191,6 +198,68 @@ def _pipedream_provider() -> PipedreamProvider:
     if _PIPEDREAM_PROVIDER is None:
         _PIPEDREAM_PROVIDER = PipedreamProvider.from_env()
     return _PIPEDREAM_PROVIDER
+
+
+def _automation_store() -> AutomationStore:
+    """Return the encrypted process-local automation repository."""
+    global _AUTOMATION_STORE
+    if _AUTOMATION_STORE is None:
+        _AUTOMATION_STORE = AutomationStore()
+    return _AUTOMATION_STORE
+
+
+def _validate_managed_pipedream_accounts(
+    workspace_id: str, config: CalledContactsConfig,
+) -> None:
+    """Resolve all three accounts server-side before activation."""
+    provider = _pipedream_provider()
+    provider.resolve_account(workspace_id, "hubspot", config.hubspot_account_ref)
+    provider.resolve_account(
+        workspace_id, "google_sheets", config.google_sheets_account_ref,
+    )
+    provider.resolve_account(workspace_id, "gmail", config.gmail_account_ref)
+
+
+def _managed_pipedream_runtime_ready() -> bool:
+    """Require every exact action contract, not merely one allowed write."""
+    status = pipedream_public_status()
+    if status.get("writes_ready") is not True:
+        return False
+    try:
+        reads = parse_action_contracts(os.environ.get("PIPEDREAM_READ_ACTIONS", ""))
+        writes = parse_action_contracts(os.environ.get("PIPEDREAM_WRITE_ACTIONS", ""))
+    except ValueError:
+        return False
+    return (
+        action_contracts_by_effect(Effect.READ) <= reads
+        and action_contracts_by_effect(Effect.WRITE) <= writes
+        and bool(str(os.environ.get("FLUXO_AUTOMATION_ENCRYPTION_KEY") or "").strip())
+    )
+
+
+def _start_pipedream_runtime_worker() -> PipedreamRuntimeWorker | None:
+    """Start production writes only after every independent gate is ready."""
+    global _PIPEDREAM_RUNTIME_WORKER
+    enabled = str(os.environ.get("FLUXO_PIPEDREAM_WORKER") or "").lower() in {
+        "1", "true", "yes",
+    }
+    if not enabled:
+        return None
+    if not _managed_pipedream_runtime_ready():
+        raise SystemExit(
+            "Worker Pipedream refusé : environnement production, actions write exactes "
+            "et FLUXO_PIPEDREAM_WRITES_ENABLED=1 sont requis."
+        )
+    store = _automation_store()
+    runner = CalledContactsRunner(_pipedream_provider(), store, execution_mode="production")
+    worker = PipedreamRuntimeWorker(
+        store,
+        runner,
+        poll_seconds=float(os.environ.get("FLUXO_PIPEDREAM_POLL_SECONDS") or "2"),
+    )
+    worker.start()
+    _PIPEDREAM_RUNTIME_WORKER = worker
+    return worker
 
 
 def _build_runtime_plan(checklist: dict, client_n8n: dict | None) -> dict:
@@ -9529,6 +9598,7 @@ class H(BaseHTTPRequestHandler):
                     "configured": bool(status.get("ready")),
                     "environment": status.get("environment"),
                     "mode": status.get("mode"),
+                    "writes_ready": _managed_pipedream_runtime_ready(),
                     "pilot_apps": list(_PIPEDREAM_PILOT_APPS),
                 }, headers={"Cache-Control": "no-store"})
             elif p == "/api/integrations/pipedream/connect":
@@ -9609,6 +9679,74 @@ class H(BaseHTTPRequestHandler):
                                code=502, headers={"Cache-Control": "no-store"})
                     return
                 self._send({"ok": True}, headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/pipedream/create":
+                try:
+                    config = CalledContactsConfig.from_mapping(body.get("config") or {})
+                    created = _automation_store().create(
+                        session["workspace_id"],
+                        str(body.get("name") or "Suivi HubSpot vers Sheets"),
+                        config.to_encrypted_mapping(),
+                        activate=False,
+                    )
+                except (AutomationStoreError, ManagedRuntimeError):
+                    self._send({"ok": False, "error": "configuration d’automatisation invalide"},
+                               code=400, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "automation": created},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/pipedream/list":
+                try:
+                    automations = _automation_store().list(session["workspace_id"])
+                except AutomationStoreError:
+                    self._send({"ok": False, "error": "stockage des automatisations indisponible"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "automations": automations},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/pipedream/state":
+                automation_id = str(body.get("automation_id") or "")
+                state = str(body.get("state") or "").lower()
+                try:
+                    store = _automation_store()
+                    if state == "active":
+                        if not _managed_pipedream_runtime_ready():
+                            self._send({
+                                "ok": False,
+                                "error": "exécution Pipedream de production non activée",
+                            }, code=409, headers={"Cache-Control": "no-store"})
+                            return
+                        config = CalledContactsConfig.from_mapping(
+                            store.private_config(session["workspace_id"], automation_id),
+                        )
+                        _validate_managed_pipedream_accounts(session["workspace_id"], config)
+                    automation = store.set_state(
+                        session["workspace_id"], automation_id, state,
+                    )
+                except LookupError:
+                    self._send({"ok": False, "error": "automatisation introuvable"},
+                               code=404, headers={"Cache-Control": "no-store"})
+                    return
+                except (AutomationStoreError, ManagedRuntimeError, ValueError):
+                    self._send({"ok": False, "error": "demande d’état invalide"},
+                               code=400, headers={"Cache-Control": "no-store"})
+                    return
+                except Exception:  # noqa: BLE001 - provider output may contain customer data
+                    self._send({"ok": False, "error": "comptes requis indisponibles"},
+                               code=409, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "automation": automation},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/pipedream/runs":
+                try:
+                    runs = _automation_store().list_runs(
+                        session["workspace_id"], str(body.get("automation_id") or ""),
+                    )
+                except AutomationStoreError:
+                    self._send({"ok": False, "error": "identifiant invalide"},
+                               code=400, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "runs": runs},
+                           headers={"Cache-Control": "no-store"})
             elif p == "/api/managed-n8n-status":
                 self._send(managed_n8n_public_status(session["workspace_id"]))
             elif p == "/api/oauth/google/sync-n8n":
@@ -10131,5 +10269,10 @@ if __name__ == "__main__":
     # 127.0.0.1 par défaut : en production on reste DERRIÈRE nginx (jamais exposé en direct).
     # Mettre FLUXO_HOST=0.0.0.0 seulement si vraiment nécessaire (déconseillé).
     host = os.environ.get("FLUXO_HOST", "127.0.0.1")
+    worker = _start_pipedream_runtime_worker()
     print(f"Fluxo sur http://{host}:{port}", flush=True)
-    ThreadingHTTPServer((host, port), H).serve_forever()
+    try:
+        ThreadingHTTPServer((host, port), H).serve_forever()
+    finally:
+        if worker is not None:
+            worker.stop()
