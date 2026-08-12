@@ -35,6 +35,7 @@ class ExecutionMode(str, Enum):
 class ActionProvider(Protocol):
     def effect_for_action(self, component_key: str, component_version: str) -> str | None: ...
     def action_is_idempotent(self, component_key: str, component_version: str) -> bool: ...
+    def action_delivery_semantics(self, component_key: str, component_version: str) -> str | None: ...
     def execute_action(self, workspace_id: str, component_key: str, component_version: str,
                        account_ref: str | None, inputs: Mapping[str, Any]) -> Any: ...
 
@@ -212,8 +213,15 @@ class ManagedGraphExecutor:
             return {"captured": True, "effect": step.effect.value}
         reservation = None
         if step.effect is Effect.WRITE:
-            if not step.idempotency_key or not provider.action_is_idempotent(step.component_key, step.component_version):
-                raise ManagedExecutionError("write_not_idempotent")
+            semantics_reader = getattr(provider, "action_delivery_semantics", None)
+            semantics = semantics_reader(step.component_key, step.component_version) \
+                if semantics_reader else (
+                    "idempotent" if provider.action_is_idempotent(
+                        step.component_key, step.component_version,
+                    ) else None
+                )
+            if not step.idempotency_key or semantics not in {"idempotent", "at_most_once"}:
+                raise ManagedExecutionError("write_delivery_not_certified")
             if self.ledger is None:
                 raise ManagedExecutionError("idempotency_ledger_required")
             fingerprint = hashlib.sha256(json.dumps(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 import sys
 
 from cryptography.fernet import Fernet
@@ -23,7 +24,8 @@ from integrations.composio import ComposioProvider  # noqa: E402
 from integrations.oomol import OOMOLProvider  # noqa: E402
 
 
-def _contract(provider="composio", *, effect=Effect.READ, idempotent=False):
+def _contract(provider="composio", *, effect=Effect.READ, idempotent=False,
+              delivery_semantics="none"):
     return ManagedActionContract(
         provider=provider, operation="gmail.read_profile", app="gmail",
         component_key="gmail.profile", component_version="1.0.0",
@@ -31,6 +33,7 @@ def _contract(provider="composio", *, effect=Effect.READ, idempotent=False):
         provider_version="20260101_00" if provider == "composio" else "schema-7f12",
         effect=effect, allowed_inputs=frozenset({"value"}),
         required_inputs=frozenset({"value"}), idempotent=idempotent,
+        delivery_semantics=delivery_semantics,
     )
 
 
@@ -54,6 +57,19 @@ def test_catalog_file_requires_private_mode_and_exact_contract(tmp_path):
         raise AssertionError("world-readable manifest accepted")
 
 
+def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp_path):
+    installed = tmp_path / "managed-actions.json"
+    shutil.copyfile(
+        ROOT / "config" / "managed-actions.composio.pilot.json.example", installed,
+    )
+    installed.chmod(0o600)
+    catalog = ManagedActionCatalog.from_file(installed)
+    assert len(catalog) == 3
+    assert catalog.require(
+        "composio", "gmail.send_email", "1.0.0",
+    ).write_delivery_semantics == "at_most_once"
+
+
 def test_managed_compiler_injects_server_account_and_preserves_dataflow():
     catalog = ManagedActionCatalog([_contract()])
     compiler = ManagedProviderCompiler(
@@ -72,11 +88,13 @@ def test_managed_compiler_injects_server_account_and_preserves_dataflow():
 
 
 class FakeProvider:
-    def __init__(self, effect="read", idempotent=False):
-        self.effect, self.idempotent, self.calls = effect, idempotent, []
+    def __init__(self, effect="read", idempotent=False, delivery_semantics=None):
+        self.effect, self.idempotent = effect, idempotent
+        self.delivery_semantics, self.calls = delivery_semantics, []
 
     def effect_for_action(self, key, version): return self.effect
     def action_is_idempotent(self, key, version): return self.idempotent
+    def action_delivery_semantics(self, key, version): return self.delivery_semantics
     def execute_action(self, workspace, key, version, account, inputs):
         self.calls.append((workspace, account, dict(inputs)))
         return {"items": inputs.get("value", [])}
@@ -119,7 +137,7 @@ def test_dataflow_condition_foreach_and_production_idempotence():
                        "op": "eq", "right": 1}, idempotency_key="upsert",
         ),
     ))
-    writer, ledger = FakeProvider("write", True), MemoryLedger()
+    writer, ledger = FakeProvider("write", True, "idempotent"), MemoryLedger()
     result = ManagedGraphExecutor(
         {"composio": read, "writer": writer}, workspace_id="workspace-a",
         automation_id="auto-a", mode=ExecutionMode.PRODUCTION, ledger=ledger,
@@ -131,6 +149,36 @@ def test_dataflow_condition_foreach_and_production_idempotence():
         automation_id="auto-a", mode=ExecutionMode.PRODUCTION, ledger=ledger,
     ).execute(automation)
     assert again.status == "succeeded" and len(writer.calls) == 2
+
+
+def test_at_most_once_write_is_allowed_but_ambiguous_call_never_retries():
+    step = AutomationStep(
+        step_id="notify", kind=StepKind.INTEGRATION_ACTION, effect=Effect.WRITE,
+        provider="gmail", component_key="gmail.send", component_version="1.0.0",
+        account_ref="gmail-owned", inputs={"value": "message"},
+        idempotency_key="contact-42:summary-v1",
+    )
+    graph = AutomationIR(build_id="mail-graph", steps=(step,))
+    provider, ledger = FakeProvider("write", False, "at_most_once"), MemoryLedger()
+    first = ManagedGraphExecutor(
+        {"gmail": provider}, workspace_id="workspace-a", automation_id="auto-mail",
+        mode=ExecutionMode.PRODUCTION, ledger=ledger,
+    ).execute(graph)
+    assert first.status == "succeeded" and len(provider.calls) == 1
+    second = ManagedGraphExecutor(
+        {"gmail": provider}, workspace_id="workspace-a", automation_id="auto-mail",
+        mode=ExecutionMode.PRODUCTION, ledger=ledger,
+    ).execute(graph)
+    assert second.status == "succeeded" and len(provider.calls) == 1
+
+
+def test_catalog_rejects_delivery_semantics_on_read_action():
+    try:
+        _contract(delivery_semantics="at_most_once")
+    except ManagedCatalogError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("read action accepted write delivery semantics")
 
 
 def test_graph_store_worker_leases_recovers_and_persists_no_raw_output(tmp_path):

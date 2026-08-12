@@ -1,6 +1,6 @@
 # Coffres OAuth managés de Fluxo
 
-État vérifié le 11 août 2026.
+État vérifié le 12 août 2026.
 
 Fluxo peut désormais présenter trois coffres interchangeables dans **Mon profil → Mes informations** :
 
@@ -39,8 +39,31 @@ FLUXO_MANAGED_RUNTIME_WORKER=0
 Le manifeste doit être un fichier régulier en mode `0600`. Il contient les
 contrats opérateur (`provider`, `operation`, `app`, `component_key`,
 `component_version`, `provider_action`, `provider_version`, `effect`, arguments
-autorisés/requis et idempotence). La découverte fournisseur ne certifie jamais
-automatiquement une action.
+autorisés/requis et sémantique de livraison). Une écriture peut être certifiée
+`idempotent` (retry sûr) ou `at_most_once` (un seul appel fournisseur ; tout
+résultat ambigu bloque définitivement le retry). La découverte fournisseur ne
+certifie jamais automatiquement une action.
+
+Un exemple sans secret est versionné dans
+`config/managed-actions.composio.pilot.json.example`. Copiez-le hors du dépôt,
+placez la copie en mode `0600`, puis pointez
+`FLUXO_MANAGED_ACTION_CATALOG` vers cette copie privée.
+
+## Tranche verticale certifiée
+
+Le 12 août 2026, la tranche Composio suivante a été exécutée avec trois comptes
+distincts rattachés au même workspace Fluxo :
+
+- `HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA@20260721_00` : lecture réelle réussie ;
+- `GOOGLESHEETS_UPSERT_ROWS@20260812_00` : deux appels avec la même clé ont
+  produit exactement une ligne dans une feuille de certification ;
+- `GMAIL_SEND_EMAIL@20260721_00` : un email réel vers le compte pilote, puis un
+  second passage dédupliqué avant l'appel fournisseur.
+
+Cette preuve certifie les trois contrats et la barrière `at_most_once`. Elle ne
+certifie pas encore le générateur universel ni le worker de production, qui
+reste désactivé tant que la compilation complète des demandes vers l'IR managée
+n'est pas branchée au parcours client.
 
 La couche générique gère maintenant les horaires, DAG, références de sorties,
 conditions, boucles bornées, sandbox sans écriture, outbox idempotente, leases

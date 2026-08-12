@@ -302,6 +302,15 @@ class ComposioProvider:
         except ManagedCatalogError:
             return False
 
+    def action_delivery_semantics(self, component_key: str, component_version: str) -> str | None:
+        """Return the reviewed retry contract without pretending sends are idempotent."""
+        try:
+            return self._catalog.require(
+                "composio", component_key, component_version,
+            ).write_delivery_semantics
+        except ManagedCatalogError:
+            return None
+
     def execute_action(
         self, workspace_id: str, component_key: str, component_version: str,
         account_ref: str | None, inputs: Mapping[str, Any],

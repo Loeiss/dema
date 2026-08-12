@@ -306,6 +306,15 @@ class OOMOLProvider:
         except ManagedCatalogError:
             return False
 
+    def action_delivery_semantics(self, component_key: str, component_version: str) -> str | None:
+        """Return the operator-reviewed retry contract for this write."""
+        try:
+            return self._catalog.require(
+                "oomol", component_key, component_version,
+            ).write_delivery_semantics
+        except ManagedCatalogError:
+            return None
+
     def execute_action(
         self, workspace_id: str, component_key: str, component_version: str,
         account_ref: str | None, inputs: Mapping[str, Any],

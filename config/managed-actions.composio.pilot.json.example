@@ -1,0 +1,41 @@
+[
+  {
+    "provider": "composio",
+    "operation": "hubspot.search_contacts",
+    "app": "hubspot",
+    "component_key": "hubspot.search_contacts",
+    "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA",
+    "provider_version": "20260721_00",
+    "effect": "read",
+    "allowed_inputs": ["after", "custom_properties", "filterGroups", "limit", "properties", "query", "sorts"],
+    "required_inputs": ["limit"]
+  },
+  {
+    "provider": "composio",
+    "operation": "google_sheets.upsert_rows",
+    "app": "google_sheets",
+    "component_key": "google_sheets.upsert_rows",
+    "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_UPSERT_ROWS",
+    "provider_version": "20260812_00",
+    "effect": "write",
+    "allowed_inputs": ["headers", "keyColumn", "rows", "sheetName", "spreadsheetId", "strictMode", "tableStart"],
+    "required_inputs": ["keyColumn", "rows", "sheetName", "spreadsheetId"],
+    "idempotent": true,
+    "delivery_semantics": "idempotent"
+  },
+  {
+    "provider": "composio",
+    "operation": "gmail.send_email",
+    "app": "gmail",
+    "component_key": "gmail.send_email",
+    "component_version": "1.0.0",
+    "provider_action": "GMAIL_SEND_EMAIL",
+    "provider_version": "20260721_00",
+    "effect": "write",
+    "allowed_inputs": ["bcc", "body", "cc", "extra_recipients", "from_email", "is_html", "recipient_email", "subject", "user_id"],
+    "required_inputs": ["body", "recipient_email", "subject"],
+    "delivery_semantics": "at_most_once"
+  }
+]

@@ -27,6 +27,7 @@ class ManagedCatalogError(ValueError):
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,180}$")
 _VERSION = re.compile(r"^(?:\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?|\d{8}_\d{2})$")
 _PROVIDERS = {"composio", "oomol", "pipedream"}
+_DELIVERY_SEMANTICS = {"none", "idempotent", "at_most_once"}
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,7 @@ class ManagedActionContract:
     allowed_inputs: frozenset[str]
     required_inputs: frozenset[str]
     idempotent: bool = False
+    delivery_semantics: str = "none"
 
     def __post_init__(self) -> None:
         provider = str(self.provider).lower()
@@ -64,6 +66,21 @@ class ManagedActionContract:
             raise ManagedCatalogError("contrat d'inputs invalide")
         object.__setattr__(self, "allowed_inputs", allowed)
         object.__setattr__(self, "required_inputs", required)
+        semantics = str(self.delivery_semantics or "none").strip().lower()
+        if self.idempotent:
+            if semantics not in {"none", "idempotent"}:
+                raise ManagedCatalogError("sémantique de livraison contradictoire")
+            semantics = "idempotent"
+        if semantics not in _DELIVERY_SEMANTICS:
+            raise ManagedCatalogError("sémantique de livraison invalide")
+        if self.effect is not Effect.WRITE and semantics != "none":
+            raise ManagedCatalogError("sémantique de livraison réservée aux écritures")
+        object.__setattr__(self, "delivery_semantics", semantics)
+
+    @property
+    def write_delivery_semantics(self) -> str:
+        """Return the reviewed retry contract for a write action."""
+        return self.delivery_semantics
 
     def validate_inputs(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Detach JSON values and reject unknown or missing arguments."""
@@ -129,5 +146,6 @@ class ManagedActionCatalog:
                 allowed_inputs=frozenset(row.get("allowed_inputs") or ()),
                 required_inputs=frozenset(row.get("required_inputs") or ()),
                 idempotent=row.get("idempotent") is True,
+                delivery_semantics=row.get("delivery_semantics") or "none",
             ))
         return cls(contracts)
