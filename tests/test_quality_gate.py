@@ -467,6 +467,8 @@ def test_managed_result_activates_direct_runtime_instead_of_n8n():
     assert direct < legacy
     assert "automations/managed/deploy-job" in app
     assert "Fluxo exécute, surveille et répare" in app
+    assert "runtimeInfrastructure()" in app
+    assert "!managed.enabled&&!infrastructure.direct_build_enabled" in app
 
 
 def test_managed_job_activation_is_server_owned_and_idempotent(monkeypatch):
@@ -518,6 +520,59 @@ def test_managed_job_activation_is_server_owned_and_idempotent(monkeypatch):
     assert first == second == {"id": "graph-a", "state": "active"}
     assert calls == {"persist": 1, "activate": 2}
     assert srv.JOBS["job-a"]["managed_graph_id"] == "graph-a"
+
+
+def test_managed_job_reuses_graph_persisted_during_sandbox(monkeypatch):
+    srv = _server()
+    srv.JOBS["job-a"] = {
+        "workspace_id": "workspace-a", "runtime_kind": "managed",
+        "deliverable": True,
+        "managed_automation": {"id": "graph-existing", "state": "draft"},
+    }
+
+    class Store:
+        def list_graphs(self, workspace):
+            return [{"id": "graph-existing", "state": "draft"}]
+
+        def graph_automation(self, workspace, graph_id):
+            return srv.AutomationIR.from_dict({
+                "schema_version": "1.0", "build_id": "build-managed",
+                "trigger": {"kind": "schedule", "config": {"interval_seconds": 300}},
+                "steps": [{
+                    "step_id": "read", "kind": "integration_action", "effect": "read",
+                    "provider": "composio", "component_key": "gmail.profile",
+                    "component_version": "1.0.0", "account_ref": "account-owned",
+                    "inputs": {}, "depends_on": [],
+                }],
+            })
+
+        def set_graph_state(self, workspace, graph_id, state):
+            return {"id": graph_id, "state": state}
+
+    monkeypatch.setattr(srv, "_managed_runtime_ready", lambda: True)
+    monkeypatch.setattr(srv, "_automation_store", lambda: Store())
+    monkeypatch.setattr(
+        srv, "_persist_managed_graph",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("duplicate graph")),
+    )
+
+    assert srv._activate_managed_job("workspace-a", "job-a") == {
+        "id": "graph-existing", "state": "active",
+    }
+
+
+def test_direct_build_readiness_does_not_depend_on_n8n(monkeypatch):
+    srv = _server()
+
+    monkeypatch.setattr(srv, "_managed_runtime_providers", lambda: {"composio": object()})
+    monkeypatch.setattr(srv, "_managed_action_catalog", lambda: [object()])
+    monkeypatch.setattr(srv, "_managed_runtime_ready", lambda: True)
+    monkeypatch.setattr(srv, "managed_n8n_public_status", lambda _workspace: {"enabled": False})
+
+    assert srv._runtime_public_status("workspace-a") == {
+        "ok": True, "direct_build_enabled": True,
+        "direct_activation_enabled": True, "legacy_enabled": False,
+    }
 
 
 def test_voice_has_keyless_native_recognition_and_server_fallback():

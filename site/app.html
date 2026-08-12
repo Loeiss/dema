@@ -468,6 +468,13 @@ async function managedN8n(){
   window._managedN8n.loaded=true;
   return window._managedN8n;
 }
+window._runtimeInfrastructure=window._runtimeInfrastructure||{loaded:false};
+async function runtimeInfrastructure(){
+  if(window._runtimeInfrastructure.loaded) return window._runtimeInfrastructure;
+  try{ Object.assign(window._runtimeInfrastructure,await api('runtime-status',{})); }catch(e){}
+  window._runtimeInfrastructure.loaded=true;
+  return window._runtimeInfrastructure;
+}
 function applyManagedN8nUI(){
   const m=window._managedN8n||{}; if(!m.enabled) return;
   if($('n8nGate')) $('n8nGate').hidden=true;
@@ -1714,9 +1721,10 @@ async function build(){
   // Le cache du navigateur n'autorise jamais une dépense : on relit le registre
   // atomique du serveur immédiatement avant de demander une construction.
   if(!await requirePaidCredits(4)) return;
+  const infrastructure=await runtimeInfrastructure();
   const managed=await managedN8n();
-  if(managed.enabled) applyManagedN8nUI();
-  if(!managed.enabled){
+  if(managed.enabled||infrastructure.direct_build_enabled) applyManagedN8nUI();
+  if(!managed.enabled&&!infrastructure.direct_build_enabled){
     toast('L’infrastructure Fluxo est momentanément indisponible. Réessayez dans un instant.');
     return;
   }

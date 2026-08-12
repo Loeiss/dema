@@ -490,6 +490,18 @@ def _managed_runtime_ready() -> bool:
     )
 
 
+def _runtime_public_status(workspace_id: str) -> dict[str, Any]:
+    """Expose capability booleans only; provider identities and secrets stay private."""
+    direct_build = bool(_managed_runtime_providers()) and len(_managed_action_catalog()) > 0
+    legacy = managed_n8n_public_status(workspace_id)
+    return {
+        "ok": True,
+        "direct_build_enabled": direct_build,
+        "direct_activation_enabled": _managed_runtime_ready(),
+        "legacy_enabled": legacy.get("enabled") is True,
+    }
+
+
 def _activate_managed_job(workspace_id: str, job_id: str, name: str = "") -> dict[str, Any]:
     """Publish one certified build into Fluxo exactly once, then activate it.
 
@@ -507,6 +519,10 @@ def _activate_managed_job(workspace_id: str, job_id: str, name: str = "") -> dic
         if not _managed_runtime_ready():
             raise ManagedCatalogError("runtime managé non activé")
         graph_id = str(job.get("managed_graph_id") or "")
+        if not graph_id and isinstance(job.get("managed_automation"), dict):
+            graph_id = str(job["managed_automation"].get("id") or "")
+            if graph_id:
+                job["managed_graph_id"] = graph_id
         store = _automation_store()
         if graph_id:
             owned = next((row for row in store.list_graphs(workspace)
@@ -8428,6 +8444,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     operations = list(_managed_result["operations"])
                     j["runtime_kind"] = "managed"
                     j["managed_automation"] = automation
+                    j["managed_graph_id"] = str(automation.get("id") or "")
                     j["managed_execution"] = _managed_result["sandbox"]
                     if _managed_result.get("mini_software"):
                         j["mini_software"] = _managed_result["mini_software"]
@@ -10981,6 +10998,9 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": True, "view": view}, headers={"Cache-Control": "no-store"})
             elif p == "/api/managed-n8n-status":
                 self._send(managed_n8n_public_status(session["workspace_id"]))
+            elif p == "/api/runtime-status":
+                self._send(_runtime_public_status(session["workspace_id"]),
+                           headers={"Cache-Control": "no-store"})
             elif p == "/api/oauth/google/sync-n8n":
                 # Explicit action; credentials and workspace IDs never reach the browser.
                 result = sync_google_workspace_to_managed_n8n(session["workspace_id"])
