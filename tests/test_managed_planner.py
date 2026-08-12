@@ -131,6 +131,62 @@ def test_logical_plan_is_locked_to_catalog_effect_component_and_version():
     assert send.account_ref is None
 
 
+def test_planner_accepts_only_bounded_table_presentation():
+    result = parse_logical_plan({
+        "applicable": True,
+        "name": "Tableau contacts",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 1800}},
+        "steps": [{
+            "step_id": "read", "operation": "crm.read",
+            "inputs": {"limit": 20}, "depends_on": [],
+        }],
+        "mini_software": {
+            "name": "Suivi des contacts",
+            "tables": [{
+                "table_id": "contacts", "label": "Contacts",
+                "source_step": "read", "source_path": ["items"],
+                "primary_key": "id", "columns": [
+                    {"key": "id", "label": "Identifiant", "type": "string"},
+                    {"key": "email", "label": "Email", "type": "string"},
+                ],
+            }],
+            "views": [{
+                "view_id": "contacts_table", "label": "Contacts",
+                "type": "table", "table_id": "contacts", "fields": ["id", "email"],
+            }],
+        },
+    }, _catalog(), "composio", build_id="build-table")
+    assert result is not None and result.mini_software is not None
+    assert result.mini_software.tables[0].source_step == "read"
+
+
+@pytest.mark.parametrize("injection", [
+    {"html": "<script>alert(1)</script>"},
+    {"sql": "select * from credentials"},
+])
+def test_planner_rejects_executable_presentation_fields(injection):
+    manifest = {
+        "name": "Unsafe", "tables": [{
+            "table_id": "contacts", "label": "Contacts", "source_step": "read",
+            "source_path": ["items"], "primary_key": "id",
+            "columns": [{"key": "id", "label": "ID", "type": "string"}],
+        }],
+        "views": [{
+            "view_id": "contacts_table", "label": "Contacts", "type": "table",
+            "table_id": "contacts", "fields": ["id"],
+        }],
+        **injection,
+    }
+    with pytest.raises(ManagedPlannerError, match="schéma fermé"):
+        parse_logical_plan({
+            "applicable": True, "name": "Unsafe",
+            "trigger": {"kind": "schedule", "config": {"interval_seconds": 60}},
+            "steps": [{"step_id": "read", "operation": "crm.read",
+                       "inputs": {"limit": 20}, "depends_on": []}],
+            "mini_software": manifest,
+        }, _catalog(), "composio", build_id="build-unsafe")
+
+
 def test_event_plan_is_locked_to_reviewed_trigger_catalog():
     result = parse_logical_plan({
         "applicable": True,

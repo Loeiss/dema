@@ -690,10 +690,13 @@ def _compile_and_sandbox_managed_plan(
         or email_journal_mini_software_spec(request_text)
         or common_vertical_mini_software_spec(request_text)
     )
-    if mini_spec is not None:
+    planned_mini_spec = getattr(planned, "mini_software", None)
+    if mini_spec is not None or planned_mini_spec is not None:
         try:
             compiled_app = compile_mini_software(
-                MiniSoftwareSpec.from_dict(mini_spec), automation,
+                (MiniSoftwareSpec.from_dict(mini_spec)
+                 if mini_spec is not None else planned_mini_spec),
+                automation,
             )
             mini_app = _mini_software_store().publish(
                 workspace_id, str(created["id"]), compiled_app,

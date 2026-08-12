@@ -17,6 +17,7 @@ try:
     from .runtime_selector import TaskKind
     from .fluxo_primitives import PRIMITIVES, validate_primitive
     from .managed_trigger_catalog import ManagedTriggerCatalog, ManagedTriggerError
+    from .mini_software import MiniSoftwareError, MiniSoftwareSpec
 except ImportError:  # pragma: no cover
     from automation_ir import AutomationTrigger, Effect, TriggerKind
     from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
@@ -24,6 +25,7 @@ except ImportError:  # pragma: no cover
     from runtime_selector import TaskKind
     from fluxo_primitives import PRIMITIVES, validate_primitive
     from managed_trigger_catalog import ManagedTriggerCatalog, ManagedTriggerError
+    from mini_software import MiniSoftwareError, MiniSoftwareSpec
 
 
 class ManagedPlannerError(ValueError):
@@ -57,6 +59,7 @@ class ManagedLogicalPlan:
     name: str
     logical: LogicalAutomation
     trigger: AutomationTrigger
+    mini_software: MiniSoftwareSpec | None = None
 
 
 def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
@@ -116,7 +119,19 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "sont toujours ouvertes, sans options et sans « je préciserai plus tard ». Sinon retourne: "
         "{\"applicable\":true,\"name\":\"...\",\"trigger\":{\"kind\":\"schedule\","
         "\"config\":{\"interval_seconds\":1800}},\"steps\":[{\"step_id\":\"s1\","
-        "\"operation\":\"...\",\"inputs\":{},\"depends_on\":[]}]} . "
+        "\"operation\":\"...\",\"inputs\":{},\"depends_on\":[]}],"
+        "\"mini_software\":null} . "
+        "Si la demande exige un tableau de suivi ou une interface de consultation, "
+        "mini_software peut contenir uniquement {\"name\":\"...\",\"tables\":[{"
+        "\"table_id\":\"...\",\"label\":\"...\",\"source_step\":\"s1\","
+        "\"source_path\":[\"rows\"],\"primary_key\":\"id\",\"columns\":[{"
+        "\"key\":\"id\",\"label\":\"Identifiant\",\"type\":\"string\"}]}],"
+        "\"views\":[{\"view_id\":\"suivi\",\"label\":\"Suivi\","
+        "\"type\":\"table\",\"table_id\":\"...\",\"fields\":[\"id\"]}]}. "
+        "Types de colonne: string, number, boolean, datetime. Types de vue: table, "
+        "metric, bar_chart, line_chart; une vue non-table exige aggregation parmi "
+        "count, sum, average, minimum, maximum. N'ajoute jamais HTML, SQL, script, "
+        "URL, route, secret ou expression dans ce manifeste. Sinon utilise null. "
         "Pour une demande réactive, utilise plutôt trigger.kind=event et exactement "
         "{\"provider\":\"composio\",\"operation\":\"...\",\"config\":{}} "
         "avec un déclencheur de la liste fermée. "
@@ -153,7 +168,7 @@ def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog
                        polyglot_runtimes: Mapping[str, str] | None = None) -> ManagedLogicalPlan | None:
     """Turn untrusted planner JSON into a catalog-certified logical graph."""
     if not isinstance(payload, Mapping) or set(payload) - {
-        "applicable", "name", "trigger", "steps",
+        "applicable", "name", "trigger", "steps", "mini_software",
     }:
         raise ManagedPlannerError("plan managé invalide")
     if payload.get("applicable") is not True:
@@ -240,4 +255,14 @@ def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog
         logical = LogicalAutomation(build_id=build_id, steps=tuple(steps))
     except ValueError as exc:
         raise ManagedPlannerError("graphe logique invalide") from exc
-    return ManagedLogicalPlan(name=name, logical=logical, trigger=trigger)
+    mini_software = None
+    raw_mini_software = payload.get("mini_software")
+    if raw_mini_software is not None:
+        try:
+            mini_software = MiniSoftwareSpec.from_dict(raw_mini_software)
+        except (MiniSoftwareError, TypeError, ValueError) as exc:
+            raise ManagedPlannerError("mini-logiciel hors schéma fermé") from exc
+    return ManagedLogicalPlan(
+        name=name, logical=logical, trigger=trigger,
+        mini_software=mini_software,
+    )
