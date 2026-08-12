@@ -1,0 +1,86 @@
+"""The planning model selects operations but never provider authority."""
+from __future__ import annotations
+
+import pytest
+
+from eval.automation_ir import Effect
+from eval.managed_action_catalog import ManagedActionCatalog, ManagedActionContract
+from eval.managed_planner import ManagedPlannerError, parse_logical_plan, planner_prompt
+
+
+def _catalog() -> ManagedActionCatalog:
+    return ManagedActionCatalog([
+        ManagedActionContract(
+            provider="composio", operation="crm.read", app="hubspot",
+            component_key="crm.read", component_version="1.0.0",
+            provider_action="HUBSPOT_PRIVATE_TOOL", provider_version="20260812_00",
+            effect=Effect.READ, allowed_inputs=frozenset({"limit"}),
+            required_inputs=frozenset({"limit"}),
+        ),
+        ManagedActionContract(
+            provider="composio", operation="mail.send", app="gmail",
+            component_key="mail.send", component_version="1.0.0",
+            provider_action="GMAIL_PRIVATE_TOOL", provider_version="20260812_00",
+            effect=Effect.WRITE, allowed_inputs=frozenset({"to", "body"}),
+            required_inputs=frozenset({"to", "body"}),
+            delivery_semantics="at_most_once",
+        ),
+    ])
+
+
+def test_planner_prompt_hides_provider_actions_versions_and_accounts():
+    prompt = planner_prompt("Lis mes contacts", "", _catalog(), "composio")
+    assert "crm.read" in prompt
+    assert "HUBSPOT_PRIVATE_TOOL" not in prompt
+    assert "20260812_00" not in prompt
+    assert "account_ref" not in prompt
+
+
+def test_logical_plan_is_locked_to_catalog_effect_component_and_version():
+    result = parse_logical_plan({
+        "applicable": True,
+        "name": "Contacts puis email",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 1800}},
+        "steps": [
+            {"step_id": "read", "operation": "crm.read",
+             "inputs": {"limit": 20}, "depends_on": []},
+            {"step_id": "send", "operation": "mail.send",
+             "inputs": {"to": "pilot@example.test", "body": {
+                 "$ref": {"step": "read", "path": ["total"]},
+             }}, "depends_on": ["read"], "idempotency_key": "cycle"},
+        ],
+    }, _catalog(), "composio", build_id="build-1")
+    assert result is not None
+    read, send = result.logical.steps
+    assert (read.component_key, read.component_version, read.effect) == (
+        "crm.read", "1.0.0", Effect.READ,
+    )
+    assert (send.component_key, send.effect) == ("mail.send", Effect.WRITE)
+    assert send.account_ref is None
+
+
+@pytest.mark.parametrize("mutation", [
+    {"provider": "evil"}, {"component_key": "evil"}, {"effect": "read"},
+    {"account_ref": "foreign"}, {"unexpected": True},
+])
+def test_planner_rejects_authority_fields(mutation):
+    row = {"step_id": "read", "operation": "crm.read",
+           "inputs": {"limit": 20}, "depends_on": [], **mutation}
+    with pytest.raises(ManagedPlannerError):
+        parse_logical_plan({
+            "applicable": True, "name": "x",
+            "trigger": {"kind": "schedule", "config": {"interval_seconds": 60}},
+            "steps": [row],
+        }, _catalog(), "composio", build_id="build-1")
+
+
+def test_planner_falls_back_when_catalog_cannot_cover_the_request():
+    assert parse_logical_plan({"applicable": False}, _catalog(), "composio",
+                              build_id="build-1") is None
+    with pytest.raises(ManagedPlannerError):
+        parse_logical_plan({
+            "applicable": True, "name": "unknown",
+            "trigger": {"kind": "schedule", "config": {"interval_seconds": 60}},
+            "steps": [{"step_id": "x", "operation": "browser.scrape",
+                       "inputs": {}, "depends_on": []}],
+        }, _catalog(), "composio", build_id="build-1")

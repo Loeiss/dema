@@ -19,7 +19,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
 
-from .managed_auth import canonical_from_provider, provider_app
+from .managed_auth import canonical_from_provider, composio_app, provider_app
 
 
 API_ORIGIN = "https://backend.composio.dev"
@@ -239,8 +239,47 @@ class ComposioProvider:
             self._auth_configs[native_app] = config_id
             return config_id
 
+    def list_apps(self, search: str = "", *, limit: int = 50) -> list[dict[str, str]]:
+        """Return a small secret-free page of OAuth-capable native toolkits."""
+        query = str(search or "").strip()[:120]
+        page_size = max(1, min(int(limit), 100))
+        response = self._request("GET", "/api/v3.1/toolkits", query={
+            "search": query or None, "managed_by": "composio",
+            "include_deprecated": "false", "sort_by": "usage", "limit": page_size,
+        })
+        rows = response.get("items") if isinstance(response, Mapping) else None
+        if not isinstance(rows, list):
+            raise ComposioAPIError("invalid_response")
+        result: list[dict[str, str]] = []
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            try:
+                slug = composio_app(row.get("slug"))
+            except ValueError:
+                continue
+            schemes = {str(value).lower() for value in (row.get("auth_schemes") or [])}
+            if schemes and not schemes.intersection({"oauth2", "oauth_2", "api_key", "bearer_token", "basic"}):
+                continue
+            result.append({
+                "app": canonical_from_provider("composio", slug) or slug,
+                "native_app": slug,
+                "label": str(row.get("name") or slug.replace("_", " ").title())[:160],
+            })
+        return result
+
+    def require_app(self, app: str) -> str:
+        """Resolve one exact toolkit through Composio before creating OAuth."""
+        native = composio_app(app)
+        response = self._request(
+            "GET", f"/api/v3.1/toolkits/{quote(native, safe='')}",
+        )
+        if not isinstance(response, Mapping) or composio_app(response.get("slug")) != native:
+            raise ComposioAPIError("toolkit_not_found", 404)
+        return native
+
     def create_connect_link(self, workspace_id: str, app: str) -> str:
-        native = provider_app("composio", app)
+        native = self.require_app(app)
         response = self._request("POST", "/api/v3.1/connected_accounts/link", payload={
             "auth_config_id": self._managed_auth_config(native),
             "user_id": _external_user_id(workspace_id),
@@ -250,7 +289,7 @@ class ComposioProvider:
 
     def list_accounts(self, workspace_id: str, app: str | None = None) -> list[dict[str, Any]]:
         user_id = _external_user_id(workspace_id)
-        native = provider_app("composio", app) if app is not None else None
+        native = composio_app(app) if app is not None else None
         response = self._request("GET", "/api/v3.1/connected_accounts", query={
             "user_ids": [user_id], "toolkit_slugs": [native] if native else None,
             "limit": 100, "account_type": "PRIVATE",
@@ -264,7 +303,9 @@ class ComposioProvider:
                 continue
             toolkit = row.get("toolkit") if isinstance(row.get("toolkit"), Mapping) else {}
             native_app = str(toolkit.get("slug") or "")
-            if canonical_from_provider("composio", native_app) is None:
+            try:
+                native_app = composio_app(native_app)
+            except ValueError:
                 continue
             account_id = str(row.get("id") or "")
             if not account_id or len(account_id) > 240:

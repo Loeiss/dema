@@ -84,6 +84,19 @@ def canonical_app(value: Any) -> str:
     return app
 
 
+def composio_app(value: Any) -> str:
+    """Validate a Composio toolkit slug, including the long-tail catalog.
+
+    The slug is only an identifier used to start OAuth.  It does not grant the
+    corresponding tools permission to execute; execution remains controlled by
+    the private reviewed action catalog.
+    """
+    app = str(value or "").strip().lower()
+    if not _APP_RE.fullmatch(app):
+        raise ValueError("application Composio invalide")
+    return PROVIDER_APP_SLUGS["composio"].get(app, app)
+
+
 def provider_app(provider: Any, app: Any) -> str:
     """Map one canonical app to the exact provider slug."""
     provider_id = provider_name(provider)
@@ -112,13 +125,18 @@ def public_account(provider: str, raw: Mapping[str, Any]) -> dict[str, Any] | No
         return None
     canonical = canonical_from_provider(provider_id, raw.get("app"))
     if canonical is None:
-        return None
+        if provider_id != "composio":
+            return None
+        try:
+            canonical = composio_app(raw.get("app"))
+        except ValueError:
+            return None
     return {
         "id": account_id,
         "provider": provider_id,
         "name": str(raw.get("name") or "Compte autorisé")[:160],
         "app": canonical,
-        "app_label": APP_LABELS[canonical],
+        "app_label": APP_LABELS.get(canonical, str(raw.get("app_label") or canonical).replace("_", " ").title())[:160],
         "healthy": raw.get("healthy") is True,
         "dead": raw.get("dead") is True,
         "disconnect_supported": raw.get("disconnect_supported") is True,
@@ -128,7 +146,7 @@ def public_account(provider: str, raw: Mapping[str, Any]) -> dict[str, Any] | No
 def safe_connect_link(provider: Any, app: Any, value: Any) -> bool:
     """Revalidate a provider-returned authorization URL at the HTTP boundary."""
     provider_id = provider_name(provider)
-    app_id = canonical_app(app)
+    app_id = composio_app(app) if provider_id == "composio" else canonical_app(app)
     raw = str(value or "").strip()
     if not raw or len(raw) > 25_000 or "\\" in raw or any(ord(char) < 32 for char in raw):
         return False

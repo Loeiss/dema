@@ -51,6 +51,10 @@ class FakeProvider:
             return "https://accounts.google.com/o/oauth2/v2/auth?client_id=safe"
         return "https://pipedream.com/_static/connect.html?token=short&connectLink=true&app=gmail"
 
+    def list_apps(self, search="", *, limit=50):
+        self.calls.append(("apps", search, limit))
+        return [{"app": "github", "native_app": "github", "label": "GitHub"}]
+
     def list_accounts(self, workspace_id):
         self.calls.append(("list", workspace_id))
         native = "googledrive" if self.provider in {"composio", "oomol"} else "google_drive"
@@ -87,11 +91,17 @@ def test_unified_routes_require_explicit_provider_and_use_session_workspace(monk
         assert all(item["execution_certified"] is False for item in result["providers"])
         assert headers["Cache-Control"] == "no-store"
 
+        status, _headers, result = _post(base, "/api/integrations/apps", {
+            "provider": "composio", "search": "git",
+        })
+        assert status == 200 and result["apps"][0]["app"] == "github"
+        assert providers["composio"].calls == [("apps", "git", 50)]
+
         status, _headers, result = _post(base, "/api/integrations/connect", {
             "provider": "composio", "app": "gmail", "workspace_id": "workspace-attacker",
         })
         assert status == 200 and result["provider"] == "composio"
-        assert providers["composio"].calls == [("connect", "workspace-a", "gmail")]
+        assert providers["composio"].calls[-1] == ("connect", "workspace-a", "gmail")
         assert providers["oomol"].calls == []
 
         status, _headers, result = _post(base, "/api/integrations/accounts", {"provider": "composio"})

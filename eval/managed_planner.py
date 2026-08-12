@@ -1,0 +1,116 @@
+"""Strict logical planner boundary for certified managed automations.
+
+An LLM may select portable operations and provide business values. It never
+chooses a provider action, a version, an account reference or an effect. Those
+authorities come exclusively from the reviewed server-side catalog.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from typing import Any, Mapping
+
+try:
+    from .automation_ir import AutomationTrigger, TriggerKind
+    from .managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
+    from .runtime_orchestrator import LogicalAutomation, LogicalStep
+    from .runtime_selector import TaskKind
+except ImportError:  # pragma: no cover
+    from automation_ir import AutomationTrigger, TriggerKind
+    from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
+    from runtime_orchestrator import LogicalAutomation, LogicalStep
+    from runtime_selector import TaskKind
+
+
+class ManagedPlannerError(ValueError):
+    """Raised when a generated logical plan crosses the trust boundary."""
+
+
+@dataclass(frozen=True)
+class ManagedLogicalPlan:
+    name: str
+    logical: LogicalAutomation
+    trigger: AutomationTrigger
+
+
+def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
+                   provider: str) -> str:
+    """Describe only the reviewed portable operations to the planning model."""
+    operations = []
+    for contract in catalog.contracts(provider):
+        operations.append({
+            "operation": contract.operation,
+            "application": contract.app,
+            "effect": contract.effect.value,
+            "allowed_inputs": sorted(contract.allowed_inputs),
+            "required_inputs": sorted(contract.required_inputs),
+            "required_any_of": [sorted(group) for group in contract.required_any_of],
+            "delivery": contract.write_delivery_semantics,
+        })
+    return (
+        "Tu planifies une automatisation Fluxo avec un catalogue FERME. Retourne "
+        "uniquement un JSON brut. Si toutes les étapes nécessaires ne peuvent pas "
+        "être réalisées avec les opérations autorisées, retourne "
+        "{\"applicable\":false}. Sinon retourne: "
+        "{\"applicable\":true,\"name\":\"...\",\"trigger\":{\"kind\":\"schedule\","
+        "\"config\":{\"interval_seconds\":1800}},\"steps\":[{\"step_id\":\"s1\","
+        "\"operation\":\"...\",\"inputs\":{},\"depends_on\":[]}]} . "
+        "Champs optionnels d'une étape: condition, foreach, idempotency_key. "
+        "Les références de données utilisent seulement "
+        "{\"$ref\":{\"step\":\"s1\",\"path\":[\"champ\"]}}. "
+        "Toute écriture alimentée par une recherche doit avoir une condition qui "
+        "la saute lorsque le total vaut 0 ou que la liste est vide. "
+        "N'invente aucune opération, aucun compte, provider, action, version, secret "
+        "ou credential. Une écriture doit avoir une idempotency_key métier stable.\n\n"
+        f"OPÉRATIONS AUTORISÉES:\n{json.dumps(operations, ensure_ascii=False)}\n\n"
+        f"DEMANDE:\n{str(request)[:5000]}\n\nRÉPONSES CLIENT:\n{str(answers)[:5000]}"
+    )
+
+
+def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog,
+                       provider: str, *, build_id: str) -> ManagedLogicalPlan | None:
+    """Turn untrusted planner JSON into a catalog-certified logical graph."""
+    if not isinstance(payload, Mapping) or set(payload) - {
+        "applicable", "name", "trigger", "steps",
+    }:
+        raise ManagedPlannerError("plan managé invalide")
+    if payload.get("applicable") is not True:
+        return None
+    name = str(payload.get("name") or "").strip()
+    if not name or len(name) > 160:
+        raise ManagedPlannerError("nom managé invalide")
+    try:
+        trigger = AutomationTrigger.from_dict(payload.get("trigger") or {})
+    except (TypeError, ValueError) as exc:
+        raise ManagedPlannerError("déclencheur managé invalide") from exc
+    if trigger.kind is not TriggerKind.SCHEDULE:
+        raise ManagedPlannerError("seules les planifications sont activables")
+    rows = payload.get("steps")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 30:
+        raise ManagedPlannerError("étapes managées invalides")
+    steps = []
+    allowed = {"step_id", "operation", "inputs", "depends_on", "condition",
+               "foreach", "idempotency_key"}
+    for row in rows:
+        if not isinstance(row, Mapping) or set(row) - allowed:
+            raise ManagedPlannerError("étape managée invalide")
+        try:
+            contract = catalog.require_operation(provider, str(row.get("operation") or ""))
+            inputs = contract.validate_inputs(row.get("inputs") or {})
+            steps.append(LogicalStep(
+                step_id=row.get("step_id"), kind=TaskKind.INTEGRATION_ACTION,
+                effect=contract.effect, operation=contract.operation,
+                service=contract.app, inputs=inputs,
+                depends_on=tuple(row.get("depends_on") or ()),
+                component_key=contract.component_key,
+                component_version=contract.component_version,
+                condition=row.get("condition"), foreach=row.get("foreach"),
+                idempotency_key=row.get("idempotency_key"),
+            ))
+        except (ManagedCatalogError, TypeError, ValueError) as exc:
+            raise ManagedPlannerError("étape hors catalogue certifié") from exc
+    try:
+        logical = LogicalAutomation(build_id=build_id, steps=tuple(steps))
+    except ValueError as exc:
+        raise ManagedPlannerError("graphe logique invalide") from exc
+    return ManagedLogicalPlan(name=name, logical=logical, trigger=trigger)

@@ -651,7 +651,14 @@ class AutomationStore:
         except ImportError:  # pragma: no cover
             from automation_ir import AutomationIR, TriggerKind
         if not isinstance(automation, AutomationIR):
-            raise AutomationStoreError("IR validée requise")
+            # The legacy server can import eval modules both as ``automation_ir``
+            # and ``eval.automation_ir``. Rebuild across that module boundary
+            # instead of trusting duck typing; ``from_dict`` performs the full
+            # secret, graph and version validation again.
+            try:
+                automation = AutomationIR.from_dict(automation.to_dict())
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise AutomationStoreError("IR validée requise") from exc
         workspace = _opaque(workspace_id, "workspace_id")
         title = str(name or "").strip()
         if not title or len(title) > 160:

@@ -44,6 +44,7 @@ class ManagedActionContract:
     effect: Effect
     allowed_inputs: frozenset[str]
     required_inputs: frozenset[str]
+    required_any_of: tuple[frozenset[str], ...] = ()
     idempotent: bool = False
     delivery_semantics: str = "none"
 
@@ -66,6 +67,11 @@ class ManagedActionContract:
             raise ManagedCatalogError("contrat d'inputs invalide")
         object.__setattr__(self, "allowed_inputs", allowed)
         object.__setattr__(self, "required_inputs", required)
+        alternatives = tuple(frozenset(str(value) for value in group)
+                             for group in self.required_any_of)
+        if any(not group or not group <= allowed for group in alternatives):
+            raise ManagedCatalogError("alternatives d'inputs invalides")
+        object.__setattr__(self, "required_any_of", alternatives)
         semantics = str(self.delivery_semantics or "none").strip().lower()
         if self.idempotent:
             if semantics not in {"none", "idempotent"}:
@@ -88,6 +94,8 @@ class ManagedActionContract:
         missing = self.required_inputs - set(inputs)
         if unknown or missing:
             raise ManagedCatalogError("arguments hors contrat")
+        if self.required_any_of and not any(group <= set(inputs) for group in self.required_any_of):
+            raise ManagedCatalogError("une alternative d'arguments est requise")
         try:
             return json.loads(json.dumps(dict(inputs), allow_nan=False))
         except (TypeError, ValueError) as exc:
@@ -115,6 +123,23 @@ class ManagedActionCatalog:
 
     def __len__(self) -> int:
         return len(self._contracts)
+
+    def contracts(self, provider: str | None = None) -> tuple[ManagedActionContract, ...]:
+        """Return reviewed contracts in deterministic order."""
+        provider_id = str(provider or "").strip().lower()
+        rows = [contract for contract in self._contracts.values()
+                if not provider_id or contract.provider == provider_id]
+        return tuple(sorted(rows, key=lambda item: (
+            item.provider, item.operation, item.component_key, item.component_version,
+        )))
+
+    def require_operation(self, provider: str, operation: str) -> ManagedActionContract:
+        """Resolve one portable operation without exposing provider tool slugs."""
+        matches = [contract for contract in self.contracts(provider)
+                   if contract.operation == str(operation)]
+        if len(matches) != 1:
+            raise ManagedCatalogError("opération managée absente ou ambiguë")
+        return matches[0]
 
     @classmethod
     def from_file(cls, path: str | pathlib.Path) -> "ManagedActionCatalog":
@@ -145,6 +170,9 @@ class ManagedActionCatalog:
                 effect=Effect(row.get("effect", "")),
                 allowed_inputs=frozenset(row.get("allowed_inputs") or ()),
                 required_inputs=frozenset(row.get("required_inputs") or ()),
+                required_any_of=tuple(
+                    frozenset(group) for group in (row.get("required_any_of") or ())
+                ),
                 idempotent=row.get("idempotent") is True,
                 delivery_semantics=row.get("delivery_semantics") or "none",
             ))

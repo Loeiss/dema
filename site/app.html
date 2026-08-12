@@ -1200,6 +1200,10 @@ function finishToStudio(){ if(window._buildResult) showResult(window._buildResul
 // écrivait et rien ne répondait.
 let _chatQSeq=0;
 function chatModify(instr){
+  if(window._result&&window._result.runtime_kind==='managed'){
+    addBubble('ai','Cette automatisation utilise le runtime managé Fluxo. Pour la modifier, relancez une construction depuis le Plan : le serveur recompilera et retestera tout le graphe avant de remplacer la version active.');
+    return;
+  }
   const base=(window._result&&window._result.workflow)||(window._buildResult&&window._buildResult.workflow);
   if(!base||!base.nodes||!base.nodes.length){ addBubble('ai','Je n\'ai pas encore d\'automatisation sous la main. Construisez-la d\'abord, ensuite on discute des changements ici.'); return; }
   if(instr.trim().length<5){ addBubble('ai','Dites-m\'en un peu plus : que faut-il changer ?'); return; }
@@ -1953,7 +1957,7 @@ async function deployManaged(){
   setDeployTop(true);
   if($('deployTop')){ $('deployTop').textContent='✓ Déployée'; $('deployTop').onclick=()=>document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'}); }
   box.innerHTML='<b class="ok">✓ '+((src&&src.id)?'Mise à jour effectuée':'Automatisation installée et activée')+'.</b>'
-    +'<div class="ok small" style="margin-top:6px">Les autorisations Google sont utilisées via Fluxo. Vous n’avez pas besoin d’ouvrir n8n.</div>';
+    +'<div class="ok small" style="margin-top:6px">Les comptes autorisés sont utilisés via le coffre Fluxo. Vous n’avez pas besoin d’ouvrir n8n.</div>';
 }
 let _pollFails=0;
 async function poll(job, seq){
@@ -2106,6 +2110,9 @@ function saveRun(d, opts){
       date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow,
       modules:d.modules, guide:d.guide, changes:d.changes, source:src, modified:true,
       draft:!!d.draft_available, deliverable:d.deliverable===true,
+      runtime_kind:d.runtime_kind||prev.runtime_kind,
+      managed_automation:d.managed_automation||prev.managed_automation,
+      managed_execution:d.managed_execution||prev.managed_execution,
       exec:(d.exec&&d.exec.length)?d.exec:(prev.exec||[]), gate_off:d.gate_off||null });
     if(i>=0) list[i]=run; else list.unshift(run);
     localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
@@ -2118,6 +2125,9 @@ function saveRun(d, opts){
     modules:d.modules, guide:d.guide, changes:d.changes, source:src,
     exec:d.exec||[], gate_off:d.gate_off||null,
     draft:!!d.draft_available, deliverable:d.deliverable===true };
+  run.runtime_kind=d.runtime_kind;
+  run.managed_automation=d.managed_automation;
+  run.managed_execution=d.managed_execution;
   list.unshift(run); localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
   window._result=Object.assign({}, d, {id:run.id});
 }
@@ -2395,6 +2405,12 @@ function showResult(d, opts){
       +(draftBad.length?'<ul style="margin:0;list-style:none">'+draftBad.slice(0,12).map(e=>
         '<li style="padding:5px 0">✕ <b>'+esc(e.node||'Workflow')+'</b> — '+esc(e.msg||'erreur non résolue')+'</li>').join('')+'</ul>'
         :'<span>'+esc(d.error||'La vérification de bout en bout n’a pas abouti.')+'</span>');
+  } else if(d&&d.runtime_kind==='managed'){
+    $('resTitle').textContent='✓ Prête dans le runtime sécurisé Fluxo';
+    $('resTitle').className='ok';
+    $('resDesc').textContent='Les lectures ont été exécutées avec les comptes de votre espace. Les écritures ont été capturées sans envoi et utiliseront leurs protections anti-doublon à l’activation.';
+    const b=$('modBanner'); b.style.display='flex'; b.style.flexDirection='column'; b.style.alignItems='stretch'; b.style.background='';
+    b.innerHTML='<b style="margin-bottom:6px">Exécution managée</b><span>Les comptes restent dans le coffre OAuth ; vous n’avez pas besoin d’ouvrir n8n.</span>';
   } else if(opts.modified){
     $('resTitle').textContent = opts.failed ? '⚠ Modification non appliquée' : '✓ Modification appliquée';
     $('resDesc').textContent = opts.failed

@@ -72,23 +72,17 @@
         <button class="secondary" id="googleOAuthButton" onclick="connectGoogleOAuth()">Connecter Google</button>
       </div>
       <div class="card" id="integrationConnectCard" style="margin-top:14px" hidden>
-        <b style="font-size:15px">Applications connectées · pilote</b>
+        <b style="font-size:15px">Applications connectées</b>
         <p class="small" id="integrationConnectStatus" style="margin:6px 0 12px">Vérification du coffre d'intégrations…</p>
         <div id="integrationAccounts"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <select id="integrationProviderSelect" aria-label="Coffre OAuth" style="max-width:190px" onchange="refreshIntegrationAccounts()"></select>
-          <select id="integrationAppSelect" aria-label="Application à connecter" style="max-width:220px">
-            <option value="google_drive">Google Drive</option>
-            <option value="google_sheets">Google Sheets</option>
-            <option value="gmail">Gmail</option>
-            <option value="hubspot">HubSpot</option>
-            <option value="notion">Notion</option>
-            <option value="slack">Slack</option>
-          </select>
+          <select id="integrationProviderSelect" aria-label="Coffre OAuth" style="max-width:190px" onchange="refreshIntegrationProvider()"></select>
+          <input id="integrationAppSearch" type="search" placeholder="Rechercher une application" aria-label="Rechercher une application" style="max-width:230px" oninput="queueIntegrationAppSearch()">
+          <select id="integrationAppSelect" aria-label="Application à connecter" style="max-width:240px"></select>
           <button class="secondary" id="integrationConnectButton" onclick="connectIntegrationAccount()">Connecter cette application</button>
         </div>
       </div>
-      <p class="small" style="margin-top:12px;color:var(--muted)">Les autorisations passent toujours par la fenêtre officielle de l’application. Fluxo ne montre jamais les jetons dans le navigateur ; les applications qui ne sont pas encore proposées ici restent provisoirement gérées dans n8n.</p>
+      <p class="small" style="margin-top:12px;color:var(--muted)">Les autorisations passent toujours par la fenêtre officielle de l’application. Fluxo ne montre jamais les jetons dans le navigateur. Une connexion rend le compte disponible dans votre espace ; seules les actions vérifiées par Fluxo peuvent ensuite être exécutées automatiquement.</p>
     </section>
 
     <section data-p="orga" hidden>
@@ -283,6 +277,7 @@ async function refreshGoogleOAuthStatus(){
 function connectGoogleOAuth(){ location.assign('/api/oauth/google/start'); }
 
 let integrationProviders=[];
+let integrationAppTimer=null;
 function renderIntegrationAccounts(accounts){
   const zone=$('integrationAccounts');
   if(!zone) return;
@@ -316,12 +311,35 @@ async function refreshIntegrationStatus(){
     const previous=selector.value;
     selector.innerHTML=integrationProviders.map(p=>'<option value="'+esc(p.provider)+'">Coffre : '+esc(p.label)+'</option>').join('');
     selector.value=integrationProviders.some(p=>p.provider===previous)?previous:(status.default_provider||integrationProviders[0].provider);
-    await refreshIntegrationAccounts();
+    await refreshIntegrationProvider();
   }catch(_){
     card.hidden=false;
     label.textContent='Le coffre d’intégrations est momentanément indisponible.';
     button.disabled=true;
   }
+}
+async function refreshIntegrationApps(){
+  const provider=$('integrationProviderSelect')&&$('integrationProviderSelect').value;
+  const selector=$('integrationAppSelect'), search=$('integrationAppSearch');
+  if(!provider||!selector) return;
+  selector.disabled=true;
+  try{
+    const result=await api('integrations/apps',{provider,search:(search&&search.value||'').trim()});
+    if(result.error) throw new Error(result.error);
+    const apps=Array.isArray(result.apps)?result.apps:[];
+    selector.innerHTML=apps.map(app=>'<option value="'+esc(app.app)+'">'+esc(app.label||app.app)+'</option>').join('');
+    selector.disabled=!apps.length;
+  }catch(_){
+    selector.innerHTML='<option value="">Catalogue indisponible</option>';
+    selector.disabled=true;
+  }
+}
+function queueIntegrationAppSearch(){
+  clearTimeout(integrationAppTimer);
+  integrationAppTimer=setTimeout(refreshIntegrationApps,250);
+}
+async function refreshIntegrationProvider(){
+  await Promise.all([refreshIntegrationAccounts(),refreshIntegrationApps()]);
 }
 async function refreshIntegrationAccounts(){
   const label=$('integrationConnectStatus'), button=$('integrationConnectButton'), selector=$('integrationProviderSelect');

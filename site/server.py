@@ -146,6 +146,10 @@ from runtime_selector import (default_runtime_profiles, parse_action_contracts, 
 from action_catalog import action_contracts_by_effect  # noqa: E402
 from automation_ir import AutomationIR, Effect  # noqa: E402
 from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError  # noqa: E402
+from managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # noqa: E402
+from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
+from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E402
+                             planner_prompt)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -169,7 +173,7 @@ from integrations.composio import (ComposioProvider,  # noqa: E402
                                    public_status as composio_public_status)
 from integrations.oomol import (OOMOLProvider,  # noqa: E402
                                 public_status as oomol_public_status)
-from integrations.managed_auth import (PILOT_APPS, PROVIDERS, canonical_app,  # noqa: E402
+from integrations.managed_auth import (PILOT_APPS, PROVIDERS, canonical_app, composio_app,  # noqa: E402
                                        provider_name, public_account,
                                        safe_connect_link)
 from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E402
@@ -316,8 +320,11 @@ def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None
         )
         if step.effect is Effect.DESTRUCTIVE:
             raise ManagedCatalogError("action destructive refusée")
-        if step.effect is Effect.WRITE and (not step.idempotency_key or not contract.idempotent):
-            raise ManagedCatalogError("write sans contrat idempotent")
+        if step.effect is Effect.WRITE and (
+            not step.idempotency_key
+            or contract.write_delivery_semantics not in {"idempotent", "at_most_once"}
+        ):
+            raise ManagedCatalogError("write sans contrat de livraison certifié")
         if step.account_ref not in {
             str(account.get("id")) for account in provider.list_accounts(workspace_id, contract.app)
             if account.get("healthy") is True
@@ -348,6 +355,90 @@ def _managed_runtime_ready() -> bool:
         and len(_managed_action_catalog()) > 0
         and bool(_managed_runtime_providers())
     )
+
+
+def _compile_and_sandbox_managed_plan(
+    workspace_id: str, provider_id: str, payload: dict[str, Any], build_id: str,
+    *, required_apps: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """Compile one untrusted logical plan with server-owned accounts and sandbox it."""
+    catalog = _managed_action_catalog()
+    planned = parse_logical_plan(
+        payload, catalog, provider_id, build_id=build_id,
+    )
+    if planned is None:
+        return None
+    planned_apps = {
+        catalog.require_operation(provider_id, step.operation).app
+        for step in planned.logical.steps
+    }
+    if required_apps and not set(required_apps) <= planned_apps:
+        raise ManagedPlannerError("le plan a omis une application demandée")
+    provider = _managed_runtime_providers().get(provider_id)
+    if provider is None:
+        raise ManagedPlannerError("runtime managé indisponible")
+    accounts_by_app: dict[str, str] = {}
+    for step in planned.logical.steps:
+        contract = catalog.require_operation(provider_id, step.operation)
+        if contract.app in accounts_by_app:
+            continue
+        healthy = [account for account in provider.list_accounts(workspace_id, contract.app)
+                   if account.get("healthy") is True]
+        if len(healthy) != 1:
+            raise ManagedPlannerError("un compte unique doit être connecté par application")
+        accounts_by_app[contract.app] = str(healthy[0].get("id") or "")
+    compiler = ManagedProviderCompiler(
+        catalog, ManagedCompileContext(provider_id, accounts_by_app),
+    )
+    automation = compiler.compile(
+        planned.logical, trigger=planned.trigger,
+        metadata={"planner": "managed-v1", "provider": provider_id},
+    )
+    _validate_managed_graph(workspace_id, automation)
+    sandbox = ManagedGraphExecutor(
+        {provider_id: provider}, workspace_id=workspace_id,
+        automation_id=build_id, mode=ExecutionMode.SANDBOX,
+    ).execute(automation)
+    if sandbox.status != "succeeded":
+        raise ManagedPlannerError("test à blanc managé non concluant")
+    created = _automation_store().create_graph(
+        workspace_id, planned.name, automation, activate=False,
+    )
+    operations = [step.operation for step in planned.logical.steps]
+    return {
+        "automation": created,
+        "sandbox": sandbox.to_dict(),
+        "provider": provider_id,
+        "operations": operations,
+        "activation_ready": _managed_runtime_ready(),
+    }
+
+
+def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
+    """Return explicit certified and unsupported service names in a request."""
+    normalized = re.sub(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", "", str(text).lower())
+    aliases = {"google sheets": "google_sheets", "gmail": "gmail", "hubspot": "hubspot"}
+    certified = {app for label, app in aliases.items()
+                 if re.search(r"\b" + re.escape(label) + r"\b", normalized)}
+    unsupported = {label for label in _SERVICE_HINTS
+                   if label not in aliases
+                   and re.search(r"\b" + re.escape(label) + r"\b", normalized)}
+    return certified, unsupported
+
+
+def _managed_preview_workflow(name: str, operations: list[str]) -> dict[str, Any]:
+    """Build a value-free graph used only by the existing Fluxo result renderer."""
+    nodes = [{
+        "name": operation, "type": "fluxo.managedAction", "typeVersion": 1,
+        "position": [index * 240, 0], "parameters": {"operation": operation},
+    } for index, operation in enumerate(operations)]
+    connections = {}
+    for left, right in zip(nodes, nodes[1:]):
+        connections[left["name"]] = {
+            "main": [[{"node": right["name"], "type": "main", "index": 0}]],
+        }
+    return {"name": name, "nodes": nodes, "connections": connections,
+            "settings": {}, "_fluxo_runtime": "managed"}
 
 
 def _validate_managed_pipedream_accounts(
@@ -1393,7 +1484,8 @@ MAX_BODY_BYTES = 200_000             # rejette les corps de requête énormes (t
 _EXPENSIVE = {"/api/build", "/api/modify", "/api/repair", "/api/questions", "/api/plan",
               "/api/connectors", "/api/source-check", "/api/modify-questions",
               "/api/export-make", "/api/make-deploy", "/api/substance-check",
-              "/api/verify-source-key", "/api/transcribe"}
+              "/api/verify-source-key", "/api/transcribe",
+              "/api/automations/managed/plan"}
 
 
 def _rate_check(ip: str) -> tuple[bool, str]:
@@ -7963,6 +8055,66 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # Créé avant tout appel modèle : le cahier des charges fait partie du coût du
         # build, pas d'un pré-traitement invisible au compteur de campagne.
         meter = BuildMeter(j)
+        # VOIE MANAGÉE : le modèle ne choisit que des opérations métier portables.
+        # Le serveur injecte ensuite versions, effets et comptes du workspace, exécute
+        # les lectures réelles et capture les écritures. Si une seule étape sort du
+        # catalogue fermé, on revient au moteur n8n historique sans exécution partielle.
+        _managed_provider = "composio" if "composio" in _managed_runtime_providers() else (
+            "oomol" if "oomol" in _managed_runtime_providers() else ""
+        )
+        _managed_apps, _managed_unsupported = _managed_request_apps(f"{ask}\n{answers}")
+        if (_managed_provider and _managed_apps and not _managed_unsupported
+                and _managed_action_catalog().contracts(_managed_provider)):
+            try:
+                _managed_prompt = planner_prompt(
+                    ask, answers, _managed_action_catalog(), _managed_provider,
+                )
+                _managed_raw = _gen_capped(
+                    _managed_prompt, FLASH,
+                    on_usage=meter.usage("gen", "managed_logical_plan"), cap=120,
+                )
+                _managed_payload = extract_json(_managed_raw) if _managed_raw else None
+                if isinstance(_managed_payload, dict):
+                    _managed_result = _compile_and_sandbox_managed_plan(
+                        str(j.get("workspace_id") or ""), _managed_provider,
+                        _managed_payload, job, required_apps=_managed_apps,
+                    )
+                else:
+                    _managed_result = None
+                if _managed_result is not None:
+                    automation = _managed_result["automation"]
+                    operations = list(_managed_result["operations"])
+                    j["runtime_kind"] = "managed"
+                    j["managed_automation"] = automation
+                    j["managed_execution"] = _managed_result["sandbox"]
+                    j["runtime_plan"] = {
+                        "version": "managed-v1", "mode": "sandbox",
+                        "executable": True, "selected": _managed_provider,
+                        "operations": operations,
+                    }
+                    j["workflow"] = _managed_preview_workflow(
+                        str(automation.get("name") or "Automatisation Fluxo"), operations,
+                    )
+                    j["modules"] = [{"name": operation, "runtime": _managed_provider}
+                                    for operation in operations]
+                    j["exec"] = _managed_result["sandbox"].get("steps") or []
+                    j["deliverable"] = True
+                    j["draft_available"] = False
+                    j["quality_status"] = "ready"
+                    j["guide"] = ("Les lectures ont été exécutées sur les comptes de cet "
+                                  "espace ; les écritures ont été capturées en sandbox. "
+                                  "L’activation utilisera le worker chiffré Fluxo.")
+                    log("Voie managée sélectionnée : comptes isolés injectés côté serveur.")
+                    log("Test à blanc réussi : lectures réelles, écritures capturées sans envoi.")
+                    log("Prêt à activer dans Fluxo sans ouvrir n8n.")
+                    meter.verif_nodes(len(operations))
+                    meter.mark("gen"); meter.mark("verif"); meter.mark("fix")
+                    j["done"] = True
+                    _finish_job_trace(job, j, "build")
+                    return
+                log("Catalogue managé insuffisant pour cette demande : fallback n8n explicite.")
+            except Exception:  # noqa: BLE001 - never expose provider/customer payloads
+                log("Voie managée non certifiable pour cette demande : fallback n8n explicite.")
         log("Recherche d'exemples vérifiés (RAG)...")
         try:
             from recipe_library import as_prompt, retrieve  # noqa: E402
@@ -9434,7 +9586,8 @@ _JOB_STATUS_FIELDS = (
     "dry_run", "policy", "deliverable", "draft_available", "quality_status",
     "quarantined", "confirmations", "bench_incident", "needs_input",
     "delivery_metrics", "gate_off", "node_unavailable", "difficulty",
-    "runtime_plan", "lifecycle", "billing_status",
+    "runtime_plan", "runtime_kind", "managed_automation", "managed_execution",
+    "lifecycle", "billing_status",
     "credit_usage", "credit_exhausted", "credit_overrun", "billing_incident",
 )
 
@@ -9741,10 +9894,37 @@ class H(BaseHTTPRequestHandler):
                     "default_provider": _default_managed_auth_provider(statuses),
                     "pilot_apps": list(PILOT_APPS),
                 }, headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/apps":
+                try:
+                    provider_id = provider_name(body.get("provider"))
+                except ValueError as exc:
+                    self._send({"error": str(exc)}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                if provider_id != "composio":
+                    self._send({
+                        "provider": provider_id,
+                        "apps": [{"app": app, "label": app.replace("_", " ").title()}
+                                 for app in PILOT_APPS],
+                        "catalog_scope": "pilot",
+                    }, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    apps = _managed_auth_provider(provider_id).list_apps(
+                        str(body.get("search") or ""), limit=50,
+                    )
+                except Exception:
+                    self._send({"error": "catalogue d’applications indisponible"}, code=502,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"provider": provider_id, "apps": apps,
+                            "catalog_scope": "provider"},
+                           headers={"Cache-Control": "no-store"})
             elif p == "/api/integrations/connect":
                 try:
                     provider_id = provider_name(body.get("provider"))
-                    app = canonical_app(body.get("app"))
+                    app = (composio_app(body.get("app")) if provider_id == "composio"
+                           else canonical_app(body.get("app")))
                 except ValueError as exc:
                     self._send({"error": str(exc)}, code=400,
                                headers={"Cache-Control": "no-store"})
@@ -10022,6 +10202,55 @@ class H(BaseHTTPRequestHandler):
                     return
                 self._send({"ok": True, "automation": created},
                            headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/managed/plan":
+                providers = _managed_runtime_providers()
+                provider_id = "composio" if "composio" in providers else (
+                    "oomol" if "oomol" in providers else ""
+                )
+                if not provider_id or not _managed_action_catalog().contracts(provider_id):
+                    self._send({"ok": False, "error": "aucun runtime managé certifié"},
+                               code=409, headers={"Cache-Control": "no-store"})
+                    return
+
+                def _managed_plan_response():
+                    required_apps, unsupported = _managed_request_apps(
+                        f"{body.get('ask') or ''}\n{body.get('answers') or ''}"
+                    )
+                    if not required_apps or unsupported:
+                        return {"ok": False, "applicable": False, "fallback": "n8n"}
+                    prompt = planner_prompt(
+                        str(body.get("ask") or ""), str(body.get("answers") or ""),
+                        _managed_action_catalog(), provider_id,
+                    )
+                    raw = _gen_capped(prompt, FLASH, cap=120)
+                    payload = extract_json(raw) if raw else None
+                    if not isinstance(payload, dict):
+                        raise ManagedPlannerError("le planificateur n’a pas produit de JSON")
+                    result = _compile_and_sandbox_managed_plan(
+                        session["workspace_id"], provider_id, payload,
+                        _new_job_id("managed"), required_apps=required_apps,
+                    )
+                    if result is None:
+                        return {"ok": False, "applicable": False,
+                                "fallback": "n8n"}
+                    return {"ok": True, "applicable": True, **result}
+
+                try:
+                    ok, payload = self._paid_llm_or_error(
+                        session["workspace_id"], p, _managed_plan_response,
+                    )
+                except (ManagedPlannerError, ManagedCatalogError, AutomationStoreError):
+                    self._send({"ok": False, "error": "plan managé non certifiable",
+                                "fallback": "n8n"}, code=409,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                except Exception:
+                    self._send({"ok": False, "error": "test managé indisponible",
+                                "fallback": "n8n"}, code=502,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                if ok:
+                    self._send(payload, headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/list":
                 try:
                     rows = _automation_store().list_graphs(session["workspace_id"])
@@ -10484,6 +10713,27 @@ class H(BaseHTTPRequestHandler):
                     self._send({"ok": False, "error":
                                 "déploiement refusé : ce build n'a pas franchi la "
                                 "passe finale zéro-erreur"}, code=409)
+                    return
+                if j.get("runtime_kind") == "managed":
+                    managed = j.get("managed_automation") or {}
+                    if not _managed_runtime_ready():
+                        self._send({"ok": False,
+                                    "error": "worker managé indisponible"}, code=409)
+                        return
+                    try:
+                        updated = _automation_store().set_graph_state(
+                            session["workspace_id"], str(managed.get("id") or ""), "active",
+                        )
+                    except LookupError:
+                        self._send({"ok": False, "error": "automatisation introuvable"},
+                                   code=404)
+                        return
+                    except AutomationStoreError:
+                        self._send({"ok": False, "error": "activation managée refusée"},
+                                   code=409)
+                        return
+                    self._send({"ok": True, "id": updated["id"],
+                                "runtime": "managed", "state": updated["state"]})
                     return
                 config = managed_n8n_config()
                 wf = copy.deepcopy(j.get("workflow") or {})

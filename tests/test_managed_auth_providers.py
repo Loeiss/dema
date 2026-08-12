@@ -42,6 +42,14 @@ class ComposioTransport:
     def __call__(self, method, url, headers, body, timeout):
         payload = json.loads(body) if body else None
         self.calls.append((method, url, dict(headers), payload, timeout))
+        if method == "GET" and "/toolkits?" in url:
+            return 200, {"items": [
+                {"slug": "github", "name": "GitHub", "auth_schemes": ["oauth2"]},
+                {"slug": "custom_app", "name": "Custom App", "auth_schemes": ["api_key"]},
+                {"slug": "bad slug", "name": "Bad", "auth_schemes": ["oauth2"]},
+            ]}
+        if method == "GET" and "/toolkits/" in url:
+            return 200, {"slug": url.rsplit("/", 1)[-1]}
         if method == "GET" and "/auth_configs?" in url:
             return 200, {"items": []}
         if method == "POST" and url.endswith("/auth_configs"):
@@ -90,6 +98,17 @@ def test_composio_managed_link_accounts_and_delete_are_workspace_scoped():
         provider.delete_account("workspace-a", "ca_foreign")
     provider.delete_account("workspace-a", "ca_owned")
     assert any(call[0] == "DELETE" and "revoke_on_delete=true" in call[1] for call in transport.calls)
+
+
+def test_composio_long_tail_apps_are_discoverable_but_only_exact_toolkit_connects():
+    transport = ComposioTransport()
+    provider = ComposioProvider.from_env(_composio_env(), transport=transport)
+    assert provider.list_apps("git") == [
+        {"app": "github", "native_app": "github", "label": "GitHub"},
+        {"app": "custom_app", "native_app": "custom_app", "label": "Custom App"},
+    ]
+    provider.create_connect_link("workspace-a", "github")
+    assert any("/toolkits/github" in call[1] for call in transport.calls)
 
 
 def test_composio_status_and_connect_link_never_expose_or_accept_secrets_hosts():
@@ -184,7 +203,7 @@ def test_oomol_status_and_redirect_allowlist_fail_closed(tmp_path):
         provider.create_connect_link("workspace-a", "gmail")
 
 
-def test_final_public_account_boundary_normalizes_native_slugs_and_drops_unknown():
+def test_final_public_account_boundary_normalizes_known_and_safe_long_tail_slugs():
     assert public_account("composio", {
         "id": "ca_1", "app": "googledrive", "name": "Drive",
         "healthy": True, "dead": False, "disconnect_supported": True,
@@ -194,4 +213,5 @@ def test_final_public_account_boundary_normalizes_native_slugs_and_drops_unknown
         "app": "google_drive", "app_label": "Google Drive", "healthy": True,
         "dead": False, "disconnect_supported": True,
     }
-    assert public_account("composio", {"id": "ca_2", "app": "unknown"}) is None
+    assert public_account("composio", {"id": "ca_2", "app": "github"})["app_label"] == "Github"
+    assert public_account("composio", {"id": "ca_3", "app": "bad slug"}) is None

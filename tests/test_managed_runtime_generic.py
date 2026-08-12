@@ -68,6 +68,15 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
     assert catalog.require(
         "composio", "gmail.send_email", "1.0.0",
     ).write_delivery_semantics == "at_most_once"
+    search = catalog.require("composio", "hubspot.search_contacts", "1.0.0")
+    assert search.validate_inputs({"limit": 3, "query": "a"})["query"] == "a"
+    assert search.validate_inputs({"limit": 3, "filterGroups": [{}]})["filterGroups"]
+    try:
+        search.validate_inputs({"limit": 3})
+    except ManagedCatalogError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("conditional HubSpot inputs were not enforced")
 
 
 def test_managed_compiler_injects_server_account_and_preserves_dataflow():

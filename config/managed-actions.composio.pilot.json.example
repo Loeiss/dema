@@ -9,7 +9,8 @@
     "provider_version": "20260721_00",
     "effect": "read",
     "allowed_inputs": ["after", "custom_properties", "filterGroups", "limit", "properties", "query", "sorts"],
-    "required_inputs": ["limit"]
+    "required_inputs": ["limit"],
+    "required_any_of": [["query"], ["filterGroups"]]
   },
   {
     "provider": "composio",

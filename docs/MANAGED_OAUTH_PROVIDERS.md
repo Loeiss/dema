@@ -60,15 +60,30 @@ distincts rattachés au même workspace Fluxo :
 - `GMAIL_SEND_EMAIL@20260721_00` : un email réel vers le compte pilote, puis un
   second passage dédupliqué avant l'appel fournisseur.
 
-Cette preuve certifie les trois contrats et la barrière `at_most_once`. Elle ne
-certifie pas encore le générateur universel ni le worker de production, qui
-reste désactivé tant que la compilation complète des demandes vers l'IR managée
-n'est pas branchée au parcours client.
+Cette preuve certifie les trois contrats et la barrière `at_most_once`. Le
+routeur reste volontairement progressif : il ne prétend pas encore couvrir les
+milliers d'actions du catalogue.
 
 La couche générique gère maintenant les horaires, DAG, références de sorties,
 conditions, boucles bornées, sandbox sans écriture, outbox idempotente, leases
 et reprise après crash. Les sorties métier ne sont pas persistées en clair et
 les actions destructrices restent bloquées.
+
+Le build principal tente désormais cette voie avant n8n lorsque les applications
+explicitement demandées sont toutes couvertes par le manifeste privé. Le modèle
+produit seulement des opérations métier dans une `LogicalAutomation`. Il ne voit
+ni action fournisseur, ni version, ni référence de compte. Le serveur résout ces
+autorités, injecte les comptes du workspace, compile l'IR, exécute les lectures,
+capture les écritures puis conserve le graphe chiffré en brouillon. Toute
+couverture ou preuve manquante entraîne un fallback n8n explicite, sans
+exécution partielle.
+
+Le profil Fluxo recherche aussi le catalogue long-tail Composio. Une application
+peut donc être connectée avant que ses actions ne soient certifiées. Connexion
+OAuth et permission d'exécution restent deux frontières distinctes : une app
+connectée n'autorise jamais automatiquement ses outils. OOMOL reste le coffre
+alternatif et n'est sélectionné comme runtime que si le manifeste contient des
+contrats OOMOL exacts.
 
 API : `/api/automations/managed/create`, `/list` et `/state`. L'activation exige
 le worker, un provider prêt et le manifeste privé ; sinon le brouillon reste
