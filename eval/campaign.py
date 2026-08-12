@@ -7,10 +7,10 @@ Usage :
 
 Principe : chaque prompt du corpus (eval/corpus_market.jsonl, demandes réelles
 récoltées sur Upwork/Fiverr/Codeur/communauté n8n) est construit par le serveur
-local. Chaque build alimente déjà l'auto-apprentissage (recette si tout-vert,
-leçon sinon). La campagne ajoute : le PLAFOND EN EUROS (décompte sur les crédits
-réels, 1 cr ≈ 0,0005 $ de COGS interne ; on convertit prudemment à 0,001 €/cr
-pour couvrir les retries), la reprise, et le rapport par classe. Le plafond est
+local. Chaque build produit ses résultats et sa télémétrie privée agrégée. La
+campagne ajoute : le PLAFOND EN EUROS calculé depuis les jetons et le tarif live
+allow-listé du fournisseur (avec repli conservateur sur les crédits Fluxo), la
+reprise, et le rapport par classe. Le plafond est
 coopératif : un appel modèle déjà en vol finit avant que le serveur voie l'annulation.
 
 Après une campagne : python3 eval/selftest.py --lessons  -> propositions de
@@ -33,9 +33,36 @@ CORPUS = HERE / "corpus_market.jsonl"
 STATE = HERE / "campaign_state.json"
 RESULTS = HERE / "campaign_results.jsonl"
 BADS = ("crash", "empty", "undefined", "empty_field", "error")
-EUR_PER_CREDIT = 0.001   # conversion prudente crédits -> euros de COGS OpenRouter
+EUR_PER_CREDIT = 0.001   # repli conservateur si le fournisseur n'a pas chiffré l'appel
+USD_TO_EUR_SAFETY = 1.10 # marge change, arrondis, retries et hausse entre deux refreshs
 JOB_TIMEOUT_S = 960      # le serveur campagne peut utiliser jusqu'à 900 s
 CANCEL_GRACE_S = 70      # fermeture d'une socket LLM en vol (timeout lecture 60 s)
+
+
+def _observed_eur(costs: object) -> float:
+    """Return provider spend with safety margin, falling back to Fluxo credits."""
+    if not isinstance(costs, dict):
+        return 0.0
+    try:
+        provider_usd = max(0.0, float(costs.get("provider_usd_estimate") or 0))
+    except (TypeError, ValueError):
+        provider_usd = 0.0
+    if provider_usd:
+        return provider_usd * USD_TO_EUR_SAFETY
+    try:
+        return max(0.0, float(costs.get("total") or 0)) * EUR_PER_CREDIT
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _row_spend_eur(row: object) -> float:
+    """Return campaign-row spend without trusting legacy numeric fields."""
+    if not isinstance(row, dict):
+        return 0.0
+    return _observed_eur({
+        "provider_usd_estimate": row.get("provider_usd_estimate"),
+        "total": row.get("credits"),
+    })
 
 
 def post(path: str, obj: dict, timeout: int = 60) -> dict:
@@ -325,14 +352,10 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
 
     def _observe_budget(job_id: str, status: dict) -> tuple[float, bool]:
         """Replace the active cost snapshot and stop at the observed threshold."""
-        raw_total = (status.get("costs") or {}).get("total") or 0
-        try:
-            current_credits = max(0.0, float(raw_total))
-        except (TypeError, ValueError):
-            current_credits = 0.0
+        current_eur = _observed_eur(status.get("costs") or {})
         with lock:
-            active_costs[job_id] = current_credits
-            observed = state["spent"] + sum(active_costs.values()) * EUR_PER_CREDIT
+            active_costs[job_id] = current_eur
+            observed = state["spent"] + sum(active_costs.values())
             exhausted = observed >= budget_eur
             if exhausted:
                 state["stop_reason"] = "budget_exhausted"
@@ -407,8 +430,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 with lock:
                     state["stop_reason"] = "failed"
                     targets = list(active_costs)
-                    observed_credits = active_costs.pop(job, 0.0)
-                    state["spent"] += observed_credits * EUR_PER_CREDIT
+                    state["spent"] += active_costs.pop(job, 0.0)
                     state_path.write_text(json.dumps({
                         "done": sorted(state["done"]),
                         "spent_eur": state["spent"],
@@ -569,7 +591,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
             row["client"] = family_contract_verdict(strict, row["prod"])
         with lock:
             active_costs.pop(job, None)
-            state["spent"] += credits * EUR_PER_CREDIT
+            state["spent"] += _observed_eur(cost)
             if not row.get("aborted"):
                 state["done"].add(c["id"])
             with open(results_path, "a") as f:
@@ -639,7 +661,7 @@ def report(results_path: pathlib.Path = RESULTS) -> None:
     green_old = [r for r in rs if r.get("nodes") and r["cfg"] + r["bad"] == 0]
     # Le coût est une dépense réelle, y compris pour les tentatives interrompues et
     # les reprises. Les scores, eux, excluent tout livrable annulé.
-    spent = sum(r.get("credits") or 0 for r in rows) * EUR_PER_CREDIT
+    spent = sum(_row_spend_eur(r) for r in rows)
     cp = [r for r in rs if r.get("client") == "client_pret"]
     cc = [r for r in rs if r.get("client") == "conditionnel"]
     mesurables = [r for r in rs if r.get("client") in ("client_pret", "echec")]

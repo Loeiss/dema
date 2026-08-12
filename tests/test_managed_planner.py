@@ -6,6 +6,8 @@ import pytest
 from eval.automation_ir import Effect
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedActionContract
 from eval.managed_planner import ManagedPlannerError, parse_logical_plan, planner_prompt
+from eval.polyglot_runtime import Language, REVIEWED_RUNTIMES
+from eval.runtime_selector import TaskKind
 
 
 def _catalog() -> ManagedActionCatalog:
@@ -84,3 +86,35 @@ def test_planner_falls_back_when_catalog_cannot_cover_the_request():
             "steps": [{"step_id": "x", "operation": "browser.scrape",
                        "inputs": {}, "depends_on": []}],
         }, _catalog(), "composio", build_id="build-1")
+
+
+def test_hybrid_plan_accepts_only_exact_certified_polyglot_runtime():
+    runtimes = {Language.RUST.value: REVIEWED_RUNTIMES[Language.RUST]}
+    result = parse_logical_plan({
+        "applicable": True, "name": "Score contacts",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 300}},
+        "steps": [
+            {"step_id": "read", "operation": "crm.read",
+             "inputs": {"limit": 20}, "depends_on": []},
+            {"step_id": "score", "kind": "code", "operation": "compute.transform",
+             "runtime": "rust", "runtime_version": runtimes["rust"],
+             "source": "fn main() { println!(\"{}\"); }",
+             "inputs": {"rows": {"$ref": {"step": "read", "path": ["items"]}}},
+             "depends_on": ["read"]},
+        ],
+    }, _catalog(), "composio", build_id="build-hybrid", polyglot_runtimes=runtimes)
+    assert result is not None
+    assert result.logical.steps[1].kind is TaskKind.CODE
+    assert result.logical.steps[1].runtime == "rust"
+
+
+def test_hybrid_plan_rejects_unpinned_or_unavailable_language():
+    with pytest.raises(ManagedPlannerError):
+        parse_logical_plan({
+            "applicable": True, "name": "unsafe",
+            "trigger": {"kind": "schedule", "config": {"interval_seconds": 300}},
+            "steps": [{"step_id": "code", "kind": "code",
+                       "operation": "compute.transform", "runtime": "cpp",
+                       "runtime_version": "latest", "source": "int main(){}",
+                       "inputs": {}, "depends_on": []}],
+        }, _catalog(), "composio", build_id="build-hybrid", polyglot_runtimes={})

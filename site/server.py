@@ -180,6 +180,8 @@ from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E4
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
                                ManagedRuntimeError, PipedreamRuntimeWorker)
 from managed_runtime import ManagedRuntimeWorker  # noqa: E402
+from polyglot_runtime import (ModalSandboxBackend, PolyglotExecutionProvider,  # noqa: E402
+                              PolyglotRuntime, REVIEWED_RUNTIMES)
 
 
 _PIPEDREAM_PROVIDER: PipedreamProvider | None = None
@@ -189,6 +191,7 @@ _AUTOMATION_STORE: AutomationStore | None = None
 _PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
 _MANAGED_RUNTIME_WORKER: ManagedRuntimeWorker | None = None
 _MANAGED_ACTION_CATALOG: ManagedActionCatalog | None = None
+_POLYGLOT_PROVIDER: PolyglotExecutionProvider | None = None
 _PIPEDREAM_ACCOUNT_ID = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
 _PIPEDREAM_APP_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 # Fluxo exposes only this reviewed pilot subset, regardless of the much larger
@@ -303,16 +306,37 @@ def _managed_runtime_providers() -> dict[str, Any]:
         providers["composio"] = _composio_provider()
     if oomol_public_status().get("ready") is True:
         providers["oomol"] = _oomol_provider()
+    backend = ModalSandboxBackend()
+    if backend.certified():
+        global _POLYGLOT_PROVIDER
+        if _POLYGLOT_PROVIDER is None:
+            _POLYGLOT_PROVIDER = PolyglotExecutionProvider(PolyglotRuntime(backend))
+        providers["isolated_code"] = _POLYGLOT_PROVIDER
     return providers
+
+
+def _certified_polyglot_runtimes() -> dict[str, str]:
+    """Expose exact languages only after the remote image certificate passes."""
+    if "isolated_code" not in _managed_runtime_providers():
+        return {}
+    return {language.value: version for language, version in REVIEWED_RUNTIMES.items()}
 
 
 def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None:
     """Preflight exact contracts and tenant account ownership before activation."""
     providers = _managed_runtime_providers()
     for step in automation.steps:
-        if step.provider not in providers or step.component_key is None or step.component_version is None:
+        if step.provider not in providers:
             raise ManagedCatalogError("runtime non certifié")
         provider = providers[step.provider]
+        if step.kind.value == "code":
+            resolver = getattr(provider, "effect_for_code", None)
+            if (step.effect is not Effect.READ or resolver is None
+                    or resolver(step.runtime, step.runtime_version) != Effect.READ.value):
+                raise ManagedCatalogError("runtime code non certifié")
+            continue
+        if step.component_key is None or step.component_version is None:
+            raise ManagedCatalogError("contrat d'action absent")
         if provider.effect_for_action(step.component_key, step.component_version) != step.effect.value:
             raise ManagedCatalogError("effet non certifié")
         contract = _managed_action_catalog().require(
@@ -365,12 +389,14 @@ def _compile_and_sandbox_managed_plan(
     catalog = _managed_action_catalog()
     planned = parse_logical_plan(
         payload, catalog, provider_id, build_id=build_id,
+        polyglot_runtimes=_certified_polyglot_runtimes(),
     )
     if planned is None:
         return None
     planned_apps = {
         catalog.require_operation(provider_id, step.operation).app
         for step in planned.logical.steps
+        if step.kind.value == "integration_action"
     }
     if required_apps and not set(required_apps) <= planned_apps:
         raise ManagedPlannerError("le plan a omis une application demandée")
@@ -379,6 +405,8 @@ def _compile_and_sandbox_managed_plan(
         raise ManagedPlannerError("runtime managé indisponible")
     accounts_by_app: dict[str, str] = {}
     for step in planned.logical.steps:
+        if step.kind.value == "code":
+            continue
         contract = catalog.require_operation(provider_id, step.operation)
         if contract.app in accounts_by_app:
             continue
@@ -396,7 +424,7 @@ def _compile_and_sandbox_managed_plan(
     )
     _validate_managed_graph(workspace_id, automation)
     sandbox = ManagedGraphExecutor(
-        {provider_id: provider}, workspace_id=workspace_id,
+        _managed_runtime_providers(), workspace_id=workspace_id,
         automation_id=build_id, mode=ExecutionMode.SANDBOX,
     ).execute(automation)
     if sandbox.status != "succeeded":
@@ -5067,8 +5095,8 @@ _MODEL_LABEL = {
 # USD par million de jetons (entrée, sortie). Cette estimation de fournisseur est
 # distincte des crédits Fluxo. Les deux routes contrôlées ici sont vérifiées auprès
 # de leurs fournisseurs ; les autres valeurs sont le snapshot du banc versionné.
-_USD_PER_M = {
-    FLASH: (0.09, 0.18),
+_USD_PER_M_FALLBACK = {
+    FLASH: (0.08, 0.18),
     MUSE: (1.25, 4.25),
     MUSE_CONTRIBUTOR: (0.10, 0.20),
     GPT56_LUNA: (0.10, 0.60),
@@ -5078,7 +5106,7 @@ _USD_PER_M = {
     OPUS: (5.00, 25.00),
     K27_CODE: (0.72, 3.50),
     K25: (0.57, 2.85),
-    GLM: (0.6692, 2.1032),
+    GLM: (0.50, 3.15),
     DSPRO: (0.435, 0.87),
     KIMI_K3: (3.00, 15.00),
     GPT_OSS_120B: (0.037, 0.17),
@@ -5086,6 +5114,22 @@ _USD_PER_M = {
     LAGUNA_S: (0.10, 0.20),
     NEMOTRON_NANO: (0.05, 0.20),
 }
+
+# Price refresh is data only: it may update the cost estimate of an exact,
+# already-reviewed model identifier, but it can never add a model or change the
+# routing cascade. A private cache keeps startup deterministic when OpenRouter
+# is unavailable.
+try:
+    from model_pricing import live_prices as _live_model_prices
+
+    _USD_PER_M, _MODEL_PRICE_SOURCE = _live_model_prices(
+        _USD_PER_M_FALLBACK,
+        cache_path=DATA / "openrouter_prices.json",
+        ttl_seconds=max(60, int(os.environ.get("OPENROUTER_PRICE_TTL_SECONDS", "21600"))),
+    )
+except Exception:  # pricing telemetry must never prevent a server start
+    _USD_PER_M = dict(_USD_PER_M_FALLBACK)
+    _MODEL_PRICE_SOURCE = "reviewed-fallback"
 
 
 def _provider_for(model: str) -> str:
@@ -5152,6 +5196,7 @@ class BuildMeter:
                 row["usd_estimate"] for row in self.trace
                 if row.get("usd_estimate") is not None
             ), 6),
+            "price_source": _MODEL_PRICE_SOURCE,
             "total": total_credits,
         }
         # The browser balance is informational only.  The server reservation is
@@ -8068,6 +8113,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             try:
                 _managed_prompt = planner_prompt(
                     ask, answers, _managed_action_catalog(), _managed_provider,
+                    polyglot_runtimes=_certified_polyglot_runtimes(),
                 )
                 _managed_raw = _gen_capped(
                     _managed_prompt, FLASH,
@@ -8095,8 +8141,11 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["workflow"] = _managed_preview_workflow(
                         str(automation.get("name") or "Automatisation Fluxo"), operations,
                     )
-                    j["modules"] = [{"name": operation, "runtime": _managed_provider}
-                                    for operation in operations]
+                    j["modules"] = [{
+                        "name": operation,
+                        "runtime": ("isolated_code" if operation == "compute.transform"
+                                    else _managed_provider),
+                    } for operation in operations]
                     j["exec"] = _managed_result["sandbox"].get("steps") or []
                     j["deliverable"] = True
                     j["draft_available"] = False
@@ -10221,6 +10270,7 @@ class H(BaseHTTPRequestHandler):
                     prompt = planner_prompt(
                         str(body.get("ask") or ""), str(body.get("answers") or ""),
                         _managed_action_catalog(), provider_id,
+                        polyglot_runtimes=_certified_polyglot_runtimes(),
                     )
                     raw = _gen_capped(prompt, FLASH, cap=120)
                     payload = extract_json(raw) if raw else None
@@ -10259,6 +10309,25 @@ class H(BaseHTTPRequestHandler):
                                headers={"Cache-Control": "no-store"})
                     return
                 self._send({"ok": True, "automations": rows},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/managed/runs":
+                try:
+                    graph_id = str(body.get("automation_id") or "")
+                    runs = _automation_store().list_graph_runs(
+                        session["workspace_id"], graph_id,
+                    )
+                    dashboard = _automation_store().graph_dashboard(
+                        session["workspace_id"], graph_id,
+                    )
+                except LookupError:
+                    self._send({"ok": False, "error": "automatisation introuvable"},
+                               code=404, headers={"Cache-Control": "no-store"})
+                    return
+                except AutomationStoreError:
+                    self._send({"ok": False, "error": "identifiant invalide"},
+                               code=400, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "runs": runs, "dashboard": dashboard},
                            headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/state":
                 try:

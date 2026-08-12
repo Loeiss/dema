@@ -1,0 +1,3 @@
+# Operator-only dependency for publishing and using the remote sandbox image.
+# Runtime toolchains live inside Dockerfile.polyglot, not in the Fluxo server.
+modal==1.5.3

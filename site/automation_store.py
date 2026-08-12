@@ -213,6 +213,19 @@ class AutomationStore:
                   updated_at INTEGER NOT NULL,
                   PRIMARY KEY(graph_id,effect_digest)
                 );
+                CREATE TABLE IF NOT EXISTS managed_graph_repairs (
+                  id TEXT PRIMARY KEY,
+                  graph_id TEXT NOT NULL REFERENCES managed_graphs(id) ON DELETE CASCADE,
+                  workspace_id TEXT NOT NULL,
+                  run_id TEXT NOT NULL,
+                  repair_class TEXT,
+                  state TEXT NOT NULL CHECK(state IN ('queued','processing','resolved','failed')),
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL,
+                  UNIQUE(graph_id,run_id)
+                );
+                CREATE INDEX IF NOT EXISTS managed_graph_repairs_pending
+                  ON managed_graph_repairs(state,created_at);
                 """
             )
         finally:
@@ -717,6 +730,56 @@ class AutomationStore:
             ).fetchone()
         return dict(row)
 
+    def list_graph_runs(
+        self, workspace_id: str, graph_id: str, *, limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Return tenant-scoped operational metadata, never decrypted outputs."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(graph_id, "graph_id")
+        bounded = min(max(int(limit), 1), 100)
+        with self._connect() as database:
+            rows = database.execute(
+                """SELECT r.id,r.scheduled_for,r.state,r.started_at,r.finished_at,
+                          r.error_category
+                   FROM managed_graph_runs r JOIN managed_graphs g ON g.id=r.graph_id
+                   WHERE r.graph_id=? AND r.workspace_id=? AND g.workspace_id=?
+                   ORDER BY r.started_at DESC,r.id LIMIT ?""",
+                (graph, workspace, workspace, bounded),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def graph_dashboard(self, workspace_id: str, graph_id: str) -> dict[str, Any]:
+        """Aggregate health counters without exposing step data or provider payloads."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(graph_id, "graph_id")
+        with self._connect() as database:
+            owner = database.execute(
+                "SELECT state,next_run_at FROM managed_graphs WHERE id=? AND workspace_id=?",
+                (graph, workspace),
+            ).fetchone()
+            if owner is None:
+                raise LookupError("automatisation introuvable")
+            row = database.execute(
+                """SELECT COUNT(*) AS total,
+                          SUM(CASE WHEN state='succeeded' THEN 1 ELSE 0 END) AS succeeded,
+                          SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed,
+                          MAX(finished_at) AS last_finished_at
+                   FROM managed_graph_runs WHERE graph_id=? AND workspace_id=?""",
+                (graph, workspace),
+            ).fetchone()
+            queued = int(database.execute(
+                """SELECT COUNT(*) FROM managed_graph_repairs
+                   WHERE graph_id=? AND workspace_id=? AND state IN ('queued','processing')""",
+                (graph, workspace),
+            ).fetchone()[0])
+        return {
+            "state": str(owner["state"]), "next_run_at": int(owner["next_run_at"]),
+            "runs": int(row["total"] or 0), "succeeded": int(row["succeeded"] or 0),
+            "failed": int(row["failed"] or 0),
+            "last_finished_at": int(row["last_finished_at"] or 0) or None,
+            "repairs_pending": queued,
+        }
+
     def claim_due_graph(self, *, lease_seconds: int = 300) -> dict[str, Any] | None:
         """Lease one due graph; an expired lease resumes the same logical slot."""
         if not 30 <= lease_seconds <= 3600:
@@ -765,7 +828,8 @@ class AutomationStore:
             database.close()
 
     def finish_graph_run(self, workspace_id: str, graph_id: str, run_id: str,
-                         *, state: str, result: Mapping[str, Any]) -> None:
+                         *, state: str, result: Mapping[str, Any],
+                         retry_delay_seconds: int | None = None) -> None:
         """Atomically settle a run and move the next schedule forward."""
         workspace = _opaque(workspace_id, "workspace_id")
         graph = _opaque(graph_id, "graph_id")
@@ -774,6 +838,8 @@ class AutomationStore:
         if normalized not in {"succeeded", "failed"}:
             raise AutomationStoreError("état final invalide")
         now = int(self._clock())
+        if retry_delay_seconds is not None and not 1 <= int(retry_delay_seconds) <= 3600:
+            raise AutomationStoreError("délai retry invalide")
         safe_result = {
             "status": str(result.get("status") or "failed")[:40],
             "steps": [{
@@ -783,6 +849,15 @@ class AutomationStore:
                 "output_type": str(item.get("output_type") or "")[:40] or None,
             } for item in list(result.get("steps") or [])[:500] if isinstance(item, Mapping)],
         }
+        recovery = result.get("recovery")
+        if isinstance(recovery, Mapping):
+            safe_result["recovery"] = {
+                "total": max(0, int(recovery.get("total") or 0)),
+                "applied": max(0, int(recovery.get("applied") or 0)),
+                "retry_scheduled": bool(recovery.get("retry_scheduled")),
+                "repair_queued": bool(recovery.get("repair_queued")),
+                "client_action_required": bool(recovery.get("client_action_required")),
+            }
         database = self._connect()
         try:
             database.execute("BEGIN IMMEDIATE")
@@ -794,8 +869,11 @@ class AutomationStore:
             if row is None:
                 raise LookupError("run actif introuvable")
             next_run = int(row["next_run_at"])
-            while next_run <= now:
-                next_run += int(row["interval_seconds"])
+            if retry_delay_seconds is not None:
+                next_run = now + int(retry_delay_seconds)
+            else:
+                while next_run <= now:
+                    next_run += int(row["interval_seconds"])
             database.execute(
                 """UPDATE managed_graph_runs SET state=?,finished_at=?,error_category=?,result_ciphertext=?
                    WHERE id=? AND workspace_id=? AND state='running'""",
@@ -813,6 +891,36 @@ class AutomationStore:
             raise
         finally:
             database.close()
+
+    def enqueue_graph_repair(
+        self, workspace_id: str, graph_id: str, run_id: str,
+        repair_class: str | None,
+    ) -> str:
+        """Queue one engine repair without storing errors, outputs or customer data."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(graph_id, "graph_id")
+        run = _opaque(run_id, "run_id")
+        category = str(repair_class or "unknown").strip()[:80]
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", category):
+            category = "unknown"
+        identifier = str(uuid.uuid4())
+        now = int(self._clock())
+        with self._connect() as database:
+            database.execute(
+                """INSERT OR IGNORE INTO managed_graph_repairs(
+                     id,graph_id,workspace_id,run_id,repair_class,state,created_at,updated_at)
+                   SELECT ?,g.id,g.workspace_id,?,?, 'queued',?,?
+                   FROM managed_graphs g WHERE g.id=? AND g.workspace_id=?""",
+                (identifier, run, category, now, now, graph, workspace),
+            )
+            row = database.execute(
+                """SELECT id FROM managed_graph_repairs
+                   WHERE graph_id=? AND run_id=? AND workspace_id=?""",
+                (graph, run, workspace),
+            ).fetchone()
+        if row is None:
+            raise LookupError("graphe introuvable")
+        return str(row["id"])
 
     def prepare_graph_effect(self, graph_id: str, business_key: str) -> str | None:
         """Reserve one graph write; existing/ambiguous effects never retry."""

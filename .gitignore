@@ -3,6 +3,8 @@
 # Ils ne doivent jamais entrer dans Git, même chiffrés.
 data/fluxo_identity.sqlite3*
 data/fluxo_automations.sqlite3*
+data/fluxo_oomol_connections.sqlite3*
+data/openrouter_prices.json
 data/oauth_google_local_pilot.json
 data/oauth_google_pending_states.json
 data/oauth_google_workspace_connections.json

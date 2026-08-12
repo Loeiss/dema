@@ -105,6 +105,9 @@ class LogicalStep:
     condition: Mapping[str, Any] | None = None
     foreach: Mapping[str, Any] | None = None
     idempotency_key: str | None = None
+    runtime: str | None = None
+    runtime_version: str | None = None
+    source: str | None = None
 
     def __post_init__(self) -> None:
         request = RuntimeRequest(
@@ -160,6 +163,18 @@ class LogicalStep:
                 "account_ref",
                 _identifier(self.account_ref, "account_ref"),
             )
+        if self.kind is TaskKind.CODE:
+            for field_name in ("runtime", "runtime_version", "source"):
+                value = str(getattr(self, field_name) or "").strip()
+                if not value:
+                    raise ValueError(f"{field_name} required for code")
+                object.__setattr__(self, field_name, value)
+            if self.component_key is not None or self.account_ref is not None:
+                raise ValueError("code cannot carry an integration account/component")
+        elif any(value is not None for value in (
+            self.runtime, self.runtime_version, self.source,
+        )):
+            raise ValueError("runtime fields are reserved for code")
 
     def routing_request(self) -> RuntimeRequest:
         """Return the unlocked request consumed by the runtime selector."""

@@ -38,6 +38,9 @@ class ActionProvider(Protocol):
     def action_delivery_semantics(self, component_key: str, component_version: str) -> str | None: ...
     def execute_action(self, workspace_id: str, component_key: str, component_version: str,
                        account_ref: str | None, inputs: Mapping[str, Any]) -> Any: ...
+    def effect_for_code(self, runtime: str, runtime_version: str) -> str | None: ...
+    def execute_code(self, workspace_id: str, runtime: str, runtime_version: str,
+                     source: str, inputs: Mapping[str, Any]) -> Any: ...
 
 
 class IdempotencyLedger(Protocol):
@@ -200,11 +203,24 @@ class ManagedGraphExecutor:
                                 tuple(results))
 
     def _execute_once(self, step: AutomationStep, inputs: Mapping[str, Any]) -> Any:
-        if step.kind is not StepKind.INTEGRATION_ACTION:
-            raise ManagedExecutionError("runtime_not_certified")
         provider = self.providers.get(step.provider)
         if provider is None:
             raise ManagedExecutionError("provider_unavailable")
+        if step.kind is StepKind.CODE:
+            if step.effect is not Effect.READ:
+                raise ManagedExecutionError("code_side_effect_blocked")
+            resolver = getattr(provider, "effect_for_code", None)
+            if resolver is None or resolver(step.runtime, step.runtime_version) != Effect.READ.value:
+                raise ManagedExecutionError("runtime_not_certified")
+            executor = getattr(provider, "execute_code", None)
+            if executor is None:
+                raise ManagedExecutionError("runtime_not_certified")
+            return executor(
+                self.workspace_id, step.runtime, step.runtime_version,
+                step.source, inputs,
+            )
+        if step.kind is not StepKind.INTEGRATION_ACTION:
+            raise ManagedExecutionError("runtime_not_certified")
         if provider.effect_for_action(step.component_key, step.component_version) != step.effect.value:
             raise ManagedExecutionError("effect_not_certified")
         if step.effect is Effect.DESTRUCTIVE:

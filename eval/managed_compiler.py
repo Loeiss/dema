@@ -5,11 +5,11 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 try:
-    from .automation_ir import AutomationIR, AutomationStep, AutomationTrigger, StepKind
+    from .automation_ir import AutomationIR, AutomationStep, AutomationTrigger, Effect, StepKind
     from .managed_action_catalog import ManagedActionCatalog, ManagedActionContract, ManagedCatalogError
     from .runtime_orchestrator import LogicalAutomation, LogicalStep
 except ImportError:  # pragma: no cover
-    from automation_ir import AutomationIR, AutomationStep, AutomationTrigger, StepKind
+    from automation_ir import AutomationIR, AutomationStep, AutomationTrigger, Effect, StepKind
     from managed_action_catalog import ManagedActionCatalog, ManagedActionContract, ManagedCatalogError
     from runtime_orchestrator import LogicalAutomation, LogicalStep
 
@@ -41,6 +41,16 @@ class ManagedProviderCompiler:
         return contract
 
     def compile_step(self, step: LogicalStep) -> AutomationStep:
+        if step.kind.value == "code":
+            if step.operation != "compute.transform" or step.effect is not Effect.READ:
+                raise ManagedCatalogError("code logique non certifié")
+            return AutomationStep(
+                step_id=step.step_id, kind=StepKind.CODE, effect=Effect.READ,
+                provider="isolated_code", runtime=step.runtime,
+                runtime_version=step.runtime_version, source=step.source,
+                inputs=dict(step.inputs), depends_on=step.depends_on,
+                condition=step.condition, foreach=step.foreach,
+            )
         contract = self._contract(step)
         account = self.context.accounts_by_app.get(contract.app)
         if not account:

@@ -354,12 +354,14 @@ def default_runtime_profiles(
     oomol_ready: bool = False,
     composio_actions: Iterable[tuple[str, str]] = (),
     oomol_actions: Iterable[tuple[str, str]] = (),
+    isolated_code_ready: bool = False,
+    isolated_code_certified: bool = False,
 ) -> tuple[RuntimeProfile, ...]:
     """Build conservative production profiles for the current adapters.
 
-    Code and browser remain disabled by construction. Enabling them will require
-    passing explicit profiles to :class:`RuntimeSelector` once their isolated
-    runners and certification suites exist.
+    Browser remains disabled by construction. Isolated code becomes eligible
+    only when the remote backend is configured *and* its exact image has a valid
+    acceptance certificate; callers cannot infer either flag from generated IR.
     """
     measured = {Runtime(key): float(value) for key, value in (reliability or {}).items()}
     contracts = frozenset(_action_contract(*contract) for contract in pipedream_read_actions)
@@ -409,8 +411,8 @@ def default_runtime_profiles(
         ),
         RuntimeProfile(
             runtime=Runtime.ISOLATED_CODE,
-            configured=False,
-            certified=False,
+            configured=bool(isolated_code_ready),
+            certified=bool(isolated_code_ready and isolated_code_certified),
             supported_kinds=frozenset({TaskKind.CODE}),
             supported_effects=frozenset({Effect.READ}),
             reliability=0.0,

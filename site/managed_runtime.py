@@ -6,6 +6,10 @@ import time
 from typing import Any, Mapping
 
 from eval.managed_executor import ExecutionMode, ManagedGraphExecutor
+from eval.execution_router import ExecutionStatus
+from eval.lifecycle import (ExecutionObservation, LifecycleMonitor, RecoveryAction,
+                            plan_recovery)
+from eval.lifecycle_dispatcher import LifecycleDispatcher, recovery_summary
 
 try:
     from .automation_store import AutomationStore
@@ -53,10 +57,63 @@ class ManagedRuntimeWorker:
             automation_id=claimed["graph_id"], mode=ExecutionMode.PRODUCTION,
             ledger=StoreIdempotencyLedger(self.store),
         )
+        automation = claimed["automation"]
+        effects = {step.step_id: step.effect for step in automation.steps}
+        idempotency = {step.step_id: step.idempotency_key for step in automation.steps}
         try:
-            outcome = executor.execute(claimed["automation"])
+            outcome = executor.execute(automation)
+            # One same-run retry at most.  Successful/ambiguous writes are
+            # protected by the durable outbox, so replay never resends them.
+            retry_delays: list[int] = []
+            for row in outcome.steps:
+                if row.status != "failed":
+                    continue
+                decision = plan_recovery(ExecutionObservation(
+                    workspace_id=claimed["workspace_id"],
+                    automation_id=claimed["graph_id"], build_id=outcome.build_id,
+                    step_id=row.step_id, provider="managed_runtime",
+                    status=ExecutionStatus.FAILED, effect=effects[row.step_id],
+                    error_category=row.error_category, attempt=1, max_attempts=2,
+                    idempotency_key=idempotency[row.step_id],
+                ))
+                if decision.action is RecoveryAction.RETRY_WITH_BACKOFF \
+                        and decision.retry_allowed and decision.delay_seconds is not None:
+                    retry_delays.append(int(decision.delay_seconds))
+            if retry_delays:
+                self._stop.wait(min(max(retry_delays), 30))
+                if not self._stop.is_set():
+                    outcome = executor.execute(automation)
+
+            dispatches = {}
+            monitor = LifecycleMonitor()
+            for row in outcome.steps:
+                if row.status != "failed":
+                    continue
+                observation = ExecutionObservation(
+                    workspace_id=claimed["workspace_id"],
+                    automation_id=claimed["graph_id"], build_id=outcome.build_id,
+                    step_id=row.step_id, provider="managed_runtime",
+                    status=ExecutionStatus.FAILED, effect=effects[row.step_id],
+                    error_category=row.error_category, attempt=2, max_attempts=2,
+                    idempotency_key=idempotency[row.step_id],
+                )
+                decision = monitor.observe(observation)
+                dispatcher = LifecycleDispatcher(
+                    pause=lambda _reason: self.store.set_graph_state(
+                        claimed["workspace_id"], claimed["graph_id"], "paused",
+                    ),
+                    enqueue_repair=lambda repair_class: self.store.enqueue_graph_repair(
+                        claimed["workspace_id"], claimed["graph_id"],
+                        claimed["run_id"], repair_class,
+                    ),
+                    # Alerts are emitted through lifecycle telemetry for now;
+                    # provider-specific notification is a separate adapter.
+                    alert=lambda _category: None,
+                )
+                dispatches[row.step_id] = dispatcher.dispatch(decision)
             state = "succeeded" if outcome.status == "succeeded" else "failed"
             result = outcome.to_dict()
+            result["recovery"] = recovery_summary(dispatches)
         except Exception:  # noqa: BLE001 - never persist provider exception strings
             state, result = "failed", {"status": "failed", "steps": [{
                 "step_id": "worker", "status": "failed",

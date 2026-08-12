@@ -1,0 +1,21 @@
+# Build-only definition for the private Fluxo Modal image.
+# The published Modal image name is separately version-pinned and must pass
+# a private acceptance certificate before the server can route customer code.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=UTC \
+    GOTOOLCHAIN=local
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       ca-certificates python3 nodejs node-typescript rustc golang-go \
+       gcc g++ openjdk-21-jdk-headless \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 runner
+
+USER runner
+WORKDIR /tmp
+CMD ["sleep", "3600"]

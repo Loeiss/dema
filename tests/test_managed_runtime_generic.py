@@ -96,6 +96,23 @@ def test_managed_compiler_injects_server_account_and_preserves_dataflow():
     assert compiled.trigger.config["interval_seconds"] == 300
 
 
+def test_managed_compiler_preserves_certified_code_without_account():
+    compiler = ManagedProviderCompiler(
+        ManagedActionCatalog(), ManagedCompileContext("composio", {}),
+    )
+    logical = LogicalAutomation("build-code", (LogicalStep(
+        step_id="transform", kind=TaskKind.CODE, effect=Effect.READ,
+        operation="compute.transform", runtime="python", runtime_version="1.0.0",
+        source="print('{}')", inputs={"rows": []},
+    ),))
+    compiled = compiler.compile(logical, trigger=AutomationTrigger(
+        TriggerKind.SCHEDULE, {"interval_seconds": 300},
+    ))
+    step = compiled.steps[0]
+    assert step.kind is StepKind.CODE and step.provider == "isolated_code"
+    assert step.account_ref is None
+
+
 class FakeProvider:
     def __init__(self, effect="read", idempotent=False, delivery_semantics=None):
         self.effect, self.idempotent = effect, idempotent
@@ -202,9 +219,37 @@ def test_graph_store_worker_leases_recovers_and_persists_no_raw_output(tmp_path)
     assert worker.run_once() is False
     assert provider.calls[0][0] == "workspace-a"
     assert store.list_graphs("workspace-b") == []
+    dashboard = store.graph_dashboard("workspace-a", created["id"])
+    assert dashboard["runs"] == 1 and dashboard["succeeded"] == 1
+    assert store.list_graph_runs("workspace-b", created["id"]) == []
     raw = (tmp_path / "automation.sqlite3").read_bytes()
     assert b"ca_owned" not in raw and b"workspace-a" in raw
     assert created["state"] == "active"
+
+
+def test_graph_repair_queue_is_tenant_scoped_and_idempotent_per_run(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: 1_000)
+    created = store.create_graph("workspace-a", "Lecture", _read_graph(), activate=True)
+    claimed = store.claim_due_graph()
+    assert claimed is not None
+    first = store.enqueue_graph_repair(
+        "workspace-a", created["id"], claimed["run_id"], "dataflow",
+    )
+    second = store.enqueue_graph_repair(
+        "workspace-a", created["id"], claimed["run_id"], "dataflow",
+    )
+    assert first == second
+    try:
+        store.enqueue_graph_repair(
+            "workspace-b", created["id"], claimed["run_id"], "dataflow",
+        )
+    except LookupError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("cross-tenant repair accepted")
 
 
 class ExecuteComposioTransport:

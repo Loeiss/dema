@@ -11,12 +11,12 @@ import json
 from typing import Any, Mapping
 
 try:
-    from .automation_ir import AutomationTrigger, TriggerKind
+    from .automation_ir import AutomationTrigger, Effect, TriggerKind
     from .managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
     from .runtime_orchestrator import LogicalAutomation, LogicalStep
     from .runtime_selector import TaskKind
 except ImportError:  # pragma: no cover
-    from automation_ir import AutomationTrigger, TriggerKind
+    from automation_ir import AutomationTrigger, Effect, TriggerKind
     from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
     from runtime_orchestrator import LogicalAutomation, LogicalStep
     from runtime_selector import TaskKind
@@ -34,7 +34,7 @@ class ManagedLogicalPlan:
 
 
 def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
-                   provider: str) -> str:
+                   provider: str, *, polyglot_runtimes: Mapping[str, str] | None = None) -> str:
     """Describe only the reviewed portable operations to the planning model."""
     operations = []
     for contract in catalog.contracts(provider):
@@ -61,14 +61,22 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "Toute écriture alimentée par une recherche doit avoir une condition qui "
         "la saute lorsque le total vaut 0 ou que la liste est vide. "
         "N'invente aucune opération, aucun compte, provider, action, version, secret "
-        "ou credential. Une écriture doit avoir une idempotency_key métier stable.\n\n"
+        "ou credential. Une écriture doit avoir une idempotency_key métier stable. "
+        "Si et seulement si une transformation pure est nécessaire et que RUNTIMES "
+        "n'est pas vide, utilise operation=compute.transform, kind=code, runtime et "
+        "runtime_version exactement fournis, plus source. Le programme lit un JSON "
+        "sur stdin, écrit un seul JSON sur stdout, sans réseau, fichier, secret ni "
+        "effet externe. Préfère Python/JS/TS; Rust/Go/C/C++/Java uniquement pour un "
+        "calcul réellement intensif.\n\n"
         f"OPÉRATIONS AUTORISÉES:\n{json.dumps(operations, ensure_ascii=False)}\n\n"
+        f"RUNTIMES POLYGLOTTES CERTIFIÉS:\n{json.dumps(dict(polyglot_runtimes or {}), ensure_ascii=False)}\n\n"
         f"DEMANDE:\n{str(request)[:5000]}\n\nRÉPONSES CLIENT:\n{str(answers)[:5000]}"
     )
 
 
 def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog,
-                       provider: str, *, build_id: str) -> ManagedLogicalPlan | None:
+                       provider: str, *, build_id: str,
+                       polyglot_runtimes: Mapping[str, str] | None = None) -> ManagedLogicalPlan | None:
     """Turn untrusted planner JSON into a catalog-certified logical graph."""
     if not isinstance(payload, Mapping) or set(payload) - {
         "applicable", "name", "trigger", "steps",
@@ -90,11 +98,31 @@ def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog
         raise ManagedPlannerError("étapes managées invalides")
     steps = []
     allowed = {"step_id", "operation", "inputs", "depends_on", "condition",
-               "foreach", "idempotency_key"}
+               "foreach", "idempotency_key", "kind", "runtime",
+               "runtime_version", "source"}
     for row in rows:
         if not isinstance(row, Mapping) or set(row) - allowed:
             raise ManagedPlannerError("étape managée invalide")
         try:
+            if row.get("operation") == "compute.transform":
+                runtimes = dict(polyglot_runtimes or {})
+                runtime = str(row.get("runtime") or "")
+                version = str(row.get("runtime_version") or "")
+                if row.get("kind") != "code" or runtimes.get(runtime) != version:
+                    raise ManagedPlannerError("runtime polyglotte non certifié")
+                steps.append(LogicalStep(
+                    step_id=row.get("step_id"), kind=TaskKind.CODE,
+                    effect=Effect.READ,
+                    operation="compute.transform", inputs=row.get("inputs") or {},
+                    depends_on=tuple(row.get("depends_on") or ()),
+                    condition=row.get("condition"), foreach=row.get("foreach"),
+                    runtime=runtime, runtime_version=version, source=row.get("source"),
+                ))
+                continue
+            if any(row.get(field) is not None for field in (
+                "kind", "runtime", "runtime_version", "source",
+            )):
+                raise ManagedPlannerError("champs runtime sur une intégration")
             contract = catalog.require_operation(provider, str(row.get("operation") or ""))
             inputs = contract.validate_inputs(row.get("inputs") or {})
             steps.append(LogicalStep(

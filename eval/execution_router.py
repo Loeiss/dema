@@ -35,6 +35,19 @@ class ExecutionProvider(Protocol):
     def effect_for_action(self, component_key: str, component_version: str) -> str | None:
         """Return a server-audited effect, or None when no contract exists."""
 
+    def execute_code(
+        self,
+        workspace_id: str,
+        runtime: str,
+        runtime_version: str,
+        source: str,
+        inputs: Mapping[str, Any],
+    ) -> Any:
+        """Execute a pure transformation in a certified remote sandbox."""
+
+    def effect_for_code(self, runtime: str, runtime_version: str) -> str | None:
+        """Return ``read`` only for an exact certified polyglot runtime."""
+
 
 class ExecutionStatus(str, Enum):
     """Normalized outcome of an attempted step."""
@@ -206,9 +219,23 @@ class ExecutionRouter:
                 step.account_ref,
                 step.inputs,
             )
-        # Code and browser instructions cannot be proven side-effect-free from
-        # generated text. Their IR is supported now, but execution remains
-        # closed until a process-isolated code runner / captured browser exists.
+        if step.kind is StepKind.CODE:
+            resolver = getattr(provider, "effect_for_code", None)
+            verified = resolver(step.runtime, step.runtime_version) if resolver else None
+            if verified != Effect.READ.value:
+                raise _UnverifiedEffectError("code runtime is not certified read-only")
+            executor = getattr(provider, "execute_code", None)
+            if executor is None:
+                raise _UnverifiedEffectError("code provider has no isolated executor")
+            return executor(
+                self._workspace_id,
+                step.runtime,
+                step.runtime_version,
+                step.source,
+                step.inputs,
+            )
+        # Browser instructions cannot be proven side-effect-free from generated
+        # text. They remain closed until a captured, policy-gated agent exists.
         raise _UnverifiedEffectError("runtime has no isolated read contract")
 
     def execute_step(self, build_id: str, step: AutomationStep) -> ExecutionResult:
