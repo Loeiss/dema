@@ -5,6 +5,7 @@ data/fluxo_identity.sqlite3*
 data/identity.sqlite3*
 data/fluxo_automations.sqlite3*
 data/fluxo_mini_software.sqlite3*
+data/fluxo_action_certification.sqlite3*
 data/fluxo_oomol_connections.sqlite3*
 data/openrouter_prices.json
 data/polyglot_runtime_certificate.json
@@ -18,7 +19,9 @@ data/managed_actions.local.json
 # publiques, mais reste un état opérateur volumineux et non une autorité Git.
 data/managed_action_candidates.json
 data/managed_action_catalog_sync_report.json
+data/planner_candidate_benchmark_report.json
 data/composio_certification_fixture.json
+data/action_certification_fixture.json
 data/vertical_acceptance_fixture.json
 data/managed_hidden_holdout.jsonl
 data/managed_hidden_holdout_results.jsonl

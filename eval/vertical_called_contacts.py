@@ -34,6 +34,15 @@ _REQUIRED_OPERATIONS = {
 }
 
 
+def called_contacts_required_operations() -> tuple[str, ...]:
+    """Return the exact reviewed external capabilities of this vertical."""
+    return (
+        "hubspot.search_calls", "hubspot.read_call_contact_associations",
+        "hubspot.read_contacts_batch", "google_sheets.upsert_rows",
+        "gmail.send_email",
+    )
+
+
 # Pure adapter-owned transformation. It accepts the bounded range of shapes
 # returned by Composio without storing or logging the raw provider response.
 NORMALIZE_CONTACTS_SOURCE = r'''import json, sys

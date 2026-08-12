@@ -107,7 +107,18 @@ def test_generic_renderer_exposes_only_declared_fields(tmp_path):
     store.upsert_rows("workspace-a", app_id, "contacts", [_row()])
     rendered = store.render_view("workspace-a", app_id, "contacts_table")
     assert rendered["rows"] == [{"contact_id": "contact-1", "score": 10}]
+    assert rendered["columns"] == [
+        {"key": "contact_id", "label": "Contact"},
+        {"key": "score", "label": "Score"},
+    ]
     assert "qualified" not in rendered["rows"][0]
+    described = store.describe_app("workspace-a", app_id)
+    assert described == {
+        "app_id": app_id, "name": "Suivi commercial", "state": "active",
+        "views": [{"view_id": "contacts_table", "label": "Contacts", "type": "table"}],
+    }
+    with pytest.raises(MiniSoftwareStoreError, match="introuvable"):
+        store.describe_app("workspace-b", app_id)
 
 
 def test_successful_step_output_materializes_only_matching_active_app(tmp_path):

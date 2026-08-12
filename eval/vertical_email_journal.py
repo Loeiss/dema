@@ -19,6 +19,11 @@ except ImportError:  # pragma: no cover
 
 VERTICAL_ID = "gmail_journal_sheets.v1"
 
+
+def email_journal_required_operations() -> tuple[str, ...]:
+    """Return the exact reviewed external capabilities of this vertical."""
+    return ("gmail.list_messages", "gmail.fetch_message", "google_sheets.upsert_rows")
+
 EXTRACT_MESSAGE_IDS_SOURCE = r'''import json, sys
 payload = json.load(sys.stdin)
 root = payload.get("listing")

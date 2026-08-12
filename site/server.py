@@ -151,11 +151,18 @@ from managed_compiler import (ManagedCompileContext, ManagedMultiProviderCompile
 from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E402
                              planner_prompt)
+from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
+                                      CandidateCatalogError,
+                                      capability_selection_prompt,
+                                      parse_capability_selection,
+                                      parse_candidate_selection)
 from vertical_called_contacts import (build_called_contacts_plan,  # noqa: E402
+                                      called_contacts_required_operations,
                                       called_contacts_planner_instruction,
                                       detects_called_contacts_vertical)
 from vertical_email_journal import (build_email_journal_plan,  # noqa: E402
                                     detects_email_journal_vertical,
+                                    email_journal_required_operations,
                                     email_journal_planner_instruction)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
@@ -187,6 +194,8 @@ from integrations.managed_auth import (PILOT_APPS, PROVIDERS, canonical_app, com
 from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E402
 from mini_software_store import (MiniSoftwareStore,  # noqa: E402
                                  MiniSoftwareStoreError)
+from action_certification_store import (ActionCertificationStore,  # noqa: E402
+                                        ActionCertificationStoreError)
 from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
                            compile_mini_software)
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
@@ -205,6 +214,8 @@ _MINI_SOFTWARE_STORE: MiniSoftwareStore | None = None
 _PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
 _MANAGED_RUNTIME_WORKER: ManagedRuntimeWorker | None = None
 _MANAGED_ACTION_CATALOG: ManagedActionCatalog | None = None
+_ACTION_CANDIDATE_CATALOG: CandidateActionCatalog | None = None
+_ACTION_CERTIFICATION_STORE: ActionCertificationStore | None = None
 _POLYGLOT_PROVIDER: PolyglotExecutionProvider | None = None
 _PIPEDREAM_ACCOUNT_ID = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
 _PIPEDREAM_APP_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
@@ -320,6 +331,26 @@ def _managed_action_catalog() -> ManagedActionCatalog:
             ManagedActionCatalog.from_file(path) if path else ManagedActionCatalog()
         )
     return _MANAGED_ACTION_CATALOG
+
+
+def _action_candidate_catalog() -> CandidateActionCatalog:
+    """Load discovery metadata; it never grants execution authority."""
+    global _ACTION_CANDIDATE_CATALOG
+    if _ACTION_CANDIDATE_CATALOG is None:
+        configured = str(os.environ.get("FLUXO_ACTION_CANDIDATE_CATALOG") or "").strip()
+        path = pathlib.Path(configured) if configured else (
+            SITE.parent / "data/managed_action_candidates.json"
+        )
+        _ACTION_CANDIDATE_CATALOG = CandidateActionCatalog.from_file(path)
+    return _ACTION_CANDIDATE_CATALOG
+
+
+def _action_certification_store() -> ActionCertificationStore:
+    """Return the tenant-scoped metadata-only certification queue."""
+    global _ACTION_CERTIFICATION_STORE
+    if _ACTION_CERTIFICATION_STORE is None:
+        _ACTION_CERTIFICATION_STORE = ActionCertificationStore()
+    return _ACTION_CERTIFICATION_STORE
 
 
 def _managed_runtime_providers() -> dict[str, Any]:
@@ -10406,10 +10437,62 @@ class H(BaseHTTPRequestHandler):
                     required_apps, unsupported = _managed_request_apps(
                         f"{body.get('ask') or ''}\n{body.get('answers') or ''}"
                     )
-                    if not required_apps or unsupported:
+                    request_text = (
+                        f"{body.get('ask') or ''}\n{body.get('answers') or ''}"
+                    )
+                    try:
+                        candidate_shortlist = _action_candidate_catalog().shortlist(
+                            str(body.get("ask") or ""), str(body.get("answers") or ""),
+                        )
+                    except CandidateCatalogError:
+                        candidate_shortlist = ()
+                    if not required_apps and not candidate_shortlist:
+                        return {"ok": False, "applicable": False,
+                                "candidate_actions": [],
+                                "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
+                                             else "unsupported")}
+                    if detects_called_contacts_vertical(request_text):
+                        required = called_contacts_required_operations()
+                        for operation in required:
+                            _managed_action_catalog().require_operation(provider_id, operation)
+                        capabilities = {"covered": True,
+                                        "certified_operations": list(required),
+                                        "candidate_actions": (), "missing_capabilities": []}
+                    elif detects_email_journal_vertical(request_text):
+                        required = email_journal_required_operations()
+                        for operation in required:
+                            _managed_action_catalog().require_operation(provider_id, operation)
+                        capabilities = {"covered": True,
+                                        "certified_operations": list(required),
+                                        "candidate_actions": (), "missing_capabilities": []}
+                    else:
+                        capability_raw = _gen_capped(capability_selection_prompt(
+                            str(body.get("ask") or ""), str(body.get("answers") or ""),
+                            _managed_action_catalog(), provider_id, candidate_shortlist,
+                        ), FLASH, cap=90)
+                        capability_payload = extract_json(capability_raw) if capability_raw else None
+                        if not isinstance(capability_payload, dict):
+                            raise ManagedPlannerError("sélection de capacités absente")
+                        capabilities = parse_capability_selection(
+                            capability_payload, _managed_action_catalog(), provider_id,
+                            candidate_shortlist,
+                        )
+                    if capabilities["candidate_actions"]:
+                        queued = _action_certification_store().enqueue(
+                            session["workspace_id"], capabilities["candidate_actions"],
+                        )
                         return {
-                            "ok": False,
-                            "applicable": False,
+                            "ok": True, "applicable": False,
+                            "status": "certification_required",
+                            "certified_operations": capabilities["certified_operations"],
+                            "candidate_actions": queued,
+                            "fallback": None,
+                        }
+                    if capabilities["covered"] is not True:
+                        return {
+                            "ok": False, "applicable": False,
+                            "candidate_actions": [],
+                            "missing_capabilities": capabilities["missing_capabilities"],
                             "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
                                          else "unsupported"),
                         }
@@ -10417,9 +10500,8 @@ class H(BaseHTTPRequestHandler):
                         str(body.get("ask") or ""), str(body.get("answers") or ""),
                         _managed_action_catalog(), provider_id,
                         polyglot_runtimes=_certified_polyglot_runtimes(),
-                    )
-                    request_text = (
-                        f"{body.get('ask') or ''}\n{body.get('answers') or ''}"
+                        candidate_actions=[],
+                        validated_operations=capabilities["certified_operations"],
                     )
                     if detects_called_contacts_vertical(request_text):
                         prompt += "\n\n" + called_contacts_planner_instruction()
@@ -10429,6 +10511,24 @@ class H(BaseHTTPRequestHandler):
                     payload = extract_json(raw) if raw else None
                     if not isinstance(payload, dict):
                         raise ManagedPlannerError("le planificateur n’a pas produit de JSON")
+                    if payload.get("applicable") is not True:
+                        selected_raw = payload.get("candidate_actions")
+                        if not isinstance(selected_raw, list) or not selected_raw:
+                            return {"ok": False, "applicable": False,
+                                    "candidate_actions": [],
+                                    "unsupported_services": sorted(unsupported),
+                                    "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
+                                                 else "unsupported")}
+                        selected = parse_candidate_selection(payload, candidate_shortlist)
+                        queued = _action_certification_store().enqueue(
+                            session["workspace_id"], selected,
+                        )
+                        return {
+                            "ok": True, "applicable": False,
+                            "status": "certification_required",
+                            "candidate_actions": queued,
+                            "fallback": None,
+                        }
                     result = _compile_and_sandbox_managed_plan(
                         session["workspace_id"], provider_id, payload,
                         _new_job_id("managed"), required_apps=required_apps,
@@ -10444,7 +10544,8 @@ class H(BaseHTTPRequestHandler):
                     ok, payload = self._paid_llm_or_error(
                         session["workspace_id"], p, _managed_plan_response,
                     )
-                except (ManagedPlannerError, ManagedCatalogError, AutomationStoreError):
+                except (ManagedPlannerError, ManagedCatalogError, AutomationStoreError,
+                        CandidateCatalogError, ActionCertificationStoreError):
                     self._send({"ok": False, "error": "plan managé non certifiable",
                                 "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
                                              else "unsupported")}, code=409,
@@ -10458,6 +10559,15 @@ class H(BaseHTTPRequestHandler):
                     return
                 if ok:
                     self._send(payload, headers={"Cache-Control": "no-store"})
+            elif p == "/api/action-certification/list":
+                try:
+                    rows = _action_certification_store().list(session["workspace_id"])
+                except ActionCertificationStoreError:
+                    self._send({"ok": False, "error": "file de certification indisponible"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "actions": rows},
+                           headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/list":
                 try:
                     rows = _automation_store().list_graphs(session["workspace_id"])
@@ -10538,6 +10648,16 @@ class H(BaseHTTPRequestHandler):
                                headers={"Cache-Control": "no-store"})
                     return
                 self._send({"ok": True, "apps": apps}, headers={"Cache-Control": "no-store"})
+            elif p == "/api/mini-software/describe":
+                try:
+                    app = _mini_software_store().describe_app(
+                        session["workspace_id"], str(body.get("app_id") or ""),
+                    )
+                except MiniSoftwareStoreError:
+                    self._send({"ok": False, "error": "mini-logiciel introuvable"}, code=404,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "app": app}, headers={"Cache-Control": "no-store"})
             elif p == "/api/mini-software/view":
                 try:
                     view = _mini_software_store().render_view(

@@ -187,6 +187,28 @@ class MiniSoftwareStore:
         finally:
             database.close()
 
+    def describe_app(self, workspace_id: str, app_id: str) -> dict[str, Any]:
+        """Return safe view metadata for the generic dashboard renderer."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        app = _opaque(app_id, "app_id")
+        database = self._connect()
+        try:
+            row = database.execute(
+                "SELECT name,state FROM mini_apps WHERE id=? AND workspace_id=?",
+                (app, workspace),
+            ).fetchone()
+            if row is None:
+                raise MiniSoftwareStoreError("mini-logiciel introuvable")
+            manifest = self._manifest(database, workspace, app)
+        finally:
+            database.close()
+        return {
+            "app_id": app, "name": str(row["name"]), "state": str(row["state"]),
+            "views": [{
+                "view_id": view["view_id"], "label": view["label"], "type": view["type"],
+            } for view in manifest["views"]],
+        }
+
     def _manifest(self, database: sqlite3.Connection, workspace: str, app_id: str) -> dict[str, Any]:
         row = database.execute(
             "SELECT manifest_ciphertext FROM mini_apps WHERE id=? AND workspace_id=?",
@@ -315,9 +337,13 @@ class MiniSoftwareStore:
         rows = self.read_table(workspace, app, view["table_id"], limit=limit)
         fields = list(view["fields"])
         if view["type"] == "table":
+            table = next(item for item in manifest["tables"]
+                         if item["table_id"] == view["table_id"])
+            labels = {column["key"]: column["label"] for column in table["columns"]}
             return {
                 "view_id": view_name, "type": "table", "label": view["label"],
                 "fields": fields,
+                "columns": [{"key": field, "label": labels[field]} for field in fields],
                 "rows": [{field: row.get(field) for field in fields} for row in rows],
             }
         values = [row.get(fields[-1]) for row in rows]

@@ -1,0 +1,288 @@
+"""Bounded discovery catalog for planner-requested action certification.
+
+This module is deliberately outside the execution trust boundary.  A candidate
+can be shown to the planning model and queued for review, but never compiled or
+executed until it appears in the separately reviewed managed action catalog.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import os
+import pathlib
+import re
+import unicodedata
+from typing import Any, Iterable, Mapping
+
+try:
+    from .managed_action_catalog import ManagedActionCatalog
+except ImportError:  # pragma: no cover
+    from managed_action_catalog import ManagedActionCatalog
+
+
+AUTHORITY = "candidate_only_reviewed_manifest_grants_execution"
+_TOKEN = re.compile(r"[a-z0-9]{2,}")
+_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,240}$")
+
+
+class CandidateCatalogError(ValueError):
+    """Raised when discovery metadata crosses its non-executable contract."""
+
+
+def _tokens(value: Any) -> frozenset[str]:
+    normalized = unicodedata.normalize("NFKD", str(value or "").lower())
+    normalized = "".join(char for char in normalized if not unicodedata.combining(char))
+    tokens = set(_TOKEN.findall(normalized))
+    translations = {
+        "cherche": {"search", "find"}, "chercher": {"search", "find"},
+        "recherche": {"search", "find"}, "trouve": {"search", "find"},
+        "trouver": {"search", "find"}, "recupere": {"get", "list", "fetch"},
+        "recuperer": {"get", "list", "fetch"}, "liste": {"list"},
+        "lister": {"list"}, "envoie": {"send"}, "envoyer": {"send"},
+        "ajoute": {"add", "create"}, "ajouter": {"add", "create"},
+        "cree": {"create"}, "creer": {"create"}, "modifie": {"update"},
+        "modifier": {"update"}, "email": {"mail", "message"},
+        "courriel": {"email", "mail", "message"},
+    }
+    for token in tuple(tokens):
+        tokens.update(translations.get(token, ()))
+    return frozenset(tokens)
+
+
+@dataclass(frozen=True)
+class CandidateAction:
+    """A value-free provider action proposal, never an execution authority."""
+
+    provider: str
+    app: str
+    action: str
+    version: str
+    name: str
+    effect: str
+    status: str
+    sandbox_read_eligible: bool
+    managed_auth_available: bool
+    required_inputs: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, row: Mapping[str, Any]) -> "CandidateAction":
+        allowed_effects = {"read", "write", "destructive", "unknown"}
+        provider, app = str(row.get("provider") or ""), str(row.get("app") or "")
+        action, version = str(row.get("action") or ""), str(row.get("version") or "")
+        status, effect = str(row.get("status") or ""), str(row.get("effect") or "")
+        if (not all(_SAFE.fullmatch(value) for value in (provider, app, action, version, status))
+                or effect not in allowed_effects):
+            raise CandidateCatalogError("action candidate invalide")
+        inputs = row.get("inputs")
+        if not isinstance(inputs, list) or len(inputs) > 3_000:
+            raise CandidateCatalogError("schéma candidat invalide")
+        required = []
+        for field in inputs:
+            if not isinstance(field, Mapping):
+                raise CandidateCatalogError("schéma candidat invalide")
+            name = str(field.get("name") or "")
+            if not _SAFE.fullmatch(name):
+                raise CandidateCatalogError("champ candidat invalide")
+            if field.get("required") is True:
+                required.append(name)
+        name = str(row.get("name") or action).strip()[:240]
+        return cls(
+            provider=provider, app=app, action=action, version=version, name=name,
+            effect=effect, status=status,
+            sandbox_read_eligible=row.get("sandbox_read_eligible") is True,
+            managed_auth_available=row.get("managed_auth_available") is True,
+            # Huge provider schemas remain discoverable but cannot inflate the
+            # bounded planner context. Full schema review happens at certification.
+            required_inputs=tuple(sorted(set(required))[:80]),
+        )
+
+    @property
+    def key(self) -> str:
+        return f"{self.provider}:{self.app}:{self.action}@{self.version}"
+
+    def prompt_dict(self) -> dict[str, Any]:
+        """Return only bounded metadata useful to the planner."""
+        return {
+            "candidate_id": self.key, "application": self.app,
+            "action": self.action, "name": self.name, "effect": self.effect,
+            "required_inputs": list(self.required_inputs),
+        }
+
+
+class CandidateActionCatalog:
+    """In-memory search index loaded from a private, reproducible snapshot."""
+
+    def __init__(self, candidates: Iterable[CandidateAction]) -> None:
+        rows = tuple(candidates)
+        if len(rows) > 50_000 or len({row.key for row in rows}) != len(rows):
+            raise CandidateCatalogError("catalogue candidat invalide")
+        self._rows = rows
+        self._by_key = {row.key: row for row in rows}
+        self._tokens = {
+            row.key: _tokens(f"{row.app} {row.action} {row.name}") for row in rows
+        }
+
+    @classmethod
+    def from_file(cls, path: str | pathlib.Path) -> "CandidateActionCatalog":
+        source = pathlib.Path(path)
+        if source.is_symlink() or not source.is_file():
+            raise CandidateCatalogError("catalogue candidat absent")
+        stat = source.stat()
+        if stat.st_size > 100_000_000 or stat.st_mode & 0o077:
+            raise CandidateCatalogError("permissions du catalogue candidat invalides")
+        try:
+            payload = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CandidateCatalogError("catalogue candidat illisible") from exc
+        if (not isinstance(payload, Mapping) or payload.get("schema_version") != "1.0"
+                or payload.get("authority") != AUTHORITY
+                or not isinstance(payload.get("candidates"), list)):
+            raise CandidateCatalogError("autorité du catalogue candidat invalide")
+        return cls(CandidateAction.from_mapping(row) for row in payload["candidates"]
+                   if isinstance(row, Mapping) and row.get("status") != "certified")
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def require(self, candidate_id: str) -> CandidateAction:
+        try:
+            return self._by_key[str(candidate_id)]
+        except KeyError as exc:
+            raise CandidateCatalogError("action candidate inconnue") from exc
+
+    def shortlist(self, request: str, answers: str = "", *, limit: int = 60) -> tuple[CandidateAction, ...]:
+        """Rank a small lexical shortlist without sending the full registry to an LLM."""
+        if not 1 <= limit <= 100:
+            raise CandidateCatalogError("limite candidate invalide")
+        query = _tokens(f"{request} {answers}")
+        if not query:
+            return ()
+        app_names = {row.app for row in self._rows}
+        requested_apps = {
+            app for app in app_names
+            if _tokens(app) and _tokens(app) <= query
+        }
+        aliases = {
+            "google sheets": "googlesheets", "google sheet": "googlesheets",
+            "google drive": "googledrive", "google calendar": "googlecalendar",
+        }
+        for label, app in aliases.items():
+            if set(label.split()) <= query and app in app_names:
+                requested_apps.add(app)
+        scored = []
+        for row in self._rows:
+            if requested_apps and row.app not in requested_apps:
+                continue
+            overlap = query & self._tokens[row.key]
+            if not overlap:
+                continue
+            app_tokens = _tokens(row.app)
+            score = len(overlap) * 10 + len(query & app_tokens) * 25
+            score += 4 if row.managed_auth_available else 0
+            score += 3 if row.sandbox_read_eligible else 0
+            scored.append((score, row.app in query, row.key, row))
+        scored.sort(key=lambda item: (-item[0], -int(item[1]), item[2]))
+        # Prevent one large integration from crowding every other explicitly
+        # requested app out of the model's bounded context.
+        per_app: dict[str, int] = {}
+        result = []
+        for item in scored:
+            row = item[3]
+            if per_app.get(row.app, 0) >= 20:
+                continue
+            result.append(row)
+            per_app[row.app] = per_app.get(row.app, 0) + 1
+            if len(result) == limit:
+                break
+        if len(result) < limit and not requested_apps:
+            selected = {row.key for row in result}
+            result.extend(item[3] for item in scored
+                          if item[3].key not in selected)
+        return tuple(result[:limit])
+
+
+def parse_candidate_selection(
+    payload: Mapping[str, Any], shortlist: Iterable[CandidateAction], *, maximum: int = 12,
+) -> tuple[CandidateAction, ...]:
+    """Validate untrusted planner selection against the exact supplied shortlist."""
+    if not isinstance(payload, Mapping) or payload.get("applicable") is not False:
+        raise CandidateCatalogError("sélection candidate invalide")
+    if set(payload) - {"applicable", "candidate_actions", "reason"}:
+        raise CandidateCatalogError("sélection candidate invalide")
+    selected = payload.get("candidate_actions")
+    if not isinstance(selected, list) or not 1 <= len(selected) <= maximum:
+        raise CandidateCatalogError("sélection candidate vide ou trop large")
+    available = {row.key: row for row in shortlist}
+    result = []
+    for value in selected:
+        key = str(value)
+        if key not in available or key in {row.key for row in result}:
+            raise CandidateCatalogError("action candidate hors shortlist")
+        result.append(available[key])
+    return tuple(result)
+
+
+def capability_selection_prompt(
+    request: str, answers: str, managed: ManagedActionCatalog, provider: str,
+    shortlist: Iterable[CandidateAction],
+) -> str:
+    """Ask only which capabilities are needed, independently of client values."""
+    certified = [{
+        "operation": row.operation, "application": row.app, "effect": row.effect.value,
+    } for row in managed.contracts(provider)]
+    candidates = [row.prompt_dict() for row in shortlist]
+    return (
+        "Tu sélectionnes les capacités nécessaires à une automatisation, sans encore "
+        "configurer leurs valeurs. Retourne uniquement un JSON brut exact: "
+        "{\"covered\":true|false,\"certified_operations\":[\"operation exacte\"],"
+        "\"candidate_actions\":[\"candidate_id exact\"],\"missing_capabilities\":[\"description courte\"]}. "
+        "Utilise d'abord les opérations certifiées. Ajoute une action candidate seulement "
+        "si aucune opération certifiée n'accomplit cette capacité. Ne sélectionne jamais "
+        "une action approximative. covered=true si l'union des deux listes couvre toutes "
+        "les étapes EXTERNES. La planification horaire, les conditions, filtres, boucles, "
+        "agrégations, déduplications, résumés IA et transformations de données sont des "
+        "primitives Fluxo déjà disponibles : ne les marque jamais comme absentes et ne "
+        "cherche pas de candidate pour elles. Les identifiants, destinataires et filtres "
+        "client manquants ne rendent pas la capacité absente. N'invente aucun identifiant. Maximum 20 "
+        "opérations certifiées, 12 candidates et 8 capacités absentes.\n\n"
+        f"CERTIFIÉES:\n{json.dumps(certified, ensure_ascii=False)}\n\n"
+        f"CANDIDATES NON EXÉCUTABLES:\n{json.dumps(candidates, ensure_ascii=False)}\n\n"
+        f"DEMANDE:\n{str(request)[:5000]}\n\nRÉPONSES CLIENT:\n{str(answers)[:5000]}"
+    )
+
+
+def parse_capability_selection(
+    payload: Mapping[str, Any], managed: ManagedActionCatalog, provider: str,
+    shortlist: Iterable[CandidateAction],
+) -> dict[str, Any]:
+    """Validate model capability choices against both exact supplied catalogs."""
+    allowed = {"covered", "certified_operations", "candidate_actions", "missing_capabilities"}
+    if not isinstance(payload, Mapping) or set(payload) != allowed \
+            or not isinstance(payload.get("covered"), bool):
+        raise CandidateCatalogError("sélection de capacités invalide")
+    certified_raw, candidates_raw, missing = (
+        payload["certified_operations"], payload["candidate_actions"],
+        payload["missing_capabilities"],
+    )
+    if (not isinstance(certified_raw, list) or len(certified_raw) > 20
+            or not isinstance(candidates_raw, list) or len(candidates_raw) > 12
+            or not isinstance(missing, list) or len(missing) > 8
+            or any(not isinstance(value, str) or not value.strip() or len(value) > 160
+                   for value in missing)):
+        raise CandidateCatalogError("sélection de capacités invalide")
+    certified_available = {row.operation for row in managed.contracts(provider)}
+    certified = tuple(str(value) for value in certified_raw)
+    if len(set(certified)) != len(certified) or not set(certified) <= certified_available:
+        raise CandidateCatalogError("opération certifiée inventée")
+    available = {row.key: row for row in shortlist}
+    candidate_ids = tuple(str(value) for value in candidates_raw)
+    if len(set(candidate_ids)) != len(candidate_ids) or not set(candidate_ids) <= set(available):
+        raise CandidateCatalogError("action candidate inventée")
+    covered = bool(certified or candidate_ids) and not missing
+    return {
+        # The model's boolean is advisory and often contradicts its own exact
+        # lists. Coverage is derived deterministically from validated evidence.
+        "covered": covered, "certified_operations": list(certified),
+        "candidate_actions": tuple(available[key] for key in candidate_ids),
+        "missing_capabilities": [str(value).strip() for value in missing],
+    }

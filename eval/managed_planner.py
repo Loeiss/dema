@@ -36,7 +36,9 @@ class ManagedLogicalPlan:
 
 
 def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
-                   provider: str, *, polyglot_runtimes: Mapping[str, str] | None = None) -> str:
+                   provider: str, *, polyglot_runtimes: Mapping[str, str] | None = None,
+                   candidate_actions: list[Mapping[str, Any]] | None = None,
+                   validated_operations: list[str] | None = None) -> str:
     """Describe only the reviewed portable operations to the planning model."""
     operations = []
     for contract in catalog.contracts(provider):
@@ -53,7 +55,11 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "Tu planifies une automatisation Fluxo avec un catalogue FERME. Retourne "
         "uniquement un JSON brut. Si toutes les étapes nécessaires ne peuvent pas "
         "être réalisées avec les opérations autorisées, retourne "
-        "{\"applicable\":false}. Sinon retourne: "
+        "{\"applicable\":false,\"candidate_actions\":[\"candidate_id exact\"]}. "
+        "candidate_actions doit contenir uniquement les actions CANDIDATES strictement "
+        "nécessaires à la demande, jamais une alternative approximative. Ces actions "
+        "seront seulement proposées à la certification et ne seront pas exécutées. "
+        "S'il n'existe aucun candidat exact, retourne candidate_actions vide. Sinon retourne: "
         "{\"applicable\":true,\"name\":\"...\",\"trigger\":{\"kind\":\"schedule\","
         "\"config\":{\"interval_seconds\":1800}},\"steps\":[{\"step_id\":\"s1\","
         "\"operation\":\"...\",\"inputs\":{},\"depends_on\":[]}]} . "
@@ -71,6 +77,11 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "effet externe. Préfère Python/JS/TS; Rust/Go/C/C++/Java uniquement pour un "
         "calcul réellement intensif.\n\n"
         f"OPÉRATIONS AUTORISÉES:\n{json.dumps(operations, ensure_ascii=False)}\n\n"
+        f"CAPACITÉS REQUISES DÉJÀ VALIDÉES:\n{json.dumps(list(validated_operations or ()), ensure_ascii=False)}\n"
+        "Si cette liste n'est pas vide, les capacités externes de la demande sont "
+        "déjà couvertes: construis le plan avec ces opérations et ne retourne "
+        "applicable=false que si une valeur métier indispensable manque réellement.\n\n"
+        f"ACTIONS CANDIDATES NON EXÉCUTABLES:\n{json.dumps(list(candidate_actions or ()), ensure_ascii=False)}\n\n"
         f"PRIMITIVES FLUXO GRATUITES:\n{json.dumps(sorted(PRIMITIVES), ensure_ascii=False)}\n\n"
         f"RUNTIMES POLYGLOTTES CERTIFIÉS:\n{json.dumps(dict(polyglot_runtimes or {}), ensure_ascii=False)}\n\n"
         f"DEMANDE:\n{str(request)[:5000]}\n\nRÉPONSES CLIENT:\n{str(answers)[:5000]}"

@@ -38,6 +38,30 @@ def test_planner_prompt_hides_provider_actions_versions_and_accounts():
     assert "account_ref" not in prompt
 
 
+def test_prompt_exposes_candidates_as_non_executable_exact_ids_only():
+    prompt = planner_prompt(
+        "Lis mes contacts", "", _catalog(), "composio",
+        candidate_actions=[{
+            "candidate_id": "composio:hubspot:HUBSPOT_LIST_CONTACTS@20260812_00",
+            "application": "hubspot", "action": "HUBSPOT_LIST_CONTACTS",
+            "name": "List contacts", "effect": "read", "required_inputs": [],
+        }],
+    )
+    assert "ACTIONS CANDIDATES NON EXÉCUTABLES" in prompt
+    assert "composio:hubspot:HUBSPOT_LIST_CONTACTS@20260812_00" in prompt
+    assert "seulement proposées à la certification" in prompt
+
+
+def test_prompt_distinguishes_validated_capabilities_from_missing_values():
+    prompt = planner_prompt(
+        "Lis mes contacts", "limite 20", _catalog(), "composio",
+        validated_operations=["crm.read"],
+    )
+    assert "CAPACITÉS REQUISES DÉJÀ VALIDÉES" in prompt
+    assert '"crm.read"' in prompt
+    assert "valeur métier indispensable" in prompt
+
+
 def test_logical_plan_is_locked_to_catalog_effect_component_and_version():
     result = parse_logical_plan({
         "applicable": True,

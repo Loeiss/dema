@@ -76,6 +76,11 @@ class Apps:
             raise RuntimeError
         return {"view_id": view, "type": "table", "fields": ["message_id"], "rows": []}
 
+    def describe_app(self, workspace, app):
+        if (workspace, app) != ("workspace-1", "app-1"):
+            raise RuntimeError
+        return {"app_id": app, "name": "Journal", "state": "active", "views": []}
+
 
 def test_routes_publish_list_and_render_only_in_session_workspace(monkeypatch):
     srv, graphs, apps = _server(), Graphs(), Apps()
@@ -98,6 +103,10 @@ def test_routes_publish_list_and_render_only_in_session_workspace(monkeypatch):
 
         _, listed = _post(base, "/api/mini-software/list", {}, cookie)
         assert listed["apps"] == [{"id": "app-1", "name": "Journal"}]
+        _, described = _post(base, "/api/mini-software/describe", {
+            "app_id": "app-1",
+        }, cookie)
+        assert described["app"]["name"] == "Journal"
         _, rendered = _post(base, "/api/mini-software/view", {
             "app_id": "app-1", "view_id": "messages_table",
         }, cookie)
