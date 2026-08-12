@@ -33,3 +33,18 @@ Les exécutions IR Pipedream passent par `RuntimeOrchestrator`, qui relie le
 sélecteur, le sandbox et ce moniteur avec les mêmes identifiants de build.
 Lorsqu'un appelant ne fournit pas l'effet d'une étape, le moniteur suppose une
 écriture possible : seul un effet `read` explicite peut autoriser un retry.
+
+## Worker de réparation durable
+
+Les défauts moteur classés `repair` entrent dans `managed_graph_repairs`. Le
+worker générique peut désormais réclamer atomiquement une tâche, récupérer l'IR
+chiffrée du bon workspace, appeler un correcteur injecté, puis exiger une
+validation indépendante avant de publier une nouvelle version. Une réparation
+rejetée est marquée `failed`; une tâche `processing` abandonnée redevient
+réclamable après expiration du lease. Aucun texte d'erreur, output fournisseur
+ou secret n'est persisté dans la queue.
+
+Le worker ne transforme jamais une erreur client/externe en modification du
+graphe. Les correcteurs réellement activés doivent rester des classes fermées
+et testées ; l'infrastructure de queue n'est pas, à elle seule, une preuve que
+la classe a été réparée.

@@ -143,3 +143,51 @@ class ManagedRuntimeWorker:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=max(0.0, float(timeout)))
+
+
+class ManagedRepairWorker:
+    """Durably consume engine-repair jobs through injected fail-closed capabilities."""
+
+    def __init__(self, store: AutomationStore, repairer: Any, validator: Any, *,
+                 poll_seconds: float = 5.0, lease_seconds: int = 300):
+        if not callable(repairer) or not callable(validator):
+            raise ValueError("capacités de réparation absentes")
+        self.store, self.repairer, self.validator = store, repairer, validator
+        self.poll_seconds, self.lease_seconds = float(poll_seconds), int(lease_seconds)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def run_once(self) -> bool:
+        """Repair one queued graph, publishing only an independently valid IR."""
+        claimed = self.store.claim_graph_repair(lease_seconds=self.lease_seconds)
+        if claimed is None:
+            return False
+        try:
+            repaired = self.repairer(claimed["automation"], claimed["repair_class"])
+            if repaired is None or self.validator(claimed["workspace_id"], repaired) is not True:
+                raise ValueError("réparation non certifiée")
+            self.store.finish_graph_repair(
+                claimed["repair_id"], resolved=True, automation=repaired,
+            )
+        except Exception:  # noqa: BLE001 - repair details remain private
+            self.store.finish_graph_repair(claimed["repair_id"], resolved=False)
+        return True
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            if not self.run_once():
+                self._stop.wait(self.poll_seconds)
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._loop, name="fluxo-managed-repair", daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(0.0, float(timeout)))

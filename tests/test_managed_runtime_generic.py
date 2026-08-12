@@ -19,7 +19,8 @@ from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E
 from eval.managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # noqa: E402
 from eval.runtime_orchestrator import LogicalAutomation, LogicalStep  # noqa: E402
 from eval.runtime_selector import TaskKind  # noqa: E402
-from managed_runtime import ManagedRuntimeWorker, StoreIdempotencyLedger  # noqa: E402
+from managed_runtime import (ManagedRepairWorker, ManagedRuntimeWorker,  # noqa: E402
+                             StoreIdempotencyLedger)
 from integrations.composio import ComposioProvider  # noqa: E402
 from integrations.oomol import OOMOLProvider  # noqa: E402
 
@@ -256,6 +257,50 @@ def test_graph_repair_queue_is_tenant_scoped_and_idempotent_per_run(tmp_path):
         pass
     else:  # pragma: no cover
         raise AssertionError("cross-tenant repair accepted")
+
+
+def test_repair_worker_claims_validates_and_publishes_atomically(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: 1_000)
+    graph = store.create_graph("workspace-a", "Lecture", _read_graph(), activate=True)
+    claimed = store.claim_due_graph()
+    repair_id = store.enqueue_graph_repair(
+        "workspace-a", graph["id"], claimed["run_id"], "dataflow",
+    )
+    worker = ManagedRepairWorker(
+        store, lambda automation, category: automation,
+        lambda workspace, automation: workspace == "workspace-a",
+    )
+    assert worker.run_once() is True
+    assert store.claim_graph_repair() is None
+    with store._connect() as database:
+        state = database.execute(
+            "SELECT state FROM managed_graph_repairs WHERE id=?", (repair_id,),
+        ).fetchone()[0]
+    assert state == "resolved"
+
+
+def test_repair_worker_fails_closed_when_validator_rejects(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: 1_000)
+    graph = store.create_graph("workspace-a", "Lecture", _read_graph(), activate=True)
+    claimed = store.claim_due_graph()
+    repair_id = store.enqueue_graph_repair(
+        "workspace-a", graph["id"], claimed["run_id"], "logic",
+    )
+    assert ManagedRepairWorker(
+        store, lambda automation, category: automation,
+        lambda workspace, automation: False,
+    ).run_once() is True
+    with store._connect() as database:
+        state = database.execute(
+            "SELECT state FROM managed_graph_repairs WHERE id=?", (repair_id,),
+        ).fetchone()[0]
+    assert state == "failed"
 
 
 class ExecuteComposioTransport:

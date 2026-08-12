@@ -922,6 +922,83 @@ class AutomationStore:
             raise LookupError("graphe introuvable")
         return str(row["id"])
 
+    def claim_graph_repair(self, *, lease_seconds: int = 300) -> dict[str, Any] | None:
+        """Lease one queued/stale repair and decrypt only its tenant-owned IR."""
+        if not 30 <= int(lease_seconds) <= 3600:
+            raise AutomationStoreError("durée de lease invalide")
+        try:
+            from eval.automation_ir import AutomationIR
+        except ImportError:  # pragma: no cover
+            from automation_ir import AutomationIR
+        now = int(self._clock())
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                """SELECT r.*,g.ir_ciphertext FROM managed_graph_repairs r
+                   JOIN managed_graphs g ON g.id=r.graph_id AND g.workspace_id=r.workspace_id
+                   WHERE r.state='queued' OR (r.state='processing' AND r.updated_at<=?)
+                   ORDER BY r.created_at,r.id LIMIT 1""", (now - int(lease_seconds),),
+            ).fetchone()
+            if row is None:
+                database.execute("COMMIT")
+                return None
+            database.execute(
+                "UPDATE managed_graph_repairs SET state='processing',updated_at=? WHERE id=?",
+                (now, row["id"]),
+            )
+            database.execute("COMMIT")
+            payload = self._decrypt(str(row["ir_ciphertext"]))
+            return {
+                "repair_id": str(row["id"]), "graph_id": str(row["graph_id"]),
+                "workspace_id": str(row["workspace_id"]),
+                "repair_class": str(row["repair_class"] or "unknown"),
+                "automation": AutomationIR.from_dict(payload["ir"]),
+            }
+        except Exception:
+            try: database.execute("ROLLBACK")
+            except sqlite3.OperationalError: pass
+            raise
+        finally:
+            database.close()
+
+    def finish_graph_repair(self, repair_id: str, *, resolved: bool,
+                            automation: Any | None = None) -> None:
+        """Atomically publish a validated repaired IR or mark the attempt failed."""
+        repair = _opaque(repair_id, "repair_id")
+        now = int(self._clock())
+        ciphertext = None
+        if resolved:
+            if automation is None or not hasattr(automation, "to_dict"):
+                raise AutomationStoreError("IR réparée absente")
+            ciphertext = self._encrypt({"ir": automation.to_dict()})
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                "SELECT graph_id FROM managed_graph_repairs WHERE id=? AND state='processing'",
+                (repair,),
+            ).fetchone()
+            if row is None:
+                raise LookupError("réparation active introuvable")
+            if resolved:
+                database.execute(
+                    """UPDATE managed_graphs SET ir_ciphertext=?,state='active',next_run_at=?,
+                           lease_until=NULL,current_run_id=NULL,updated_at=? WHERE id=?""",
+                    (ciphertext, now, now, row["graph_id"]),
+                )
+            database.execute(
+                "UPDATE managed_graph_repairs SET state=?,updated_at=? WHERE id=?",
+                ("resolved" if resolved else "failed", now, repair),
+            )
+            database.execute("COMMIT")
+        except Exception:
+            try: database.execute("ROLLBACK")
+            except sqlite3.OperationalError: pass
+            raise
+        finally:
+            database.close()
+
     def prepare_graph_effect(self, graph_id: str, business_key: str) -> str | None:
         """Reserve one graph write; existing/ambiguous effects never retry."""
         identifier = _opaque(graph_id, "graph_id")
