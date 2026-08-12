@@ -1851,6 +1851,7 @@ async function deploy(){
     toast('Ce brouillon contient encore des erreurs connues. Téléchargez-le ou relancez une réparation avant de l’activer.');
     return;
   }
+  if(window._result&&window._result.runtime_kind==='managed') return deployDirectManaged();
   if((await managedN8n()).enabled){ return deployManaged(); }
   toast('L’installation gérée par Fluxo est momentanément indisponible.');
   return;
@@ -1922,6 +1923,34 @@ async function deploy(){
       : 'Vérifiez l\'adresse et la clé API n8n (Réglages → API).';
     box.innerHTML='<b>Impossible d'+"'"+'installer :</b> '+(d.error||'erreur')+'<div class="small" style="margin-top:6px">'+hint+'</div>';
   }
+}
+
+async function deployDirectManaged(){
+  const box=$('deployResult'); box.hidden=false;
+  box.innerHTML='<span class="spin"></span>Activation sécurisée dans Fluxo...';
+  let d;
+  try{
+    d=await api('automations/managed/deploy-job',{
+      job:window._job, name:window._runName||'Automatisation Fluxo'
+    });
+  }catch(e){ box.innerHTML='<b>Activation indisponible.</b>'; return; }
+  if(!d.ok||!d.automation){
+    box.innerHTML='<b>Activation impossible.</b><div class="small" style="margin-top:6px">'+esc(d.error||'Réessayez dans un instant.')+'</div>';
+    return;
+  }
+  window._source={managed_runtime:true,id:d.automation.id}; window._deployedOnce=true;
+  if(window._result){ window._result.source=window._source; window._result.deployed=true; }
+  try{
+    const list=allRuns(), rid=window._result&&window._result.id;
+    const i=list.findIndex(r=>r.id===rid);
+    if(i>=0){ list[i].source=window._source; list[i].deployed=true; localStorage.fluxo_runs=JSON.stringify(list); }
+  }catch(e){}
+  $('deployTitle').textContent='Automatisation active';
+  $('deployBtn').textContent='✓ Active'; $('deployBtn').disabled=true;
+  $('deployDesc').textContent='Fluxo exécute, surveille et répare cette automatisation sans exposer son moteur interne.';
+  setDeployTop(true);
+  box.innerHTML='<b class="ok">✓ Automatisation activée dans Fluxo.</b>'
+    +'<div class="ok small" style="margin-top:6px">Les comptes OAuth restent isolés dans votre espace et les protections anti-doublon sont actives.</div>';
 }
 
 async function deployManaged(){

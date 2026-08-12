@@ -223,6 +223,7 @@ _AUTOMATION_STORE: AutomationStore | None = None
 _MINI_SOFTWARE_STORE: MiniSoftwareStore | None = None
 _PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
 _MANAGED_RUNTIME_WORKER: ManagedRuntimeWorker | None = None
+_MANAGED_DEPLOY_LOCK = threading.Lock()
 _MANAGED_ACTION_CATALOG: ManagedActionCatalog | None = None
 _ACTION_CANDIDATE_CATALOG: CandidateActionCatalog | None = None
 _ACTION_CERTIFICATION_STORE: ActionCertificationStore | None = None
@@ -487,6 +488,47 @@ def _managed_runtime_ready() -> bool:
         and len(_managed_action_catalog()) > 0
         and bool(_managed_runtime_providers())
     )
+
+
+def _activate_managed_job(workspace_id: str, job_id: str, name: str = "") -> dict[str, Any]:
+    """Publish one certified build into Fluxo exactly once, then activate it.
+
+    The browser never supplies the IR.  A retry after a lost HTTP response reuses
+    the graph ID stored on the server job instead of creating a duplicate.
+    """
+    workspace = str(workspace_id or "")
+    identifier = str(job_id or "")
+    with _MANAGED_DEPLOY_LOCK:
+        job = _workspace_job(identifier, workspace)
+        if job is None:
+            raise LookupError("construction introuvable")
+        if job.get("runtime_kind") != "managed" or job.get("deliverable") is not True:
+            raise ManagedCatalogError("construction managée non livrable")
+        if not _managed_runtime_ready():
+            raise ManagedCatalogError("runtime managé non activé")
+        graph_id = str(job.get("managed_graph_id") or "")
+        store = _automation_store()
+        if graph_id:
+            owned = next((row for row in store.list_graphs(workspace)
+                          if str(row.get("id") or "") == graph_id), None)
+            if owned is None:
+                raise LookupError("automatisation introuvable")
+        else:
+            automation = AutomationIR.from_dict(job.get("managed_automation") or {})
+            _validate_managed_graph(workspace, automation)
+            created = _persist_managed_graph(
+                workspace, str(name or job.get("name") or "Automatisation Fluxo")[:160],
+                automation,
+            )
+            graph_id = str(created["id"])
+            # Store before activation: a failed activation remains a safe draft and
+            # a retry resumes it rather than duplicating provider triggers.
+            job["managed_graph_id"] = graph_id
+        automation = store.graph_automation(workspace, graph_id)
+        if automation.trigger.kind is TriggerKind.EVENT \
+                and len(str(os.environ.get("COMPOSIO_WEBHOOK_SECRET") or "")) < 16:
+            raise ManagedCatalogError("réception des événements non configurée")
+        return store.set_graph_state(workspace, graph_id, "active")
 
 
 def _prepare_managed_plan(provider_id: str, payload: dict[str, Any], build_id: str, *,
@@ -10604,6 +10646,22 @@ class H(BaseHTTPRequestHandler):
                                code=409, headers={"Cache-Control": "no-store"})
                     return
                 self._send({"ok": True, "automation": created},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/managed/deploy-job":
+                try:
+                    activated = _activate_managed_job(
+                        session["workspace_id"], str(body.get("job") or ""),
+                        str(body.get("name") or ""),
+                    )
+                except LookupError:
+                    self._send({"ok": False, "error": "construction introuvable"}, code=404,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                except (ValueError, ManagedCatalogError, AutomationStoreError):
+                    self._send({"ok": False, "error": "activation managée indisponible"},
+                               code=409, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "automation": activated},
                            headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/plan":
                 providers = _managed_runtime_providers()

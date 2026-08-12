@@ -459,6 +459,67 @@ def test_projects_page_uses_generic_managed_runtime_and_shows_repair_health():
     assert "Réparations :" in projects
 
 
+def test_managed_result_activates_direct_runtime_instead_of_n8n():
+    app = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
+
+    direct = app.index("runtime_kind==='managed') return deployDirectManaged()")
+    legacy = app.index("managedN8n()).enabled){ return deployManaged()")
+    assert direct < legacy
+    assert "automations/managed/deploy-job" in app
+    assert "Fluxo exécute, surveille et répare" in app
+
+
+def test_managed_job_activation_is_server_owned_and_idempotent(monkeypatch):
+    srv = _server()
+    automation = {
+        "schema_version": "1.0",
+        "build_id": "build-managed",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 300}},
+        "steps": [{
+            "step_id": "read", "kind": "integration_action", "effect": "read",
+            "provider": "composio", "component_key": "gmail.profile",
+            "component_version": "1.0.0", "account_ref": "account-owned",
+            "inputs": {}, "depends_on": [],
+        }],
+    }
+    srv.JOBS["job-a"] = {
+        "workspace_id": "workspace-a", "runtime_kind": "managed",
+        "deliverable": True, "managed_automation": automation,
+    }
+    calls = {"persist": 0, "activate": 0}
+
+    class Store:
+        def list_graphs(self, workspace):
+            assert workspace == "workspace-a"
+            return [{"id": "graph-a", "state": "active"}]
+
+        def graph_automation(self, workspace, graph_id):
+            assert (workspace, graph_id) == ("workspace-a", "graph-a")
+            return srv.AutomationIR.from_dict(automation)
+
+        def set_graph_state(self, workspace, graph_id, state):
+            calls["activate"] += 1
+            return {"id": graph_id, "state": state}
+
+    store = Store()
+    monkeypatch.setattr(srv, "_managed_runtime_ready", lambda: True)
+    monkeypatch.setattr(srv, "_automation_store", lambda: store)
+    monkeypatch.setattr(srv, "_validate_managed_graph", lambda *_args: None)
+
+    def persist(workspace, name, parsed):
+        calls["persist"] += 1
+        assert workspace == "workspace-a" and parsed.build_id == "build-managed"
+        return {"id": "graph-a", "name": name, "state": "draft"}
+
+    monkeypatch.setattr(srv, "_persist_managed_graph", persist)
+    first = srv._activate_managed_job("workspace-a", "job-a", "Suivi")
+    second = srv._activate_managed_job("workspace-a", "job-a", "Suivi")
+
+    assert first == second == {"id": "graph-a", "state": "active"}
+    assert calls == {"persist": 1, "activate": 2}
+    assert srv.JOBS["job-a"]["managed_graph_id"] == "graph-a"
+
+
 def test_voice_has_keyless_native_recognition_and_server_fallback():
     source = (ROOT / "site" / "layout.js").read_text(encoding="utf-8")
     app = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
