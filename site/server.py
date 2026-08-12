@@ -146,7 +146,8 @@ from runtime_selector import (default_runtime_profiles, parse_action_contracts, 
 from action_catalog import action_contracts_by_effect  # noqa: E402
 from automation_ir import AutomationIR, Effect  # noqa: E402
 from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError  # noqa: E402
-from managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # noqa: E402
+from managed_compiler import (ManagedCompileContext, ManagedMultiProviderCompiler,  # noqa: E402
+                              ManagedProviderCompiler)
 from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E402
                              planner_prompt)
@@ -411,28 +412,34 @@ def _compile_and_sandbox_managed_plan(
     }
     if required_apps and not set(required_apps) <= planned_apps:
         raise ManagedPlannerError("le plan a omis une application demandée")
-    provider = _managed_runtime_providers().get(provider_id)
+    providers = _managed_runtime_providers()
+    provider = providers.get(provider_id)
     if provider is None:
         raise ManagedPlannerError("runtime managé indisponible")
-    accounts_by_app: dict[str, str] = {}
-    for step in planned.logical.steps:
-        if step.kind.value == "code":
-            continue
-        contract = catalog.require_operation(provider_id, step.operation)
-        if contract.app in accounts_by_app:
-            continue
-        healthy = [account for account in provider.list_accounts(workspace_id, contract.app)
-                   if account.get("healthy") is True]
-        if len(healthy) != 1:
-            raise ManagedPlannerError("un compte unique doit être connecté par application")
-        accounts_by_app[contract.app] = str(healthy[0].get("id") or "")
-    compiler = ManagedProviderCompiler(
-        catalog, ManagedCompileContext(provider_id, accounts_by_app),
-    )
+    contexts: dict[str, ManagedCompileContext] = {}
+    required_operations = {
+        step.operation for step in planned.logical.steps
+        if step.kind.value == "integration_action"
+    }
+    for candidate_id, candidate_provider in providers.items():
+        apps = {
+            contract.app for contract in catalog.contracts(candidate_id)
+            if contract.operation in required_operations
+        }
+        accounts_by_app: dict[str, str] = {}
+        for app in apps:
+            healthy = [
+                account for account in candidate_provider.list_accounts(workspace_id, app)
+                if account.get("healthy") is True
+            ]
+            if len(healthy) == 1:
+                accounts_by_app[app] = str(healthy[0].get("id") or "")
+        contexts[candidate_id] = ManagedCompileContext(candidate_id, accounts_by_app)
+    compiler = ManagedMultiProviderCompiler(catalog, contexts)
     automation = compiler.compile(
         planned.logical, trigger=planned.trigger,
         metadata={
-            "planner": "managed-v1", "provider": provider_id,
+            "planner": "managed-v2", "provider": "per-step",
             "recipe": ("called_contacts_hubspot_sheets_gmail.v1"
                        if detects_called_contacts_vertical(request_text) else "generic"),
         },
@@ -451,7 +458,7 @@ def _compile_and_sandbox_managed_plan(
     return {
         "automation": created,
         "sandbox": sandbox.to_dict(),
-        "provider": provider_id,
+        "provider": "multi-runtime",
         "operations": operations,
         "activation_ready": _managed_runtime_ready(),
     }

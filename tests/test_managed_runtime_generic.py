@@ -16,7 +16,8 @@ from eval.automation_ir import (AutomationIR, AutomationStep, AutomationTrigger,
 from eval.managed_action_catalog import (ManagedActionCatalog,  # noqa: E402
                                          ManagedActionContract, ManagedCatalogError)
 from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
-from eval.managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # noqa: E402
+from eval.managed_compiler import (ManagedCompileContext, ManagedMultiProviderCompiler,  # noqa: E402
+                                   ManagedProviderCompiler)
 from eval.runtime_orchestrator import LogicalAutomation, LogicalStep  # noqa: E402
 from eval.runtime_selector import TaskKind  # noqa: E402
 from managed_runtime import (ManagedRepairWorker, ManagedRuntimeWorker,  # noqa: E402
@@ -118,6 +119,50 @@ def test_managed_compiler_preserves_certified_code_without_account():
     step = compiled.steps[0]
     assert step.kind is StepKind.CODE and step.provider == "isolated_code"
     assert step.account_ref is None
+
+
+def test_multi_runtime_compiler_routes_each_step_to_its_available_provider():
+    composio = ManagedActionContract(
+        provider="composio", operation="gmail.list_messages", app="gmail",
+        component_key="gmail.list_messages", component_version="1.0.0",
+        provider_action="GMAIL_LIST_MESSAGES", provider_version="20260721_00",
+        effect=Effect.READ, allowed_inputs=frozenset({"q"}), required_inputs=frozenset(),
+    )
+    oomol = ManagedActionContract(
+        provider="oomol", operation="notion.search_pages", app="notion",
+        component_key="notion.search_pages", component_version="1.0.0",
+        provider_action="notion.search-pages", provider_version="1.0.0",
+        effect=Effect.READ, allowed_inputs=frozenset({"query"}), required_inputs=frozenset(),
+    )
+    logical = LogicalAutomation("build-multi", (
+        LogicalStep(
+            step_id="mail", kind=TaskKind.INTEGRATION_ACTION, effect=Effect.READ,
+            operation="gmail.list_messages", service="gmail", inputs={"q": "is:unread"},
+            component_key="gmail.list_messages", component_version="1.0.0",
+        ),
+        LogicalStep(
+            step_id="notion", kind=TaskKind.INTEGRATION_ACTION, effect=Effect.READ,
+            operation="notion.search_pages", service="notion", inputs={"query": "Suivi"},
+            component_key="notion.search_pages", component_version="1.0.0",
+            depends_on=("mail",),
+        ),
+        LogicalStep(
+            step_id="code", kind=TaskKind.CODE, effect=Effect.READ,
+            operation="compute.transform", runtime="python", runtime_version="1.0.0",
+            source="print('{}')", inputs={}, depends_on=("notion",),
+        ),
+    ))
+    compiled = ManagedMultiProviderCompiler(
+        ManagedActionCatalog((composio, oomol)), {
+            "composio": ManagedCompileContext("composio", {"gmail": "ca_mail"}),
+            "oomol": ManagedCompileContext("oomol", {"notion": "ca_notion"}),
+        },
+    ).compile(logical, trigger=AutomationTrigger(
+        TriggerKind.SCHEDULE, {"interval_seconds": 300},
+    ))
+    assert [(step.provider, step.account_ref) for step in compiled.steps] == [
+        ("composio", "ca_mail"), ("oomol", "ca_notion"), ("isolated_code", None),
+    ]
 
 
 class FakeProvider:

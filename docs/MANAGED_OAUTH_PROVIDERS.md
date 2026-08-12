@@ -112,6 +112,14 @@ capture les écritures puis conserve le graphe chiffré en brouillon. Toute
 couverture ou preuve manquante entraîne un fallback n8n explicite, sans
 exécution partielle.
 
+Depuis le routeur `managed-v2`, ce choix est effectué **par étape**. Le serveur
+cherche, dans un ordre opérateur déterministe, un couple contrat exact + compte
+sain du workspace pour chaque opération. Un même DAG peut ainsi lire Gmail via
+Composio, appeler Notion via OOMOL et transformer le résultat dans Modal. La
+compilation est atomique : si une seule étape n'a aucun runtime autorisé, aucun
+provider n'est appelé et aucun brouillon partiel n'est enregistré. Le modèle ne
+choisit toujours ni fournisseur, ni compte, ni version.
+
 Le profil Fluxo recherche aussi le catalogue long-tail Composio. Une application
 peut donc être connectée avant que ses actions ne soient certifiées. Connexion
 OAuth et permission d'exécution restent deux frontières distinctes : une app

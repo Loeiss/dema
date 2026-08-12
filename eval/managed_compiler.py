@@ -73,3 +73,58 @@ class ManagedProviderCompiler:
         compiled = tuple(self.compile_step(step) for step in logical.steps)
         return AutomationIR(build_id=logical.build_id, steps=compiled,
                             trigger=trigger, metadata=dict(metadata or {}))
+
+
+class ManagedMultiProviderCompiler:
+    """Select an independently available provider for every integration step."""
+
+    def __init__(self, catalog: ManagedActionCatalog,
+                 contexts: Mapping[str, ManagedCompileContext], *,
+                 priority: tuple[str, ...] = ("composio", "oomol", "pipedream")):
+        self.catalog = catalog
+        self.contexts = dict(contexts)
+        self.priority = tuple(priority)
+
+    def _candidates(self, step: LogicalStep) -> tuple[tuple[ManagedActionContract, str], ...]:
+        rows = []
+        rank = {provider: index for index, provider in enumerate(self.priority)}
+        for contract in self.catalog.contracts():
+            context = self.contexts.get(contract.provider)
+            account = context.accounts_by_app.get(contract.app) if context else None
+            if (contract.operation == step.operation and contract.effect is step.effect
+                    and account):
+                rows.append((contract, str(account)))
+        return tuple(sorted(rows, key=lambda row: (
+            rank.get(row[0].provider, len(rank)), row[0].provider,
+        )))
+
+    def compile_step(self, step: LogicalStep) -> AutomationStep:
+        if step.kind.value == "code":
+            # Code remains a separate runtime and never receives OAuth accounts.
+            return ManagedProviderCompiler(
+                self.catalog, ManagedCompileContext("composio", {}),
+            ).compile_step(step)
+        candidates = self._candidates(step)
+        if not candidates:
+            raise ManagedCatalogError("aucun runtime possède le compte et le contrat requis")
+        contract, account = candidates[0]
+        # Revalidate against the selected provider; schemas must be compatible
+        # with the portable business inputs chosen during planning.
+        inputs = contract.validate_inputs(step.inputs)
+        return AutomationStep(
+            step_id=step.step_id, kind=StepKind.INTEGRATION_ACTION,
+            effect=contract.effect, provider=contract.provider,
+            component_key=contract.component_key,
+            component_version=contract.component_version,
+            account_ref=account, inputs=inputs, depends_on=step.depends_on,
+            condition=step.condition, foreach=step.foreach,
+            idempotency_key=(step.idempotency_key or
+                             (f"{step.step_id}:v1" if contract.effect.value == "write" else None)),
+        )
+
+    def compile(self, logical: LogicalAutomation, *, trigger: AutomationTrigger,
+                metadata: Mapping[str, Any] | None = None) -> AutomationIR:
+        """Compile the whole graph only after every step finds an exact runtime."""
+        compiled = tuple(self.compile_step(step) for step in logical.steps)
+        return AutomationIR(build_id=logical.build_id, steps=compiled,
+                            trigger=trigger, metadata=dict(metadata or {}))
