@@ -176,8 +176,19 @@ def begin_google_workspace_connection(workspace_id: str,
     return _begin_google_connection(f"workspace:{owner}", env, data_dir)
 
 
+def begin_google_login(env: Mapping[str, str] | None = None,
+                       data_dir: pathlib.Path | None = None) -> str:
+    """Begin a server-side Google login when GIS/FedCM is unavailable."""
+    return _begin_google_connection(
+        "login", env, data_dir, scopes=("openid", "email", "profile"),
+        offline=False,
+    )
+
+
 def _begin_google_connection(owner: str, env: Mapping[str, str] | None = None,
-                             data_dir: pathlib.Path | None = None) -> str:
+                             data_dir: pathlib.Path | None = None, *,
+                             scopes: tuple[str, ...] | None = None,
+                             offline: bool = True) -> str:
     """Persist a one-time state bound to a server-owned connection owner."""
     values = _require_google_config(env)
     now = int(time.time())
@@ -193,13 +204,28 @@ def _begin_google_connection(owner: str, env: Mapping[str, str] | None = None,
         "client_id": str(values["FLUXO_OAUTH_GOOGLE_CLIENT_ID"]),
         "redirect_uri": _google_redirect_uri(values),
         "response_type": "code",
-        "scope": " ".join(_google_scopes(values)),
+        "scope": " ".join(scopes or _google_scopes(values)),
         "state": state,
-        "access_type": "offline",
-        "prompt": "consent",
-        "include_granted_scopes": "true",
+        "prompt": "consent" if offline else "select_account",
     }
+    if offline:
+        params["access_type"] = "offline"
+        params["include_granted_scopes"] = "true"
     return f"{GOOGLE_AUTH_URL}?{urlencode(params)}"
+
+
+def google_callback_owner(query: Mapping[str, str],
+                          data_dir: pathlib.Path | None = None) -> str | None:
+    """Return only the pending state's route owner, never credentials or tokens."""
+    state = str(query.get("state") or "")
+    if not state or len(state) > 512:
+        return None
+    with _STATE_LOCK:
+        pending = _load_pending_states(data_dir)
+        _purge_expired_states(pending, int(time.time()))
+        record = pending.get(state)
+    owner = record.get("owner") if isinstance(record, dict) else None
+    return str(owner) if isinstance(owner, str) else None
 
 
 def _vault_path(data_dir: pathlib.Path | None = None) -> pathlib.Path:
@@ -278,6 +304,24 @@ def complete_google_local_pilot(query: Mapping[str, str],
         query, expected_owner="local_pilot", env=env, data_dir=data_dir,
     )
     _atomic_write(_vault_path(data_dir), json.dumps({"v": 1, "ciphertext": ciphertext}) + "\n")
+
+
+def complete_google_login(query: Mapping[str, str],
+                          env: Mapping[str, str] | None = None,
+                          data_dir: pathlib.Path | None = None) -> str:
+    """Consume a login state and return only Google's signed ID token."""
+    values = _require_google_config(env)
+    _record, ciphertext = _complete_google_connection(
+        query, expected_owner="login", env=values, data_dir=data_dir,
+    )
+    try:
+        payload = json.loads(_fernet(values).decrypt(ciphertext.encode("ascii")))
+        token = str(payload["token"]["id_token"])
+    except Exception as exc:  # noqa: BLE001
+        raise OAuthConfigurationError("Google n'a renvoyé aucune identité vérifiable.") from exc
+    if not token or len(token) > 20_000:
+        raise OAuthConfigurationError("Google n'a renvoyé aucune identité vérifiable.")
+    return token
 
 
 def complete_google_workspace_connection(query: Mapping[str, str],

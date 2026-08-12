@@ -161,13 +161,14 @@ from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
 from oauth import (OAuthConfigurationError, begin_google_local_pilot,  # noqa: E402
+                   begin_google_login, complete_google_login,
                    complete_google_local_pilot, provider_for_credential,
                    public_oauth_status, google_local_pilot_connected,
                    google_local_pilot_n8n_credential_data,
                    begin_google_workspace_connection,
                    complete_google_workspace_connection,
                    google_workspace_n8n_credential_data,
-                   google_workspace_connected)
+                   google_workspace_connected, google_callback_owner)
 from identity import (IdentityError, SESSION_COOKIE, current_session,  # noqa: E402
                       expired_session_cookie, login_google, logout,
                       session_cookie)
@@ -9859,6 +9860,12 @@ class H(BaseHTTPRequestHandler):
             session = self._session()
             self._send({"authenticated": bool(session), "account": session})
             return
+        if path == "/api/auth/google/start":
+            try:
+                self._redirect(begin_google_login())
+            except OAuthConfigurationError as exc:
+                self._oauth_page("Connexion Google indisponible", str(exc), 503)
+            return
         if path == "/api/credits":
             session = self._session()
             if not session:
@@ -9886,6 +9893,28 @@ class H(BaseHTTPRequestHandler):
                 self._oauth_page("Connexion Google indisponible", str(exc), 503)
             return
         if path == "/api/oauth/google/callback":
+            query = {key: values[0] for key, values in
+                     urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
+            owner = google_callback_owner(query)
+            if owner == "login":
+                try:
+                    credential = complete_google_login(query)
+                    token, _account = login_google(
+                        credential, local_request=self._is_local_request(),
+                    )
+                except (OAuthConfigurationError, IdentityError) as exc:
+                    self._oauth_page("Connexion Fluxo non terminée", str(exc), 400)
+                else:
+                    self.send_response(302)
+                    self.send_header("Location", "/projets.html")
+                    self.send_header(
+                        "Set-Cookie",
+                        session_cookie(token, secure=not self._is_local_request()),
+                    )
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                return
             session = self._session()
             if not session:
                 self._oauth_page(
@@ -9894,8 +9923,6 @@ class H(BaseHTTPRequestHandler):
                     401,
                 )
                 return
-            query = {key: values[0] for key, values in
-                     urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
             try:
                 complete_google_workspace_connection(
                     query, expected_workspace_id=session["workspace_id"]

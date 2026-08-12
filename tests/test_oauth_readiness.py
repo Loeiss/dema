@@ -73,6 +73,37 @@ def test_google_local_pilot_exchanges_once_and_stores_only_encrypted_token(tmp_p
         raise AssertionError("OAuth state must be one-time use")
 
 
+def test_google_login_uses_minimal_scopes_and_never_persists_provider_tokens(
+        tmp_path, monkeypatch):
+    oauth = _oauth()
+    env = _google_env(oauth)
+    url = oauth.begin_google_login(env, tmp_path)
+    query = {key: values[0] for key, values in parse_qs(urlparse(url).query).items()}
+
+    assert set(query["scope"].split()) == {"openid", "email", "profile"}
+    assert query["prompt"] == "select_account"
+    assert "access_type" not in query
+    assert oauth.google_callback_owner({"state": query["state"]}, tmp_path) == "login"
+
+    monkeypatch.setattr(oauth, "_exchange_google_code", lambda code, values: {
+        "access_token": "transient-access-token",
+        "id_token": "signed-google-id-token",
+    })
+    assert oauth.complete_google_login(
+        {"state": query["state"], "code": "google-code"}, env, tmp_path,
+    ) == "signed-google-id-token"
+    assert not (tmp_path / "oauth_google_local_pilot.json").exists()
+    assert not (tmp_path / "oauth_google_workspace_connections.json").exists()
+    pending = (tmp_path / "oauth_google_pending_states.json").read_text(encoding="utf-8")
+    assert query["state"] not in pending
+    assert "transient-access-token" not in pending
+
+    with pytest.raises(oauth.OAuthConfigurationError):
+        oauth.complete_google_login(
+            {"state": query["state"], "code": "again"}, env, tmp_path,
+        )
+
+
 def test_oauth_credential_types_map_to_their_consent_provider():
     oauth = _oauth()
     assert oauth.provider_for_credential("gmailOAuth2") == "google"

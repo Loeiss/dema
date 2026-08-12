@@ -28,7 +28,9 @@ def test_login_does_not_trust_stale_browser_identity() -> None:
 
     assert "if(localStorage.fluxo_user){ location.replace('projets.html'); }" not in login
     assert "FluxoSession.ready" in login
-    assert "done(d.account)" in login
+    assert 'href="/api/auth/google/start"' in login
+    assert "accounts.google.com/gsi/client" not in login
+    assert "resp.credential" not in login
 
 
 def test_profile_exposes_one_application_picker_not_provider_vaults() -> None:

@@ -21,9 +21,10 @@
     <h3 style="font-size:26px;margin-bottom:6px">Bienvenue sur Fluxo</h3>
     <p class="muted" style="margin-bottom:26px">Connectez-vous pour créer vos automatisations.</p>
 
-    <!-- Google Identity : le jeton est vérifié côté serveur avant toute session. -->
-    <div id="gbtn" style="display:flex;justify-content:center;margin-bottom:10px"></div>
-    <div id="gstatus" class="small muted" style="margin:-2px 0 12px">Chargement de la connexion sécurisée…</div>
+    <!-- OAuth code flow côté serveur : compatible sans FedCM et sans jeton dans le navigateur. -->
+    <a class="btn social" href="/api/auth/google/start" style="text-decoration:none">
+      <span class="g">G</span> Continuer avec Google
+    </a>
 
     <!-- Usage : particulier OU pro -> adapte les questions « Activité » à la création -->
     <div style="text-align:left;margin-bottom:14px">
@@ -71,7 +72,6 @@
 
 <script src="config.js"></script>
 <script src="chooser.js"></script>
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
 function done(account){
   const who=String((account&&account.email)||account||'').toLowerCase();
@@ -94,36 +94,6 @@ function done(account){
   }catch(e){}
   location.href = 'projets.html';   // on atterrit sur "Mes automatisations"
 }
-// --- VRAI Google Identity Services ---
-// Aucun JWT n'est décodé ni cru par le navigateur : le serveur Fluxo demande à
-// Google de le vérifier, crée ensuite un cookie HttpOnly et renvoie le profil sûr.
-async function onGoogleCredential(resp){
-  try{
-    const r=await fetch('/api/auth/google',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({credential:resp.credential})});
-    const d=await r.json();
-    if(!r.ok) throw new Error(d.error||'Connexion refusée.');
-    done(d.account);
-  }catch(e){ toast(e.message||'Connexion Google indisponible.'); }
-}
-let _googleInit=false;
-async function initGoogle(){
-  if(_googleInit || !window.google) return;
-  let id='';
-  try{ id=(await (await fetch('/api/auth/config',{cache:'no-store'})).json()).google_client_id||''; }catch(e){}
-  const status=document.getElementById('gstatus');
-  if(!id){ status.textContent='Connexion Google non configurée côté Fluxo.'; return; }
-  _googleInit=true;
-  status.textContent='';
-  google.accounts.id.initialize({ client_id: id, callback: onGoogleCredential });
-  google.accounts.id.renderButton(document.getElementById('gbtn'),
-    { theme:'outline', size:'large', width:340, text:'continue_with', locale:'fr' });
-  google.accounts.id.prompt();                 // affiche aussi le One Tap si dispo
-}
-// attend le chargement de la librairie Google
-window.addEventListener('load', ()=>{ let n=0; const t=setInterval(()=>{
-  if(window.google && window.google.accounts){ clearInterval(t); initGoogle(); }
-  if(++n>40) clearInterval(t); }, 100); });
 </script>
 
 <script src="layout.js"></script>

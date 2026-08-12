@@ -9,6 +9,8 @@ from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler, urlopen
 
+import pytest
+
 
 ROOT = pathlib.Path(__file__).parent.parent
 
@@ -55,6 +57,38 @@ def test_google_login_sets_httponly_cookie_and_oauth_uses_its_workspace(monkeypa
             assert response.code == 302
             assert response.headers["Location"] == "https://accounts.google.com/consent"
         assert captured["workspace_id"] == "workspace-1"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_server_side_google_login_sets_session_cookie_and_redirects(monkeypatch):
+    srv = _server()
+    profile = {"user_id": "user-1", "workspace_id": "workspace-1",
+               "email": "owner@example.test", "name": "Owner"}
+    monkeypatch.setattr(srv, "begin_google_login", lambda: "https://accounts.google.com/consent")
+    monkeypatch.setattr(srv, "google_callback_owner", lambda query: "login")
+    monkeypatch.setattr(srv, "complete_google_login", lambda query: "signed-id-token")
+    monkeypatch.setattr(
+        srv, "login_google",
+        lambda credential, **kwargs: ("opaque-session", profile),
+    )
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_port}"
+    opener = build_opener(_NoRedirect())
+    try:
+        with pytest.raises(HTTPError) as start:
+            opener.open(f"{base}/api/auth/google/start", timeout=5)
+        assert start.value.code == 302
+        assert start.value.headers["Location"] == "https://accounts.google.com/consent"
+
+        with pytest.raises(HTTPError) as callback:
+            opener.open(f"{base}/api/oauth/google/callback?state=s&code=c", timeout=5)
+        assert callback.value.code == 302
+        assert callback.value.headers["Location"] == "/projets.html"
+        cookie = callback.value.headers["Set-Cookie"]
+        assert "HttpOnly" in cookie and "SameSite=Lax" in cookie
     finally:
         httpd.shutdown()
         httpd.server_close()
