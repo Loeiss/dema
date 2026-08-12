@@ -66,7 +66,7 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
     )
     installed.chmod(0o600)
     catalog = ManagedActionCatalog.from_file(installed)
-    assert len(catalog) == 16
+    assert len(catalog) == 18
     assert catalog.require(
         "composio", "gmail.send_email", "1.0.0",
     ).write_delivery_semantics == "at_most_once"
@@ -85,6 +85,22 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
         "composio", "hubspot.read_call_contact_associations", "1.0.0",
     )
     assert associations.effect is Effect.READ
+    create_page = catalog.require("composio", "notion.create_page", "1.0.0")
+    assert create_page.write_delivery_semantics == "at_most_once"
+    assert create_page.validate_inputs({"parent_id": "page", "title": "Fluxo test"})
+    archive_page = catalog.require("composio", "notion.archive_page", "1.0.0")
+    assert archive_page.idempotent is True
+    assert archive_page.write_delivery_semantics == "idempotent"
+    slack_send = catalog.require("composio", "slack.send_message", "1.0.0")
+    assert slack_send.validate_inputs({"channel": "C123", "markdown_text": "ok"})
+    try:
+        slack_send.validate_inputs({
+            "channel": "C123", "markdown_text": "ok", "fallback_text": "bad",
+        })
+    except ManagedCatalogError:
+        pass
+    else:  # pragma: no cover - provider contract regression
+        raise AssertionError("fallback_text with markdown_text must be rejected before Slack")
 
 
 def test_managed_compiler_injects_server_account_and_preserves_dataflow():

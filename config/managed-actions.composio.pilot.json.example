@@ -126,8 +126,8 @@
     "provider": "composio", "operation": "slack.send_message", "app": "slack",
     "component_key": "slack.send_message", "component_version": "1.0.0",
     "provider_action": "SLACK_SEND_MESSAGE", "provider_version": "20260721_00",
-    "effect": "write", "allowed_inputs": ["blocks", "channel", "fallback_text", "markdown_text", "reply_broadcast", "thread_ts", "unfurl_links", "unfurl_media"],
-    "required_inputs": ["channel"], "delivery_semantics": "at_most_once"
+    "effect": "write", "allowed_inputs": ["channel", "markdown_text", "reply_broadcast", "thread_ts", "unfurl_links", "unfurl_media"],
+    "required_inputs": ["channel", "markdown_text"], "delivery_semantics": "at_most_once"
   },
   {
     "provider": "composio", "operation": "notion.search_pages", "app": "notion",
@@ -140,5 +140,19 @@
     "component_key": "notion.get_page_markdown", "component_version": "1.0.0",
     "provider_action": "NOTION_GET_PAGE_MARKDOWN", "provider_version": "20260730_00",
     "effect": "read", "allowed_inputs": ["include_transcript", "page_id"], "required_inputs": ["page_id"]
+  },
+  {
+    "provider": "composio", "operation": "notion.create_page", "app": "notion",
+    "component_key": "notion.create_page", "component_version": "1.0.0",
+    "provider_action": "NOTION_CREATE_NOTION_PAGE", "provider_version": "20260730_00",
+    "effect": "write", "allowed_inputs": ["cover", "icon", "markdown", "parent_id", "title"],
+    "required_inputs": ["parent_id", "title"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "notion.archive_page", "app": "notion",
+    "component_key": "notion.archive_page", "component_version": "1.0.0",
+    "provider_action": "NOTION_ARCHIVE_NOTION_PAGE", "provider_version": "20260730_00",
+    "effect": "write", "allowed_inputs": ["archive", "page_id"], "required_inputs": ["page_id"],
+    "idempotent": true, "delivery_semantics": "idempotent"
   }
 ]
