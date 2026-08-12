@@ -102,6 +102,9 @@ class LogicalStep:
     account_ref: str | None = None
     component_key: str | None = None
     component_version: str | None = None
+    condition: Mapping[str, Any] | None = None
+    foreach: Mapping[str, Any] | None = None
+    idempotency_key: str | None = None
 
     def __post_init__(self) -> None:
         request = RuntimeRequest(
@@ -129,6 +132,17 @@ class LogicalStep:
         # from rewriting the provider-neutral request before that validation;
         # a legitimate compiler may still build a transformed output mapping.
         object.__setattr__(self, "inputs", _freeze_logical(self.inputs))
+        for field_name in ("condition", "foreach"):
+            raw = getattr(self, field_name)
+            if raw is not None:
+                if not isinstance(raw, Mapping):
+                    raise ValueError(f"{field_name} must be a mapping")
+                object.__setattr__(self, field_name, _freeze_logical(raw))
+        if self.idempotency_key is not None:
+            key = str(self.idempotency_key).strip()
+            if not key or len(key) > 500:
+                raise ValueError("idempotency_key invalid")
+            object.__setattr__(self, "idempotency_key", key)
         if not isinstance(self.depends_on, (list, tuple)):
             raise ValueError("depends_on must be an array")
         dependencies = tuple(

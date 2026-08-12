@@ -20,6 +20,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from eval.managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
+
 from .managed_auth import canonical_from_provider, provider_app
 
 
@@ -217,11 +219,14 @@ class _ReferenceStore:
 class OOMOLProvider:
     """Direct Python client for the documented hosted ProjectConnector wire API."""
 
-    def __init__(self, config: OOMOLConfig, *, transport: Transport | None = None, timeout: float = 20.0, store: _ReferenceStore | None = None):
+    def __init__(self, config: OOMOLConfig, *, transport: Transport | None = None,
+                 timeout: float = 20.0, store: _ReferenceStore | None = None,
+                 catalog: ManagedActionCatalog | None = None):
         self.config = config
         self._transport = transport or _transport
         self._timeout = timeout
         self._store = store or _ReferenceStore(config.database_path)
+        self._catalog = catalog or ManagedActionCatalog()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, **kwargs: Any) -> "OOMOLProvider":
@@ -288,5 +293,43 @@ class OOMOLProvider:
         # revoke/delete method. Never pretend a local forget revoked OAuth.
         raise NotImplementedError("déconnexion OOMOL non publiée : gérez-la dans OOMOL")
 
-    def execute_action(self, *args: Any, **kwargs: Any) -> Any:
-        raise OOMOLAPIError("execution_not_certified")
+    def effect_for_action(self, component_key: str, component_version: str) -> str | None:
+        """Return only an operator-reviewed effect."""
+        try:
+            return self._catalog.require("oomol", component_key, component_version).effect.value
+        except ManagedCatalogError:
+            return None
+
+    def action_is_idempotent(self, component_key: str, component_version: str) -> bool:
+        try:
+            return self._catalog.require("oomol", component_key, component_version).idempotent
+        except ManagedCatalogError:
+            return False
+
+    def execute_action(
+        self, workspace_id: str, component_key: str, component_version: str,
+        account_ref: str | None, inputs: Mapping[str, Any],
+    ) -> Any:
+        """Execute one reviewed hosted ProjectConnector action."""
+        contract = self._catalog.require("oomol", component_key, component_version)
+        if not account_ref:
+            raise OOMOLAPIError("account_required")
+        native_app = provider_app("oomol", contract.app)
+        accounts = self.list_accounts(workspace_id, contract.app)
+        if account_ref not in {
+            str(account["id"]) for account in accounts
+            if str(account.get("app") or "") == native_app and account.get("healthy") is True
+        }:
+            raise OOMOLAPIError("account_not_owned", 403)
+        data = self._request(
+            "POST", f"/saas/actions/{quote(contract.provider_action, safe='')}",
+            payload={
+                "userId": _external_user_id(workspace_id),
+                "service": native_app,
+                "connectedAccountId": account_ref,
+                "input": contract.validate_inputs(inputs),
+            },
+        )
+        if str(data.get("actionId") or "") != contract.provider_action:
+            raise OOMOLAPIError("action_contract_changed")
+        return data.get("output")

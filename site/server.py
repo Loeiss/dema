@@ -142,7 +142,8 @@ from model_routing import assess_workflow_difficulty  # noqa: E402
 from runtime_selector import (default_runtime_profiles, parse_action_contracts,  # noqa: E402
                               planning_payload as runtime_planning_payload)
 from action_catalog import action_contracts_by_effect  # noqa: E402
-from automation_ir import Effect  # noqa: E402
+from automation_ir import AutomationIR, Effect  # noqa: E402
+from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError  # noqa: E402
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -172,6 +173,7 @@ from integrations.managed_auth import (PILOT_APPS, PROVIDERS, canonical_app,  # 
 from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E402
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
                                ManagedRuntimeError, PipedreamRuntimeWorker)
+from managed_runtime import ManagedRuntimeWorker  # noqa: E402
 
 
 _PIPEDREAM_PROVIDER: PipedreamProvider | None = None
@@ -179,6 +181,8 @@ _COMPOSIO_PROVIDER: ComposioProvider | None = None
 _OOMOL_PROVIDER: OOMOLProvider | None = None
 _AUTOMATION_STORE: AutomationStore | None = None
 _PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
+_MANAGED_RUNTIME_WORKER: ManagedRuntimeWorker | None = None
+_MANAGED_ACTION_CATALOG: ManagedActionCatalog | None = None
 _PIPEDREAM_ACCOUNT_ID = re.compile(r"^apn_[A-Za-z0-9_-]{1,180}$")
 _PIPEDREAM_APP_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")
 # Fluxo exposes only this reviewed pilot subset, regardless of the much larger
@@ -213,7 +217,7 @@ def _composio_provider() -> ComposioProvider:
     """Return one process-local Composio client without exposing its API key."""
     global _COMPOSIO_PROVIDER
     if _COMPOSIO_PROVIDER is None:
-        _COMPOSIO_PROVIDER = ComposioProvider.from_env()
+        _COMPOSIO_PROVIDER = ComposioProvider.from_env(catalog=_managed_action_catalog())
     return _COMPOSIO_PROVIDER
 
 
@@ -221,7 +225,7 @@ def _oomol_provider() -> OOMOLProvider:
     """Return one process-local OOMOL ProjectConnector client."""
     global _OOMOL_PROVIDER
     if _OOMOL_PROVIDER is None:
-        _OOMOL_PROVIDER = OOMOLProvider.from_env()
+        _OOMOL_PROVIDER = OOMOLProvider.from_env(catalog=_managed_action_catalog())
     return _OOMOL_PROVIDER
 
 
@@ -274,6 +278,74 @@ def _automation_store() -> AutomationStore:
     if _AUTOMATION_STORE is None:
         _AUTOMATION_STORE = AutomationStore()
     return _AUTOMATION_STORE
+
+
+def _managed_action_catalog() -> ManagedActionCatalog:
+    """Load one private reviewed manifest; an absent manifest certifies nothing."""
+    global _MANAGED_ACTION_CATALOG
+    if _MANAGED_ACTION_CATALOG is None:
+        path = str(os.environ.get("FLUXO_MANAGED_ACTION_CATALOG") or "").strip()
+        _MANAGED_ACTION_CATALOG = (
+            ManagedActionCatalog.from_file(path) if path else ManagedActionCatalog()
+        )
+    return _MANAGED_ACTION_CATALOG
+
+
+def _managed_runtime_providers() -> dict[str, Any]:
+    providers: dict[str, Any] = {}
+    if composio_public_status().get("ready") is True:
+        providers["composio"] = _composio_provider()
+    if oomol_public_status().get("ready") is True:
+        providers["oomol"] = _oomol_provider()
+    return providers
+
+
+def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None:
+    """Preflight exact contracts and tenant account ownership before activation."""
+    providers = _managed_runtime_providers()
+    for step in automation.steps:
+        if step.provider not in providers or step.component_key is None or step.component_version is None:
+            raise ManagedCatalogError("runtime non certifié")
+        provider = providers[step.provider]
+        if provider.effect_for_action(step.component_key, step.component_version) != step.effect.value:
+            raise ManagedCatalogError("effet non certifié")
+        contract = _managed_action_catalog().require(
+            step.provider, step.component_key, step.component_version,
+        )
+        if step.effect is Effect.DESTRUCTIVE:
+            raise ManagedCatalogError("action destructive refusée")
+        if step.effect is Effect.WRITE and (not step.idempotency_key or not contract.idempotent):
+            raise ManagedCatalogError("write sans contrat idempotent")
+        if step.account_ref not in {
+            str(account.get("id")) for account in provider.list_accounts(workspace_id, contract.app)
+            if account.get("healthy") is True
+        }:
+            raise ManagedCatalogError("compte client absent")
+
+
+def _start_managed_runtime_worker() -> ManagedRuntimeWorker | None:
+    """Start the generic worker only behind an explicit production gate."""
+    global _MANAGED_RUNTIME_WORKER
+    if str(os.environ.get("FLUXO_MANAGED_RUNTIME_WORKER") or "").lower() not in {"1", "true", "yes"}:
+        return None
+    if not _managed_runtime_providers() or len(_managed_action_catalog()) == 0:
+        raise SystemExit("Worker managé refusé : provider et catalogue certifié requis.")
+    worker = ManagedRuntimeWorker(
+        _automation_store(), _managed_runtime_providers(),
+        poll_seconds=float(os.environ.get("FLUXO_MANAGED_RUNTIME_POLL_SECONDS") or "2"),
+    )
+    worker.start()
+    _MANAGED_RUNTIME_WORKER = worker
+    return worker
+
+
+def _managed_runtime_ready() -> bool:
+    """Public-safe readiness for durable managed execution."""
+    return (
+        str(os.environ.get("FLUXO_MANAGED_RUNTIME_WORKER") or "").lower() in {"1", "true", "yes"}
+        and len(_managed_action_catalog()) > 0
+        and bool(_managed_runtime_providers())
+    )
 
 
 def _validate_managed_pipedream_accounts(
@@ -9930,6 +10002,57 @@ class H(BaseHTTPRequestHandler):
                     return
                 self._send({"ok": True, "runs": runs},
                            headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/managed/create":
+                try:
+                    automation = AutomationIR.from_dict(body.get("automation") or {})
+                    _validate_managed_graph(session["workspace_id"], automation)
+                    created = _automation_store().create_graph(
+                        session["workspace_id"], str(body.get("name") or "Automatisation Fluxo"),
+                        automation, activate=False,
+                    )
+                except (ValueError, ManagedCatalogError, AutomationStoreError):
+                    self._send({"ok": False, "error": "automatisation managée non certifiée"},
+                               code=400, headers={"Cache-Control": "no-store"})
+                    return
+                except Exception:  # noqa: BLE001 - provider data stays private
+                    self._send({"ok": False, "error": "comptes requis indisponibles"},
+                               code=409, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "automation": created},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/managed/list":
+                try:
+                    rows = _automation_store().list_graphs(session["workspace_id"])
+                except AutomationStoreError:
+                    self._send({"ok": False, "error": "stockage indisponible"}, code=503,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "automations": rows},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/managed/state":
+                try:
+                    graph_id = str(body.get("automation_id") or "")
+                    state = str(body.get("state") or "").lower()
+                    if state == "active" and not _managed_runtime_ready():
+                        self._send({"ok": False, "error": "runtime managé non activé"}, code=409,
+                                   headers={"Cache-Control": "no-store"})
+                        return
+                    # Re-read/decrypt through a lease is deliberately avoided;
+                    # creation already certifies the immutable encrypted IR and
+                    # provider adapters re-check ownership at every execution.
+                    updated = _automation_store().set_graph_state(
+                        session["workspace_id"], graph_id, state,
+                    )
+                except LookupError:
+                    self._send({"ok": False, "error": "automatisation introuvable"}, code=404,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                except AutomationStoreError:
+                    self._send({"ok": False, "error": "état invalide"}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "automation": updated},
+                           headers={"Cache-Control": "no-store"})
             elif p == "/api/managed-n8n-status":
                 self._send(managed_n8n_public_status(session["workspace_id"]))
             elif p == "/api/oauth/google/sync-n8n":
@@ -10453,9 +10576,12 @@ if __name__ == "__main__":
     # Mettre FLUXO_HOST=0.0.0.0 seulement si vraiment nécessaire (déconseillé).
     host = os.environ.get("FLUXO_HOST", "127.0.0.1")
     worker = _start_pipedream_runtime_worker()
+    managed_worker = _start_managed_runtime_worker()
     print(f"Fluxo sur http://{host}:{port}", flush=True)
     try:
         ThreadingHTTPServer((host, port), H).serve_forever()
     finally:
         if worker is not None:
             worker.stop()
+        if managed_worker is not None:
+            managed_worker.stop()

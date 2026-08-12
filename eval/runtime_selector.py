@@ -46,6 +46,8 @@ class Runtime(str, Enum):
 
     N8N = "n8n"
     PIPEDREAM = "pipedream"
+    COMPOSIO = "composio"
+    OOMOL = "oomol"
     ISOLATED_CODE = "isolated_code"
     BROWSER = "browser"
 
@@ -223,8 +225,10 @@ class RuntimeSelector:
     _TIE_ORDER = {
         Runtime.N8N: 0,
         Runtime.PIPEDREAM: 1,
-        Runtime.ISOLATED_CODE: 2,
-        Runtime.BROWSER: 3,
+        Runtime.COMPOSIO: 2,
+        Runtime.OOMOL: 3,
+        Runtime.ISOLATED_CODE: 4,
+        Runtime.BROWSER: 5,
     }
 
     def __init__(self, profiles: Sequence[RuntimeProfile]):
@@ -259,7 +263,7 @@ class RuntimeSelector:
         if request.service and profile.services is not None:
             if _service_key(request.service) not in profile.services:
                 return "service_not_certified"
-        if profile.runtime is Runtime.PIPEDREAM:
+        if profile.runtime in {Runtime.PIPEDREAM, Runtime.COMPOSIO, Runtime.OOMOL}:
             if request.action_contract is None:
                 return "exact_action_required"
             if request.action_contract not in profile.action_contracts:
@@ -346,6 +350,10 @@ def default_runtime_profiles(
     pipedream_ready: bool,
     pipedream_read_actions: Iterable[tuple[str, str]] = (),
     reliability: Mapping[Runtime | str, float] | None = None,
+    composio_ready: bool = False,
+    oomol_ready: bool = False,
+    composio_actions: Iterable[tuple[str, str]] = (),
+    oomol_actions: Iterable[tuple[str, str]] = (),
 ) -> tuple[RuntimeProfile, ...]:
     """Build conservative production profiles for the current adapters.
 
@@ -355,6 +363,8 @@ def default_runtime_profiles(
     """
     measured = {Runtime(key): float(value) for key, value in (reliability or {}).items()}
     contracts = frozenset(_action_contract(*contract) for contract in pipedream_read_actions)
+    composio_contracts = frozenset(_action_contract(*contract) for contract in composio_actions)
+    oomol_contracts = frozenset(_action_contract(*contract) for contract in oomol_actions)
     return (
         RuntimeProfile(
             runtime=Runtime.N8N,
@@ -378,6 +388,24 @@ def default_runtime_profiles(
             estimated_latency_ms=800.0,
             services=None,
             action_contracts=contracts,
+        ),
+        RuntimeProfile(
+            runtime=Runtime.COMPOSIO, configured=bool(composio_ready),
+            certified=bool(composio_ready and composio_contracts),
+            supported_kinds=frozenset({TaskKind.INTEGRATION_ACTION}),
+            supported_effects=frozenset({Effect.READ, Effect.WRITE}),
+            reliability=measured.get(Runtime.COMPOSIO, 0.0), estimated_cost=0.8,
+            estimated_latency_ms=800.0, services=None,
+            action_contracts=composio_contracts,
+        ),
+        RuntimeProfile(
+            runtime=Runtime.OOMOL, configured=bool(oomol_ready),
+            certified=bool(oomol_ready and oomol_contracts),
+            supported_kinds=frozenset({TaskKind.INTEGRATION_ACTION}),
+            supported_effects=frozenset({Effect.READ, Effect.WRITE}),
+            reliability=measured.get(Runtime.OOMOL, 0.0), estimated_cost=0.8,
+            estimated_latency_ms=800.0, services=None,
+            action_contracts=oomol_contracts,
         ),
         RuntimeProfile(
             runtime=Runtime.ISOLATED_CODE,
@@ -465,6 +493,8 @@ def request_from_ir_step(step: AutomationStep) -> RuntimeRequest:
         provider_runtime = {
             "n8n": Runtime.N8N,
             "pipedream": Runtime.PIPEDREAM,
+            "composio": Runtime.COMPOSIO,
+            "oomol": Runtime.OOMOL,
         }.get(step.provider.lower())
         if provider_runtime is None:
             raise RuntimeSelectionError("provider d'intégration non supporté")

@@ -6,8 +6,8 @@ Fluxo peut désormais présenter trois coffres interchangeables dans **Mon profi
 
 | Coffre | Connexion OAuth | Liste des comptes | Révocation depuis Fluxo | Exécution générique |
 |---|---:|---:|---:|---:|
-| Composio Managed Auth | oui | oui | oui | bloquée tant que les actions ne sont pas certifiées |
-| OOMOL Hosted ProjectConnector | oui | oui, depuis les références Fluxo | non, endpoint public absent | bloquée tant que les actions ne sont pas certifiées |
+| Composio Managed Auth | oui | oui | oui | oui, via manifeste exact certifié |
+| OOMOL Hosted ProjectConnector | oui | oui, depuis les références Fluxo | non, endpoint public absent | oui, via manifeste exact certifié |
 | Pipedream Connect | oui | oui | oui | uniquement les contrats déjà certifiés |
 
 La préférence `FLUXO_MANAGED_AUTH_DEFAULT` choisit seulement l'option affichée par défaut. Le navigateur envoie toujours le fournisseur explicitement ; le serveur ne bascule jamais un compte vers un autre coffre en cas de panne.
@@ -18,7 +18,8 @@ La préférence `FLUXO_MANAGED_AUTH_DEFAULT` choisit seulement l'option affiché
 - les jetons OAuth ne passent jamais dans Fluxo ;
 - les réponses de compte sont réduites à `id`, application, libellé et santé ;
 - les URL d'autorisation sont revalidées par hôte exact au niveau du fournisseur **et** de la route HTTP ;
-- Composio et OOMOL n'exécutent encore aucune action depuis l'IR générique ;
+- Composio et OOMOL exécutent l'IR générique seulement si l'action, sa version,
+  ses paramètres, son effet et le compte du workspace sont tous certifiés ;
 - OOMOL conserve localement seulement les identifiants opaques de requête/compte dans un SQLite `0600` ;
 - l'absence d'API OOMOL de révocation est affichée honnêtement : supprimer la référence locale ne révoquerait pas l'autorisation réelle.
 
@@ -31,7 +32,24 @@ OOMOL_PROJECT_API_KEY=oo_proj_...
 OOMOL_ENVIRONMENT=development
 FLUXO_OOMOL_CONNECTION_DB=
 FLUXO_MANAGED_AUTH_DEFAULT=composio
+FLUXO_MANAGED_ACTION_CATALOG=/chemin/prive/managed-actions.json
+FLUXO_MANAGED_RUNTIME_WORKER=0
 ```
+
+Le manifeste doit être un fichier régulier en mode `0600`. Il contient les
+contrats opérateur (`provider`, `operation`, `app`, `component_key`,
+`component_version`, `provider_action`, `provider_version`, `effect`, arguments
+autorisés/requis et idempotence). La découverte fournisseur ne certifie jamais
+automatiquement une action.
+
+La couche générique gère maintenant les horaires, DAG, références de sorties,
+conditions, boucles bornées, sandbox sans écriture, outbox idempotente, leases
+et reprise après crash. Les sorties métier ne sont pas persistées en clair et
+les actions destructrices restent bloquées.
+
+API : `/api/automations/managed/create`, `/list` et `/state`. L'activation exige
+le worker, un provider prêt et le manifeste privé ; sinon le brouillon reste
+visible mais inexécutable.
 
 En production, `FLUXO_PUBLIC_BASE_URL` doit être une origine HTTPS exacte. Les clés restent uniquement dans `.env`/le gestionnaire de secrets serveur.
 

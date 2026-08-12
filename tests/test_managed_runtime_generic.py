@@ -1,0 +1,204 @@
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+
+from cryptography.fernet import Fernet
+
+ROOT = pathlib.Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT / "site"))
+
+from automation_store import AutomationStore  # noqa: E402
+from eval.automation_ir import (AutomationIR, AutomationStep, AutomationTrigger,  # noqa: E402
+                                Effect, StepKind, TriggerKind)
+from eval.managed_action_catalog import (ManagedActionCatalog,  # noqa: E402
+                                         ManagedActionContract, ManagedCatalogError)
+from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
+from eval.managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # noqa: E402
+from eval.runtime_orchestrator import LogicalAutomation, LogicalStep  # noqa: E402
+from eval.runtime_selector import TaskKind  # noqa: E402
+from managed_runtime import ManagedRuntimeWorker, StoreIdempotencyLedger  # noqa: E402
+from integrations.composio import ComposioProvider  # noqa: E402
+from integrations.oomol import OOMOLProvider  # noqa: E402
+
+
+def _contract(provider="composio", *, effect=Effect.READ, idempotent=False):
+    return ManagedActionContract(
+        provider=provider, operation="gmail.read_profile", app="gmail",
+        component_key="gmail.profile", component_version="1.0.0",
+        provider_action="GMAIL_GET_PROFILE" if provider == "composio" else "gmail.get-profile",
+        provider_version="20260101_00" if provider == "composio" else "schema-7f12",
+        effect=effect, allowed_inputs=frozenset({"value"}),
+        required_inputs=frozenset({"value"}), idempotent=idempotent,
+    )
+
+
+def test_catalog_file_requires_private_mode_and_exact_contract(tmp_path):
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps([{
+        "provider": "composio", "operation": "gmail.read_profile", "app": "gmail",
+        "component_key": "gmail.profile", "component_version": "1.0.0",
+        "provider_action": "GMAIL_GET_PROFILE", "provider_version": "20260101_00",
+        "effect": "read", "allowed_inputs": ["value"], "required_inputs": ["value"],
+    }]))
+    path.chmod(0o600)
+    catalog = ManagedActionCatalog.from_file(path)
+    assert catalog.require("composio", "gmail.profile", "1.0.0").effect is Effect.READ
+    path.chmod(0o644)
+    try:
+        ManagedActionCatalog.from_file(path)
+    except ManagedCatalogError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("world-readable manifest accepted")
+
+
+def test_managed_compiler_injects_server_account_and_preserves_dataflow():
+    catalog = ManagedActionCatalog([_contract()])
+    compiler = ManagedProviderCompiler(
+        catalog, ManagedCompileContext("composio", {"gmail": "ca_server_owned"}),
+    )
+    logical = LogicalAutomation("build-compiled", (LogicalStep(
+        step_id="profile", kind=TaskKind.INTEGRATION_ACTION, effect=Effect.READ,
+        operation="gmail.read_profile", service="gmail", inputs={"value": "me"},
+        component_key="gmail.profile", component_version="1.0.0",
+    ),))
+    compiled = compiler.compile(logical, trigger=AutomationTrigger(
+        TriggerKind.SCHEDULE, {"interval_seconds": 300},
+    ))
+    assert compiled.steps[0].account_ref == "ca_server_owned"
+    assert compiled.trigger.config["interval_seconds"] == 300
+
+
+class FakeProvider:
+    def __init__(self, effect="read", idempotent=False):
+        self.effect, self.idempotent, self.calls = effect, idempotent, []
+
+    def effect_for_action(self, key, version): return self.effect
+    def action_is_idempotent(self, key, version): return self.idempotent
+    def execute_action(self, workspace, key, version, account, inputs):
+        self.calls.append((workspace, account, dict(inputs)))
+        return {"items": inputs.get("value", [])}
+
+
+class MemoryLedger:
+    def __init__(self): self.seen, self.settled, self.states = set(), [], {}
+    def prepare(self, automation_id, key):
+        if key in self.seen: return None
+        self.seen.add(key); self.states[key] = "in_flight"; return key
+    def settle(self, automation_id, reservation, *, succeeded):
+        self.settled.append((reservation, succeeded)); self.states[reservation] = "sent" if succeeded else "unknown"
+    def status(self, automation_id, key): return self.states.get(key)
+
+
+def _read_graph(*, trigger=True):
+    return AutomationIR(
+        build_id="build-managed", trigger=AutomationTrigger(
+            TriggerKind.SCHEDULE, {"interval_seconds": 60},
+        ) if trigger else AutomationTrigger(),
+        steps=(AutomationStep(
+            step_id="read", kind=StepKind.INTEGRATION_ACTION, effect=Effect.READ,
+            provider="composio", component_key="gmail.profile",
+            component_version="1.0.0", account_ref="ca_owned",
+            inputs={"value": [1, 2]},
+        ),),
+    )
+
+
+def test_dataflow_condition_foreach_and_production_idempotence():
+    read = FakeProvider("read")
+    automation = AutomationIR(build_id="graph", steps=(
+        _read_graph(trigger=False).steps[0],
+        AutomationStep(
+            step_id="write", kind=StepKind.INTEGRATION_ACTION, effect=Effect.WRITE,
+            provider="writer", component_key="sheet.upsert", component_version="1.0.0",
+            account_ref="sheet-owned", inputs={"value": {"$item": True}}, depends_on=("read",),
+            foreach={"items": {"$ref": {"step": "read", "path": ["items"]}}, "max_items": 10},
+            condition={"left": {"$ref": {"step": "read", "path": ["items", 0]}},
+                       "op": "eq", "right": 1}, idempotency_key="upsert",
+        ),
+    ))
+    writer, ledger = FakeProvider("write", True), MemoryLedger()
+    result = ManagedGraphExecutor(
+        {"composio": read, "writer": writer}, workspace_id="workspace-a",
+        automation_id="auto-a", mode=ExecutionMode.PRODUCTION, ledger=ledger,
+    ).execute(automation)
+    assert result.status == "succeeded" and len(writer.calls) == 2
+    assert [call[2]["value"] for call in writer.calls] == [1, 2]
+    again = ManagedGraphExecutor(
+        {"composio": read, "writer": writer}, workspace_id="workspace-a",
+        automation_id="auto-a", mode=ExecutionMode.PRODUCTION, ledger=ledger,
+    ).execute(automation)
+    assert again.status == "succeeded" and len(writer.calls) == 2
+
+
+def test_graph_store_worker_leases_recovers_and_persists_no_raw_output(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: 1_000)
+    created = store.create_graph("workspace-a", "Lecture", _read_graph(), activate=True)
+    provider = FakeProvider("read")
+    worker = ManagedRuntimeWorker(store, {"composio": provider})
+    assert worker.run_once() is True
+    assert worker.run_once() is False
+    assert provider.calls[0][0] == "workspace-a"
+    assert store.list_graphs("workspace-b") == []
+    raw = (tmp_path / "automation.sqlite3").read_bytes()
+    assert b"ca_owned" not in raw and b"workspace-a" in raw
+    assert created["state"] == "active"
+
+
+class ExecuteComposioTransport:
+    def __init__(self): self.user = ""
+    def __call__(self, method, url, headers, body, timeout):
+        payload = json.loads(body) if body else {}
+        if method == "GET" and "/connected_accounts?" in url:
+            return 200, {"items": [{"id": "ca_owned", "user_id": self.user,
+                                     "status": "ACTIVE", "toolkit": {"slug": "gmail"}}]}
+        if method == "GET" and "/tools/GMAIL_GET_PROFILE?" in url:
+            return 200, {"slug": "GMAIL_GET_PROFILE"}
+        if method == "POST" and "/tools/execute/GMAIL_GET_PROFILE" in url:
+            assert payload["connected_account_id"] == "ca_owned"
+            return 200, {"successful": True, "data": {"email": "pilot@example.test"}}
+        raise AssertionError((method, url))
+
+
+def test_composio_execution_rechecks_workspace_account_and_pinned_tool():
+    transport = ExecuteComposioTransport()
+    provider = ComposioProvider.from_env({
+        "COMPOSIO_API_KEY": "secret", "COMPOSIO_ENVIRONMENT": "development",
+        "FLUXO_PUBLIC_BASE_URL": "http://localhost:8800",
+    }, transport=transport, catalog=ManagedActionCatalog([_contract()]))
+    from integrations.composio import _external_user_id
+    transport.user = _external_user_id("workspace-a")
+    assert provider.execute_action("workspace-a", "gmail.profile", "1.0.0",
+                                   "ca_owned", {"value": "me"})["email"].endswith(".test")
+
+
+class ExecuteOOMOLTransport:
+    def __init__(self): self.user = ""
+    def __call__(self, method, url, headers, body, timeout):
+        payload = json.loads(body) if body else {}
+        if method == "GET" and "/connection-requests/req" in url:
+            return 200, {"data": {"externalUserId": self.user, "service": "gmail",
+                                   "status": "connected", "connectedAccountId": "ca_owned"}}
+        if method == "POST" and "/saas/actions/gmail.get-profile" in url:
+            assert payload["connectedAccountId"] == "ca_owned"
+            return 200, {"data": {"actionId": "gmail.get-profile", "output": {"ok": True}}}
+        raise AssertionError((method, url))
+
+
+def test_oomol_execution_rechecks_local_reference_and_workspace(tmp_path):
+    transport = ExecuteOOMOLTransport()
+    provider = OOMOLProvider.from_env({
+        "OOMOL_PROJECT_API_KEY": "oo_proj_secret", "OOMOL_ENVIRONMENT": "development",
+        "FLUXO_PUBLIC_BASE_URL": "http://localhost:8800",
+        "FLUXO_OOMOL_CONNECTION_DB": str(tmp_path / "refs.sqlite3"),
+    }, transport=transport, catalog=ManagedActionCatalog([_contract("oomol")]))
+    from integrations.oomol import _external_user_id
+    transport.user = _external_user_id("workspace-a")
+    provider._store.save(transport.user, "gmail", "req", "connected", "ca_owned")
+    assert provider.execute_action("workspace-a", "gmail.profile", "1.0.0",
+                                   "ca_owned", {"value": "me"}) == {"ok": True}

@@ -17,6 +17,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from eval.managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
+
 from .managed_auth import canonical_from_provider, provider_app
 
 
@@ -152,12 +154,14 @@ def _safe_link(value: Any) -> str:
 class ComposioProvider:
     """Small REST client for the documented v3.1 Managed Auth lifecycle."""
 
-    def __init__(self, config: ComposioConfig, *, transport: Transport | None = None, timeout: float = 20.0):
+    def __init__(self, config: ComposioConfig, *, transport: Transport | None = None,
+                 timeout: float = 20.0, catalog: ManagedActionCatalog | None = None):
         self.config = config
         self._transport = transport or _transport
         self._timeout = timeout
         self._auth_configs: dict[str, str] = {}
         self._auth_config_lock = threading.Lock()
+        self._catalog = catalog or ManagedActionCatalog()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, **kwargs: Any) -> "ComposioProvider":
@@ -283,5 +287,59 @@ class ComposioProvider:
             raise LookupError("compte introuvable dans cet espace")
         self._request("DELETE", f"/api/v3.1/connected_accounts/{quote(value, safe='')}", query={"revoke_on_delete": "true"})
 
-    def execute_action(self, *args: Any, **kwargs: Any) -> Any:
-        raise ComposioAPIError("execution_not_certified")
+    def effect_for_action(self, component_key: str, component_version: str) -> str | None:
+        """Return only the effect certified by the private Fluxo manifest."""
+        try:
+            return self._catalog.require(
+                "composio", component_key, component_version,
+            ).effect.value
+        except ManagedCatalogError:
+            return None
+
+    def action_is_idempotent(self, component_key: str, component_version: str) -> bool:
+        try:
+            return self._catalog.require("composio", component_key, component_version).idempotent
+        except ManagedCatalogError:
+            return False
+
+    def execute_action(
+        self, workspace_id: str, component_key: str, component_version: str,
+        account_ref: str | None, inputs: Mapping[str, Any],
+    ) -> Any:
+        """Execute one exact reviewed Composio tool for a workspace account."""
+        contract = self._catalog.require("composio", component_key, component_version)
+        if not account_ref:
+            raise ComposioAPIError("account_required")
+        native_app = provider_app("composio", contract.app)
+        accounts = self.list_accounts(workspace_id, contract.app)
+        owned = {
+            str(account["id"]): account for account in accounts
+            if str(account.get("app") or "") == native_app and account.get("healthy") is True
+        }
+        if account_ref not in owned:
+            raise ComposioAPIError("account_not_owned", 403)
+
+        # Fetching the exact pinned definition immediately before execution
+        # detects deleted/renamed tools. The operator manifest remains the
+        # authority for allowed arguments and effects.
+        definition = self._request(
+            "GET", f"/api/v3.1/tools/{quote(contract.provider_action, safe='')}",
+            query={"toolkit_versions": contract.provider_version},
+        )
+        slug = str(definition.get("slug") or definition.get("name") or "") \
+            if isinstance(definition, Mapping) else ""
+        if slug.upper() != contract.provider_action.upper():
+            raise ComposioAPIError("tool_contract_changed")
+        response = self._request(
+            "POST",
+            f"/api/v3.1/tools/execute/{quote(contract.provider_action, safe='')}",
+            payload={
+                "connected_account_id": account_ref,
+                "user_id": _external_user_id(workspace_id),
+                "version": contract.provider_version,
+                "arguments": contract.validate_inputs(inputs),
+            },
+        )
+        if not isinstance(response, Mapping) or response.get("successful") is not True:
+            raise ComposioAPIError("execution_failed")
+        return response.get("data")

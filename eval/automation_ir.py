@@ -59,6 +59,48 @@ class Effect(str, Enum):
     DESTRUCTIVE = "destructive"
 
 
+class TriggerKind(str, Enum):
+    """Durable activation mechanism for an automation."""
+
+    MANUAL = "manual"
+    SCHEDULE = "schedule"
+    WEBHOOK = "webhook"
+    EVENT = "event"
+
+
+@dataclass(frozen=True)
+class AutomationTrigger:
+    """Provider-neutral trigger; credentials never belong in this object."""
+
+    kind: TriggerKind = TriggerKind.MANUAL
+    config: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "kind", _enum_value(TriggerKind, self.kind, "trigger.kind"))
+        if not isinstance(self.config, Mapping):
+            raise IRValidationError("trigger.config must be an object")
+        config = _json_value(dict(self.config), "trigger.config")
+        _reject_secrets(config, "trigger.config")
+        if self.kind is TriggerKind.SCHEDULE:
+            interval = config.get("interval_seconds")
+            if not isinstance(interval, int) or isinstance(interval, bool) or not 60 <= interval <= 31_536_000:
+                raise IRValidationError("scheduled trigger requires interval_seconds between 60 and 31536000")
+            if set(config) - {"interval_seconds", "timezone"}:
+                raise IRValidationError("scheduled trigger contains unknown fields")
+        elif self.kind is TriggerKind.MANUAL and config:
+            raise IRValidationError("manual trigger does not accept config")
+        object.__setattr__(self, "config", _deep_freeze(config))
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "AutomationTrigger":
+        if not isinstance(payload, Mapping) or set(payload) - {"kind", "config"}:
+            raise IRValidationError("trigger is invalid")
+        return cls(kind=payload.get("kind", TriggerKind.MANUAL.value), config=payload.get("config", {}))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind.value, "config": _json_value(self.config, "trigger.config")}
+
+
 def _non_empty_string(value: Any, path: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise IRValidationError(f"{path} must be a non-empty string")
@@ -188,12 +230,29 @@ class AutomationStep:
     source: str | None = None
     instruction: str | None = None
     session_ref: str | None = None
+    condition: Mapping[str, Any] | None = None
+    foreach: Mapping[str, Any] | None = None
+    idempotency_key: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "step_id", _identifier(self.step_id, "step.step_id"))
         object.__setattr__(self, "kind", _enum_value(StepKind, self.kind, "step.kind"))
         object.__setattr__(self, "effect", _enum_value(Effect, self.effect, "step.effect"))
         object.__setattr__(self, "provider", _identifier(self.provider, "step.provider"))
+
+        for field_name in ("condition", "foreach"):
+            raw = getattr(self, field_name)
+            if raw is not None:
+                if not isinstance(raw, Mapping):
+                    raise IRValidationError(f"step.{field_name} must be an object")
+                detached = _json_value(dict(raw), f"step.{field_name}")
+                _reject_secrets(detached, f"step.{field_name}")
+                object.__setattr__(self, field_name, _deep_freeze(detached))
+        if self.idempotency_key is not None:
+            key = _non_empty_string(self.idempotency_key, "step.idempotency_key")
+            if len(key) > 500:
+                raise IRValidationError("step.idempotency_key is too long")
+            object.__setattr__(self, "idempotency_key", key)
 
         if not isinstance(self.inputs, Mapping):
             raise IRValidationError("step.inputs must be an object")
@@ -259,7 +318,8 @@ class AutomationStep:
         """Build a step from a strict JSON-shaped mapping."""
         if not isinstance(payload, Mapping):
             raise IRValidationError("step must be an object")
-        common = {"step_id", "kind", "effect", "provider", "inputs", "depends_on"}
+        common = {"step_id", "kind", "effect", "provider", "inputs", "depends_on",
+                  "condition", "foreach", "idempotency_key"}
         specific = {
             StepKind.INTEGRATION_ACTION: {
                 "component_key", "component_version", "account_ref",
@@ -288,6 +348,12 @@ class AutomationStep:
             "inputs": _json_value(self.inputs, "step.inputs"),
             "depends_on": list(self.depends_on),
         }
+        if self.condition is not None:
+            payload["condition"] = _json_value(self.condition, "step.condition")
+        if self.foreach is not None:
+            payload["foreach"] = _json_value(self.foreach, "step.foreach")
+        if self.idempotency_key is not None:
+            payload["idempotency_key"] = self.idempotency_key
         if self.kind is StepKind.INTEGRATION_ACTION:
             payload.update({
                 "component_key": self.component_key,
@@ -316,9 +382,12 @@ class AutomationIR:
     steps: tuple[AutomationStep, ...]
     schema_version: str = SCHEMA_VERSION
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    trigger: AutomationTrigger = field(default_factory=AutomationTrigger)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "build_id", _identifier(self.build_id, "build_id"))
+        if not isinstance(self.trigger, AutomationTrigger):
+            raise IRValidationError("trigger must be an AutomationTrigger")
         if self.schema_version != SCHEMA_VERSION:
             raise IRValidationError(
                 f"unsupported schema_version {self.schema_version!r}; expected {SCHEMA_VERSION!r}"
@@ -363,7 +432,7 @@ class AutomationIR:
         """Parse and strictly validate a JSON-shaped automation payload."""
         if not isinstance(payload, Mapping):
             raise IRValidationError("automation IR must be an object")
-        allowed = {"schema_version", "build_id", "steps", "metadata"}
+        allowed = {"schema_version", "build_id", "steps", "metadata", "trigger"}
         unknown = set(payload) - allowed
         if unknown:
             raise IRValidationError(f"unknown automation field(s): {', '.join(sorted(unknown))}")
@@ -378,6 +447,7 @@ class AutomationIR:
             build_id=payload["build_id"],
             steps=tuple(AutomationStep.from_dict(step) for step in raw_steps),
             metadata=payload.get("metadata", {}),
+            trigger=AutomationTrigger.from_dict(payload.get("trigger", {"kind": "manual"})),
         )
 
     @classmethod
@@ -391,12 +461,17 @@ class AutomationIR:
 
     def to_dict(self) -> dict[str, Any]:
         """Return a detached JSON-serializable representation."""
-        return {
+        payload = {
             "schema_version": self.schema_version,
             "build_id": self.build_id,
             "steps": [step.to_dict() for step in self.steps],
             "metadata": _json_value(self.metadata, "metadata"),
         }
+        # Keep v1 JSON byte-shape compatible for existing manual builds while
+        # serializing every non-default durable trigger explicitly.
+        if self.trigger.kind is not TriggerKind.MANUAL or self.trigger.config:
+            payload["trigger"] = self.trigger.to_dict()
+        return payload
 
     def to_json(self, *, indent: int | None = None) -> str:
         """Serialize the validated IR deterministically."""
