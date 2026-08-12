@@ -43,6 +43,17 @@ def test_table_projection_has_a_bounded_deterministic_schema() -> None:
         raise AssertionError("missing projection path accepted")
 
 
+def test_table_projection_accepts_the_immutable_ir_representation() -> None:
+    step = AutomationStep(
+        step_id="project", kind=StepKind.CONTROL, effect=Effect.READ,
+        provider="fluxo", operation="data.project_table", inputs={
+            "items": [],
+            "columns": [{"key": "id", "path": ["id"], "type": "string"}],
+        },
+    )
+    assert execute_instant_primitive(step.operation, step.inputs) == {"rows": []}
+
+
 def test_control_step_roundtrips_and_executes_without_provider() -> None:
     step = AutomationStep(
         step_id="aggregate", kind=StepKind.CONTROL, effect=Effect.READ,

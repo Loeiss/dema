@@ -55,7 +55,9 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
     if name == "data.project_table":
         columns = value.get("columns")
         maximum = value.get("max_rows", 1_000)
-        if (not isinstance(columns, list) or not 1 <= len(columns) <= 40
+        # Certified IR deep-freezes lists as tuples.  Accept both representations
+        # here, then detach only the closed column schema for execution.
+        if (not isinstance(columns, (list, tuple)) or not 1 <= len(columns) <= 40
                 or not isinstance(maximum, int) or isinstance(maximum, bool)
                 or not 1 <= maximum <= 1_000):
             raise PrimitiveError("projection de table invalide")
@@ -68,7 +70,7 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
             if isinstance(path, str):
                 path = path.split(".")
             if (not isinstance(key, str) or not _FIELD.fullmatch(key) or key in seen
-                    or not isinstance(path, list) or not 1 <= len(path) <= 10
+                    or not isinstance(path, (list, tuple)) or not 1 <= len(path) <= 10
                     or any(not isinstance(part, str) or not _FIELD.fullmatch(part) for part in path)
                     or value_type not in _TABLE_TYPES):
                 raise PrimitiveError("colonne de projection invalide")
