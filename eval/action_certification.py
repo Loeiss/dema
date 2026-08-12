@@ -89,6 +89,19 @@ def certify_read(
            for row in existing.contracts("composio")):
         raise ActionCertificationError("contrat déjà présent ou opération occupée")
     provider = provider_factory(ManagedActionCatalog((*existing.contracts(), contract)))
+    inspector = getattr(provider, "inspect_candidate_read", None)
+    if not callable(inspector):
+        raise ActionCertificationError("preuve live du contrat fournisseur absente")
+    try:
+        live = inspector(candidate.app, candidate.action, candidate.version)
+    except Exception as exc:  # noqa: BLE001 - provider details remain private
+        raise ActionCertificationError("contrat fournisseur live non certifiable") from exc
+    if (
+        not isinstance(live, Mapping)
+        or str(live.get("schema_hash") or "") != str(raw.get("schema_hash") or "")
+        or {str(field.get("name") or "") for field in live.get("inputs") or ()} != allowed
+    ):
+        raise ActionCertificationError("dérive du contrat fournisseur détectée")
     accounts = [row for row in provider.list_accounts(workspace_id, candidate.app)
                 if row.get("healthy") is True]
     if len(accounts) != 1:

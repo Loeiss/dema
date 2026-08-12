@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
 from eval.managed_trigger_catalog import ManagedTriggerCatalog
+from eval.action_catalog_sync import CatalogSyncError, candidate_contract_metadata
 
 from .managed_auth import canonical_from_provider, composio_app, provider_app
 
@@ -412,6 +413,35 @@ class ComposioProvider:
             ).write_delivery_semantics
         except ManagedCatalogError:
             return None
+
+    def inspect_candidate_read(
+        self, app: str, provider_action: str, provider_version: str,
+    ) -> dict[str, Any]:
+        """Re-read an exact provider schema before a candidate can be certified."""
+        # Candidate discovery is intentionally wider than the reviewed pilot
+        # aliases used by executable contracts.
+        native_app = composio_app(app)
+        action = str(provider_action or "").strip().upper()
+        version = str(provider_version or "").strip()
+        if not action or len(action) > 240 or not version or len(version) > 80:
+            raise ComposioAPIError("invalid_candidate_contract")
+        definition = self._request(
+            "GET", f"/api/v3.1/tools/{quote(action, safe='')}",
+            query={"toolkit_versions": version},
+        )
+        try:
+            metadata = candidate_contract_metadata(definition)
+        except CatalogSyncError as exc:
+            raise ComposioAPIError("candidate_contract_changed") from exc
+        if (
+            metadata["action"] != action
+            or metadata["app"] != native_app
+            or metadata["version"] != version
+            or metadata["effect"] != "read"
+            or metadata["strict_read"] is not True
+        ):
+            raise ComposioAPIError("candidate_contract_changed")
+        return metadata
 
     def execute_action(
         self, workspace_id: str, component_key: str, component_version: str,

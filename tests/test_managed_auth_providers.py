@@ -130,6 +130,58 @@ def test_composio_status_and_connect_link_never_expose_or_accept_secrets_hosts()
         provider.create_connect_link("workspace-a", "gmail")
 
 
+def test_composio_candidate_inspection_rechecks_exact_live_read_schema():
+    class InspectTransport:
+        def __call__(self, method, url, headers, body, timeout):
+            assert method == "GET" and "toolkit_versions=20260812_00" in url
+            return 200, {
+                "slug": "AIRTABLE_LIST_RECORDS", "version": "20260812_00",
+                "toolkit": {"slug": "airtable"},
+                "input_parameters": {
+                    "type": "object", "properties": {
+                        "baseId": {"type": "string"},
+                        "tableIdOrName": {"type": "string"},
+                    }, "required": ["baseId", "tableIdOrName"],
+                },
+                "output_parameters": {
+                    "type": "object", "properties": {
+                        "records": {"type": "array"},
+                    }, "required": ["records"],
+                },
+                "scopes": ["data.records:read"],
+            }
+
+    provider = ComposioProvider.from_env(
+        _composio_env(), transport=InspectTransport(),
+    )
+    metadata = provider.inspect_candidate_read(
+        "airtable", "AIRTABLE_LIST_RECORDS", "20260812_00",
+    )
+    assert metadata["strict_read"] is True
+    assert metadata["effect"] == "read"
+    assert len(metadata["schema_hash"]) == 64
+
+
+def test_composio_candidate_inspection_rejects_broad_scope():
+    class InspectTransport:
+        def __call__(self, method, url, headers, body, timeout):
+            return 200, {
+                "slug": "AIRTABLE_LIST_RECORDS", "version": "20260812_00",
+                "toolkit": {"slug": "airtable"},
+                "input_parameters": {"type": "object", "properties": {}},
+                "output_parameters": {"type": "object", "properties": {}},
+                "scopes": ["data.records:write"],
+            }
+
+    provider = ComposioProvider.from_env(
+        _composio_env(), transport=InspectTransport(),
+    )
+    with pytest.raises(ComposioAPIError, match="candidate_contract_changed"):
+        provider.inspect_candidate_read(
+            "airtable", "AIRTABLE_LIST_RECORDS", "20260812_00",
+        )
+
+
 def _oomol_env(tmp_path, **overrides):
     values = {
         "OOMOL_PROJECT_API_KEY": "oo_proj_server_secret",

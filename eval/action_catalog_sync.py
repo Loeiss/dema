@@ -156,6 +156,35 @@ def _schema_hash(inputs: Sequence[Mapping[str, Any]], outputs: Sequence[Mapping[
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def candidate_contract_metadata(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize one live provider definition for certification drift checks."""
+    if not isinstance(raw, Mapping):
+        raise CatalogSyncError("définition d'action invalide")
+    toolkit = raw.get("toolkit") if isinstance(raw.get("toolkit"), Mapping) else {}
+    action = str(raw.get("slug") or raw.get("name") or "").upper()
+    app = str(toolkit.get("slug") or "").lower()
+    version = str(raw.get("version") or "")
+    if not (_SAFE_ID.fullmatch(action) and _SAFE_ID.fullmatch(app)
+            and version and len(version) <= 80):
+        raise CatalogSyncError("définition d'action invalide")
+    inputs, _ = _schema_fields(raw.get("input_parameters"))
+    outputs, _ = _schema_fields(raw.get("output_parameters"))
+    input_names = {str(field["name"]) for field in inputs}
+    effect, strict_read = classify_effect(action, input_names)
+    scopes = sorted({
+        str(value)[:500] for value in (raw.get("scopes") or ())
+        if isinstance(value, str)
+    })
+    if any(_BROAD_SCOPE.search(scope) for scope in scopes):
+        strict_read = False
+    return {
+        "action": action, "app": app, "version": version,
+        "effect": effect, "strict_read": strict_read,
+        "inputs": inputs, "outputs": outputs, "scopes": scopes,
+        "schema_hash": _schema_hash(inputs, outputs),
+    }
+
+
 @dataclass(frozen=True)
 class N8nIndex:
     """Public n8n node names used as a non-executable comparison oracle."""
