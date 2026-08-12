@@ -1,8 +1,72 @@
 /* Layout partagé Fluxo : état de connexion dans le nav + footer riche.
    Inclure <script src="layout.js"></script> sur chaque page. */
 (function(){
-  const user = localStorage.fluxo_user;
+  // Un seul origin local : les cookies HttpOnly et les retours OAuth ne sont pas
+  // partageables entre 127.0.0.1 et localhost.
+  if(location.hostname==='127.0.0.1'){
+    const port=location.port?':'+location.port:'';
+    location.replace('http://localhost'+port+location.pathname+location.search+location.hash);
+    return;
+  }
+  let user = localStorage.fluxo_user || '';
   const CREDIT_CACHE_KEY = 'fluxo_server_credits_cache';
+  const PROTECTED_PAGES = new Set(['app.html','projets.html','profil.html','credits.html']);
+  const ACCOUNT_DATA_KEYS = [
+    'fluxo_runs','fluxo_wizard','fluxo_activeBuild','fluxo_resumeId','fluxo_profile',
+    'fluxo_email','fluxo_telegram','fluxo_telegram_chat','fluxo_credentials',
+    'fluxo_credvault','fluxo_keyvault','fluxo_source_keys','fluxo_members',
+    'fluxo_platforms','fluxo_n8n_url','fluxo_n8n_key',CREDIT_CACHE_KEY,
+  ];
+
+  function pageName(){ return location.pathname.split('/').pop() || 'index.html'; }
+  function clearAccountData(){ ACCOUNT_DATA_KEYS.forEach(key=>localStorage.removeItem(key)); }
+  function clearIdentity(){
+    ['fluxo_user','fluxo_name','fluxo_workspace'].forEach(key=>localStorage.removeItem(key));
+    user='';
+  }
+  function adoptAccount(account){
+    if(!account || !account.email || !account.workspace_id) return null;
+    const oldWorkspace=String(localStorage.fluxo_workspace||'');
+    const oldUser=String(localStorage.fluxo_user||'').toLowerCase();
+    const nextWorkspace=String(account.workspace_id);
+    const nextUser=String(account.email).toLowerCase();
+    if((oldWorkspace && oldWorkspace!==nextWorkspace) || (oldUser && oldUser!==nextUser)){
+      clearAccountData();
+      localStorage.removeItem('fluxo_org');
+      localStorage.removeItem('fluxo_org_role');
+    }
+    localStorage.fluxo_workspace=nextWorkspace;
+    localStorage.fluxo_user=nextUser;
+    if(account.display_name) localStorage.fluxo_name=String(account.display_name).slice(0,120);
+    user=nextUser;
+    return account;
+  }
+  async function endSession(redirect){
+    clearIdentity();
+    localStorage.removeItem(CREDIT_CACHE_KEY);
+    if(redirect && PROTECTED_PAGES.has(pageName())){
+      location.replace('connexion.html?session=expired');
+    }
+  }
+  async function logoutSession(){
+    try{ await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}); }
+    catch(_){ /* le nettoyage local reste nécessaire même hors-ligne */ }
+    await endSession(false);
+    location.href='index.html';
+  }
+  const sessionReady=fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store',headers:{'Accept':'application/json'}})
+    .then(async response=>{
+      const body=await response.json().catch(()=>({}));
+      if(response.ok && body.authenticated && body.account) return adoptAccount(body.account);
+      await endSession(true);
+      return null;
+    })
+    .catch(()=>{
+      // Une panne réseau ne doit pas effacer une session potentiellement valide.
+      // Les opérations sensibles restent de toute façon refusées côté serveur.
+      return null;
+    });
+  window.FluxoSession={ready:sessionReady,adopt:adoptAccount,expire:()=>endSession(true),logout:logoutSession};
 
   function normaliseCredits(raw){
     const c=(raw&&raw.credits)||raw;
@@ -12,10 +76,15 @@
       const n=Number(c[k]); out[k]=Number.isFinite(n)?Math.max(0,Math.floor(n)):0;
     });
     out.period=String(c.period||'');
+    out.workspace_id=String(raw&&raw.workspace_id || localStorage.fluxo_workspace || '');
     return out;
   }
   function cachedCredits(){
-    try{ return normaliseCredits(JSON.parse(localStorage.getItem(CREDIT_CACHE_KEY)||'null')); }
+    try{
+      const raw=JSON.parse(localStorage.getItem(CREDIT_CACHE_KEY)||'null');
+      if(!raw || !raw.workspace_id || raw.workspace_id!==localStorage.fluxo_workspace) return null;
+      return normaliseCredits(raw);
+    }
     catch(e){ return null; }
   }
   function paintCredits(c){
@@ -27,14 +96,17 @@
   }
   let creditsRequest=null;
   async function loadCredits(force){
+    const account=await sessionReady;
+    if(!account) throw new Error('Connexion Fluxo requise');
     if(creditsRequest && !force) return creditsRequest;
     creditsRequest=fetch('/api/credits',{method:'GET',credentials:'same-origin',cache:'no-store',headers:{'Accept':'application/json'}})
       .then(async r=>{
         let body={}; try{ body=await r.json(); }catch(e){}
+        if(r.status===401){ await endSession(true); throw new Error('Connexion Fluxo requise'); }
         if(!r.ok || !body.ok) throw new Error((body&&body.message)||'Solde indisponible');
         const c=normaliseCredits(body);
         if(!c) throw new Error('Réponse de crédits invalide');
-        try{ localStorage.setItem(CREDIT_CACHE_KEY,JSON.stringify(c)); }catch(e){}
+        try{ localStorage.setItem(CREDIT_CACHE_KEY,JSON.stringify(Object.assign({},c,{workspace_id:account.workspace_id}))); }catch(e){}
         paintCredits(c);
         window.dispatchEvent(new CustomEvent('fluxo:credits',{detail:c}));
         return c;
@@ -49,10 +121,10 @@
   function initNav(){
     const links = document.querySelector('nav .links');
     if(!links) return;
-    const page = (location.pathname.split('/').pop() || 'index.html');
+    const page = pageName();
     const act = p => page===p ? ' class="navactive"' : '';
     const cached = cachedCredits();
-    const credits = cached ? cached.available.toLocaleString('fr-FR') : '…';
+    const credits = cached ? cached.available.toLocaleString('fr-FR')+' crédits' : 'Crédits';
     // on RECONSTRUIT entièrement le nav -> zéro doublon, cohérent sur toutes les pages
     if(user){
       // badge d'espace : on VOIT qu'on travaille dans l'organisation (cliquable -> réglages)
@@ -62,7 +134,7 @@
       links.innerHTML =
         (org ? `<a class="org-chip" href="profil.html" title="Espace de travail : ${org}">⌂ ${org}</a>` : '')+
         `<a href="projets.html"${act('projets.html')}>Mes automatisations</a>`+
-        `<a href="credits.html" class="credits" id="credits">${credits} crédits</a>`+
+        `<a href="credits.html" class="credits" id="credits">${credits}</a>`+
         `<span class="account" style="cursor:pointer;position:relative">
            <span class="av-mini">${(user[0]||'?').toUpperCase()}</span>
            <div class="acct-menu">
@@ -75,8 +147,7 @@
       const wrap = links.querySelector('.account'), menu = wrap.querySelector('.acct-menu');
       wrap.querySelector('.av-mini').onclick = (e)=>{ e.stopPropagation(); menu.classList.toggle('open'); };
       document.addEventListener('click', ()=>{ menu.classList.remove('open'); });
-      links.querySelector('#logoutBtn').onclick = ()=>{
-        localStorage.removeItem('fluxo_user'); location.href='index.html'; };
+      links.querySelector('#logoutBtn').onclick = logoutSession;
     } else {
       links.innerHTML =
         `<a href="app.html"${act('app.html')}>Créer</a>`+
@@ -151,9 +222,15 @@
     });
   }
 
-  if(document.readyState === 'loading'){
-    document.addEventListener('DOMContentLoaded', ()=>{ initNav(); initFooter(); initSmartLinks(); if(user) loadCredits(false).catch(()=>{}); });
-  } else { initNav(); initFooter(); initSmartLinks(); if(user) loadCredits(false).catch(()=>{}); }
+  function initialise(){
+    initNav(); initFooter(); initSmartLinks();
+    sessionReady.then(account=>{
+      if(!account) return;
+      initNav(); initSmartLinks(); loadCredits(false).catch(()=>{});
+    });
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialise);
+  else initialise();
 })();
 
 /* Affiliation : si on arrive via un lien ?ref=..., on retient le parrain jusqu'à l'inscription */

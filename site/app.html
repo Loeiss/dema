@@ -63,10 +63,8 @@
         <p class="muted small" style="margin:4px 0 10px">Importez-le : Fluxo le vérifie sur données réelles, répare ce qui casse et vous laisse le modifier par simple message.</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <button class="secondary" onclick="document.getElementById('wfFile').click()">Importer un fichier JSON</button>
-          <button class="secondary" onclick="importFromN8n()">Depuis mon n8n</button>
           <input type="file" id="wfFile" accept=".json,application/json" hidden onchange="importWorkflowFile(this)">
         </div>
-        <div id="n8nPickList" hidden style="margin-top:12px"></div>
       </div>
     </div>
   </div>
@@ -90,19 +88,6 @@
       <h3>Le plan, en clair</h3>
       <p class="muted" style="margin:8px 0 6px">C'est la seule validation qu'on vous demande. Les comptes à connecter vous seront indiqués à la fin, une fois l'automatisation prête.</p>
       <div class="notice" id="plan" style="white-space:pre-wrap;line-height:1.7"></div>
-    </div>
-    <div class="card" id="n8nGate" hidden>
-      <h3>Connectez votre n8n</h3>
-      <p class="muted" style="margin:8px 0 14px">On lit les comptes déjà connectés dans votre n8n pour adapter l'automatisation (moins de branchements à faire de votre côté), et on pourra l'installer en un clic à la fin.</p>
-      <label class="small">Adresse de votre n8n</label>
-      <input type="text" id="gateUrl" placeholder="https://votre-espace.app.n8n.cloud" style="margin:6px 0 12px">
-      <label class="small">Clé API n8n <span class="muted">(dans n8n : Réglages → API → Créer une clé)</span></label>
-      <input type="password" id="gateKey" autocomplete="off" placeholder="n8n_api_..." style="margin:6px 0 6px">
-      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:10px">
-        <button onclick="gateConnect()">Connecter et construire</button>
-        <a class="small muted" style="cursor:pointer" onclick="gateSkip()">Continuer sans connecter</a>
-      </div>
-      <div id="gateMsg" class="small" style="margin-top:8px"></div>
     </div>
     <div class="card">
       <label class="small">Nom de l'automatisation <span class="muted">(modifiable, c'est lui qui apparaîtra partout)</span></label>
@@ -210,16 +195,9 @@
     </div>
 
     <div class="card">
-      <h3 id="deployTitle">Déployer dans votre espace n8n</h3>
-      <p class="muted" style="margin:8px 0 14px" id="deployDesc">Connectez votre n8n : on y installe l'automatisation et on l'active. C'est ensuite <b>n8n</b> qui affiche les vraies fenêtres d'autorisation (Google, Slack...), déjà validées par ces services.</p>
+      <h3 id="deployTitle">Installer et activer</h3>
+      <p class="muted" style="margin:8px 0 14px" id="deployDesc">Fluxo installe, exécute et surveille cette automatisation dans votre espace sécurisé.</p>
       <div id="connStatus" class="small" style="margin:0 0 12px" hidden></div>
-      <div id="connFields">
-        <label class="small">Adresse de votre n8n</label>
-        <input type="text" id="n8nUrl" placeholder="https://votre-espace.app.n8n.cloud" style="margin:6px 0 12px">
-        <label class="small">Clé API n8n <span class="muted">(dans n8n : Réglages → API → Créer une clé)</span></label>
-        <input type="password" id="n8nKey" autocomplete="off" placeholder="n8n_api_..." style="margin:6px 0 14px">
-        <p class="small muted" style="margin:0 0 12px">Cette connexion est enregistrée dans votre navigateur et réutilisée partout (déploiement, import, vérification). Gérable dans <a href="profil.html">votre profil → Plateformes</a>.</p>
-      </div>
       <button id="deployBtn" onclick="deploy()">Installer et activer</button>
       <div id="deployResult" class="notice" style="margin-top:14px" hidden></div>
     </div>
@@ -468,6 +446,10 @@ async function api(path, body){
   const r = await fetch('/api/'+path,{method:'POST',credentials:'same-origin',cache:'no-store',
     headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(body)});
   let d={}; try{ d=await r.json(); }catch(e){}
+  if(r.status===401){
+    if(window.FluxoSession) await window.FluxoSession.expire();
+    const err=new Error('Connexion Fluxo requise'); err.status=401; throw err;
+  }
   if(d.billing_status) applyServerCredits(d.billing_status);
   if(r.status===402){
     const err=new Error(d.message||'Crédits insuffisants pour cette opération.');
@@ -492,7 +474,7 @@ function applyManagedN8nUI(){
   if($('connStatus')){ $('connStatus').hidden=false;
     $('connStatus').textContent='✓ Infrastructure d’automatisation gérée par Fluxo'; }
   if($('deployTitle')) $('deployTitle').textContent='Installer et activer';
-  if($('deployDesc')) $('deployDesc').textContent='Fluxo installe et suit cette automatisation dans votre espace géré. Vous n’avez aucune clé n8n à fournir.';
+  if($('deployDesc')) $('deployDesc').textContent='Fluxo installe, exécute et surveille cette automatisation dans votre espace sécurisé.';
 }
 
 // options cliquables (profil + questions)
@@ -1582,7 +1564,7 @@ async function askKeysInChat(wf){
   for(const c of (plan.apikey||[])){
     if(have.includes(c.type)){
       window._chatKeys[c.type]=window._chatKeys[c.type]||{};   // rien à demander
-      addBubble('ai','✓ Votre n8n a déjà un accès '+esc(c.label)+' : je le réutilise pour l\'étape « '+esc((c.nodes||[]).join(', '))+' ». Rien à faire.');
+      addBubble('ai','✓ Votre compte '+esc(c.label)+' est déjà connecté : je le réutilise pour l\'étape « '+esc((c.nodes||[]).join(', '))+' ». Rien à faire.');
       continue;
     }
     if((window._chatKeys[c.type]||{})[ (c.fields||[{}])[0].name ]) continue;   // déjà fournie ce build
@@ -1600,7 +1582,7 @@ async function askKeysInChat(wf){
       +fields+'<button class="primary" style="margin-top:4px;padding:8px 16px;font-size:13px" onclick="chatKeySave(\''+id+'\',\''+c.type+'\',\''+esc(c.label)+'\')">Enregistrer la clé</button>');
   }
   (plan.oauth||[]).forEach(c=>{
-    addBubbleHTML('ai','Pour <b>'+esc(c.label)+'</b>, l\'autorisation se fait en 1 clic dans ton n8n au déploiement (Google/Slack affichent leur vraie fenêtre). Rien à coller ici.');
+    addBubbleHTML('ai','Pour <b>'+esc(c.label)+'</b>, l\'autorisation se fait en 1 clic dans la fenêtre officielle de l’application. Rien à coller ici.');
   });
   // chat ID Telegram : pas un credential, mais indispensable et INVARIANT pour un
   // utilisateur -> demandé UNE seule fois, rempli automatiquement partout ensuite
@@ -1618,7 +1600,7 @@ function chatKeySave(id,type,label){
   window._chatKeys[type]=data;
   vaultSaveCred(type, data);   // COFFRE : réutilisée aux prochaines automatisations
   document.querySelectorAll('input[data-k="'+id+'"]').forEach(el=>{ el.disabled=true; });
-  addBubble('ai','✓ Clé '+label+' enregistrée. Je l\'installe dans ton n8n au déploiement, elle ne quitte pas ton espace.');
+  addBubble('ai','✓ Clé '+label+' enregistrée dans votre espace sécurisé.');
 }
 function addBubbleHTML(kind, html){
   const b=document.createElement('div'); b.className='bubble '+kind;
@@ -1733,7 +1715,10 @@ async function build(){
   if(!await requirePaidCredits(4)) return;
   const managed=await managedN8n();
   if(managed.enabled) applyManagedN8nUI();
-  if(!managed.enabled && !window._n8nGateOk && !(localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key)){ showN8nGate(); return; }
+  if(!managed.enabled){
+    toast('L’infrastructure Fluxo est momentanément indisponible. Réessayez dans un instant.');
+    return;
+  }
   // une AUTRE construction tourne encore ? On ne peut en suivre qu'une : on propose
   // d'annuler la première (vrai stop serveur) avant de lancer celle-ci
   try{ const ab=JSON.parse(localStorage.fluxo_activeBuild||'null');
@@ -1846,15 +1831,13 @@ function updateConnUI(){
   if(ok) $('connStatus').innerHTML='✓ Connecté à <b>'+esc(_hostOf(url)||url)+'</b> · <a style="cursor:pointer" onclick="showConnFields()">changer</a>';
 }
 function showConnFields(){ $('connFields').hidden=false; $('connStatus').hidden=true; }
-// le bouton bleu « Déployer » en haut n'a plus de sens une fois l'installation faite :
-// il devient « ✓ Déployée · ouvrir dans n8n » (la carte du bas sert aux mises à jour)
+// Le moteur d'exécution reste interne : le bouton expose seulement l'état produit.
 function setDeployTop(deployed){
   const b=$('deployTop'); if(!b) return;
   if(deployed){
-    b.textContent='✓ Déployée · ouvrir dans n8n';
+    b.textContent='✓ Active';
     b.classList.remove('primary'); b.classList.add('secondary');
-    b.onclick=()=>{ const u=window._editorUrl||(window._result&&window._result.editor);
-      if(u) window.open(u,'_blank'); else document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'}); };
+    b.onclick=()=>document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'});
   } else {
     b.textContent='Déployer';
     b.classList.add('primary'); b.classList.remove('secondary');
@@ -1868,6 +1851,9 @@ async function deploy(){
     return;
   }
   if((await managedN8n()).enabled){ return deployManaged(); }
+  toast('L’installation gérée par Fluxo est momentanément indisponible.');
+  return;
+  /* Chemin historique conservé côté code pour migration, jamais exposé au client. */
   const url=$('n8nUrl').value.trim(), key=$('n8nKey').value.trim();
   if(!url.startsWith('http')||!key){ toast('Renseignez l\'adresse de votre n8n et votre clé API.'); return; }
   localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
@@ -1957,7 +1943,7 @@ async function deployManaged(){
   setDeployTop(true);
   if($('deployTop')){ $('deployTop').textContent='✓ Déployée'; $('deployTop').onclick=()=>document.getElementById('deployTitle').scrollIntoView({behavior:'smooth'}); }
   box.innerHTML='<b class="ok">✓ '+((src&&src.id)?'Mise à jour effectuée':'Automatisation installée et activée')+'.</b>'
-    +'<div class="ok small" style="margin-top:6px">Les comptes autorisés sont utilisés via le coffre Fluxo. Vous n’avez pas besoin d’ouvrir n8n.</div>';
+    +'<div class="ok small" style="margin-top:6px">Les comptes autorisés sont utilisés automatiquement depuis votre espace Fluxo.</div>';
 }
 let _pollFails=0;
 async function poll(job, seq){
@@ -2139,7 +2125,7 @@ function describeMods(wf){
     return {name:n.name||'Étape', desc:desc?MOD_LABELS[desc]:'Traite les données.'};
   });
 }
-// services connus qui demandent une autorisation dans n8n
+// services connus qui demandent une autorisation utilisateur
 const SVC={gmail:'Gmail',googlesheets:'Google Sheets',googledrive:'Google Drive',googlecalendar:'Google Agenda',slack:'Slack',telegram:'Telegram',notion:'Notion',airtable:'Airtable',hubspot:'HubSpot',outlook:'Outlook',microsoft:'Microsoft',openai:'OpenAI',mistral:'Mistral',whatsapp:'WhatsApp',shopify:'Shopify'};
 function connectorsOf(wf){
   const found={};
@@ -2148,22 +2134,21 @@ function connectorsOf(wf){
   return Object.keys(found);
 }
 const SVC_STEPS={
-  'Gmail':['Ouvrez l\'étape Gmail dans n8n','Champ « Credential » → « Create New »','Cliquez « Sign in with Google » et choisissez votre compte'],
-  'Google Sheets':['Ouvrez l\'étape Google Sheets','« Credential » → « Create New »','« Sign in with Google » et validez'],
-  'Google Agenda':['Ouvrez l\'étape','« Credential » → « Create New »','« Sign in with Google »'],
-  'Google Drive':['Ouvrez l\'étape','« Credential » → « Create New »','« Sign in with Google »'],
-  'Slack':['Ouvrez l\'étape Slack','« Credential » → « Create New »','Autorisez l\'accès à votre espace Slack'],
-  'Telegram':['Créez un bot via @BotFather (/newbot) dans Telegram','Copiez le token fourni','Collez-le dans le Credential Telegram de n8n'],
-  'OpenAI':['Créez une clé sur platform.openai.com → API keys','Collez la clé dans le Credential OpenAI de n8n'],
-  'Notion':['Créez une intégration sur notion.so/my-integrations','Collez le token dans le Credential Notion'],
-  'Outlook':['Ouvrez l\'étape','« Credential » → « Create New »','« Sign in with Microsoft »'],
-  'Microsoft':['Ouvrez l\'étape','« Credential » → « Create New »','« Sign in with Microsoft »']
+  'Gmail':['Ouvrez Mon profil → Mes informations','Choisissez Gmail dans la liste','Autorisez votre compte dans la fenêtre Google'],
+  'Google Sheets':['Ouvrez Mon profil → Mes informations','Choisissez Google Sheets','Autorisez votre compte Google'],
+  'Google Agenda':['Ouvrez Mon profil → Mes informations','Choisissez Google Calendar','Autorisez votre compte Google'],
+  'Google Drive':['Ouvrez Mon profil → Mes informations','Choisissez Google Drive','Autorisez votre compte Google'],
+  'Slack':['Ouvrez Mon profil → Mes informations','Choisissez Slack','Autorisez votre espace Slack'],
+  'Telegram':['Créez un bot via @BotFather (/newbot) dans Telegram','Copiez le token fourni','Ajoutez-le dans votre espace Fluxo'],
+  'OpenAI':['Créez une clé sur platform.openai.com → API keys','Ajoutez-la dans votre espace Fluxo'],
+  'Notion':['Ouvrez Mon profil → Mes informations','Choisissez Notion','Autorisez votre espace Notion'],
+  'Outlook':['Ouvrez Mon profil → Mes informations','Choisissez Outlook','Autorisez votre compte Microsoft'],
+  'Microsoft':['Ouvrez Mon profil → Mes informations','Choisissez Microsoft','Autorisez votre compte']
 };
 async function renderConnectors(wf){
   const plan=await api('cred-plan',{workflow:wf});
   window._credPlan=plan;
-  // ce que le n8n du client possède DÉJÀ ne se redemande JAMAIS (clé Gemini incluse) :
-  // on l'affiche « déjà connecté », le déploiement rattache le credential existant
+  // Les comptes déjà autorisés dans l'espace ne sont jamais redemandés.
   const have=await n8nHaveTypes();
   const needKey=(plan.apikey||[]).filter(c=>!have.includes(c.type));
   const haveKey=(plan.apikey||[]).filter(c=>have.includes(c.type));
@@ -2175,15 +2160,15 @@ async function renderConnectors(wf){
   if(!hasAny){ $('connTitle').textContent='Aucun compte à connecter'; $('connList').innerHTML='<p class="muted">Cette automatisation ne nécessite aucun service externe.</p>'; return; }
   $('connTitle').textContent='Vos comptes';
   let html='';
-  // Déjà présents dans le n8n du client -> rien à faire, on le DIT
+  // Déjà présents dans l'espace Fluxo -> rien à faire, on le DIT.
   if(haveKey.length || haveOauth.length){
     html+='<div class="ok small" style="margin-bottom:10px">'
-      +[...haveKey,...haveOauth].map(c=>'✓ <b>'+esc(c.label)+'</b> : déjà connecté dans votre n8n, rattaché automatiquement à l\'installation.').join('<br>')
+      +[...haveKey,...haveOauth].map(c=>'✓ <b>'+esc(c.label)+'</b> : déjà connecté à votre espace Fluxo.').join('<br>')
       +'</div>';
   }
   // Services à CLÉ API manquants : Fluxo les branche lui-même -> l'utilisateur colle la clé ICI
   if(needKey.length){
-    html+='<p class="muted" style="margin-bottom:10px"><b>Collez vos clés ici</b>, Fluxo les installe pour vous dans n8n au déploiement. Rien d\'autre à faire de votre côté.</p>';
+    html+='<p class="muted" style="margin-bottom:10px"><b>Ajoutez vos clés ici</b> : Fluxo les conserve dans votre espace sécurisé et les rattache automatiquement.</p>';
     html+=needKey.map(c=>{
       const fields=c.fields.map(f=>'<input type="'+(f.secret?'password':'text')+'" data-cred="'+c.type+'" data-field="'+f.name+'" placeholder="'+f.label+'" autocomplete="off" style="margin:6px 0">').join('');
       const link=c.link?' <a href="'+c.link+'" target="_blank" class="small">obtenir la clé →</a>':'';
@@ -2191,13 +2176,13 @@ async function renderConnectors(wf){
         +'<div class="small" style="margin:2px 0 4px">pour l\'étape : '+c.nodes.join(', ')+'</div>'+fields+'</div>';
     }).join('');
   }
-  // Services OAuth manquants : autorisation inévitable côté fournisseur (1 clic, dans n8n)
+  // Services OAuth manquants : autorisation officielle en un clic.
   if(needOauth.length){
     html+='<div class="notice" style="margin-top:12px"><b>Comptes à autoriser en 1 clic : '+needOauth.map(c=>c.label).join(', ')+'</b>'
-      +'<div class="small" style="margin-top:4px">L\'autorisation Google / Microsoft / Slack exige votre clic dans leur fenêtre officielle, elle se fait dans n8n juste après l\'installation. C\'est la seule chose que Fluxo ne peut pas faire à votre place.</div></div>';
+      +'<div class="small" style="margin-top:4px">Ouvrez Mon profil → Mes informations, choisissez l’application, puis autorisez-la dans sa fenêtre officielle.</div></div>';
   }
   if((plan.other||[]).length){
-    html+='<div class="small" style="margin-top:10px">À connecter dans n8n : '+plan.other.map(c=>c.type).join(', ')+'.</div>';
+    html+='<div class="small" style="margin-top:10px">À connecter dans Fluxo : '+plan.other.map(c=>c.type).join(', ')+'.</div>';
   }
   $('connList').innerHTML=html;
 }
@@ -2476,23 +2461,12 @@ function showResult(d, opts){
     }
   }
   const src = window._source;
-  // préremplir la connexion n8n
-  if(src && !src.managed){ $('n8nUrl').value=src.n8n_url; $('n8nKey').value=src.api_key; }
-  else { if(localStorage.fluxo_n8n_url) $('n8nUrl').value=localStorage.fluxo_n8n_url;
-         if(localStorage.fluxo_n8n_key) $('n8nKey').value=localStorage.fluxo_n8n_key; }
-  if(window._managedN8n&&window._managedN8n.enabled) applyManagedN8nUI();
-  else updateConnUI();   // connexion connue -> « Connecté à ... », la clé n'apparaît plus en clair
+  applyManagedN8nUI();
   if(d && d.editor) window._editorUrl=d.editor;
   setDeployTop(!!(d && d.deployed));   // run déjà déployé -> « ✓ Déployée » au lieu du bouton bleu
-  // mode "mise à jour en place" si le workflow vient de n8n
-  if(src && src.id && !src.managed){
-    $('deployTitle').textContent='Mettre à jour dans votre n8n';
-    $('deployDesc').innerHTML='On met à jour <b>le même workflow</b> dans votre n8n (pas de nouvelle version).';
-    $('deployBtn').textContent='Mettre à jour dans n8n';
-  } else {
-    $('deployTitle').textContent='Déployer dans votre espace n8n';
-    $('deployBtn').textContent='Installer et activer';
-  }
+  $('deployTitle').textContent=(src&&src.id)?'Mettre à jour':'Installer et activer';
+  $('deployDesc').textContent='Fluxo conserve la même automatisation, ses connexions et son historique.';
+  $('deployBtn').textContent=(src&&src.id)?'Mettre à jour':'Installer et activer';
   if(isDraft){
     $('deployTop').hidden=true;
     $('deployBtn').disabled=true;

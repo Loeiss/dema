@@ -55,7 +55,6 @@
       <b id="topTitle" style="font-size:15px">Mes automatisations</b>
       <a class="org-chip" id="orgChip" href="profil.html" hidden style="margin-left:10px"></a>
       <a href="credits.html" class="credits" id="navCredits" style="margin-left:auto">8 000 crédits</a>
-      <button class="secondary" id="btnN8n" style="padding:8px 14px;font-size:13.5px" onclick="openN8n()">Connecter mon n8n</button>
       <a class="btn" style="padding:8px 16px;font-size:13.5px" href="app.html?new=1">+ Créer</a>
     </div>
     <div class="main-body" id="mainBody"></div>
@@ -69,7 +68,7 @@ if(!localStorage.fluxo_user){ location.href='connexion.html'; }
 const $=id=>document.getElementById(id);
 const who = (localStorage.fluxo_name || (localStorage.fluxo_user||'').split('@')[0] || '');
 const cachedCredits=window.FluxoCredits&&window.FluxoCredits.cached();
-const credits=(cachedCredits?cachedCredits.available.toLocaleString('fr-FR'):'…')+' crédits';
+const credits=cachedCredits?cachedCredits.available.toLocaleString('fr-FR')+' crédits':'Crédits';
 $('avaInit').textContent=((localStorage.fluxo_user||'?')[0]||'?').toUpperCase();
 $('whoName').textContent=who||'Mon espace';
 $('whoCredits').textContent=credits;
@@ -78,29 +77,22 @@ if(window.FluxoCredits) window.FluxoCredits.refresh().then(c=>{
   const txt=c.available.toLocaleString('fr-FR')+' crédits';
   $('whoCredits').textContent=txt; $('navCredits').textContent=txt;
 }).catch(()=>{});
-$('logoutBtn').onclick=()=>{ localStorage.removeItem('fluxo_user'); location.href='index.html'; };
+$('logoutBtn').onclick=()=>window.FluxoSession?window.FluxoSession.logout():(location.href='index.html');
 
 // badge d'espace (organisation) dans la barre du haut — cette page n'utilise pas le nav standard
 (function(){ const o=String(localStorage.fluxo_org||'').replace(/[<>&"]/g,'').slice(0,32);
   const c=document.getElementById('orgChip'); if(o&&c){ c.hidden=false; c.textContent='⌂ '+o; c.title='Espace de travail : '+o; } })();
-// n8n déjà connecté -> le bouton le DIT au lieu de redemander (clic = gérer/changer)
-(function(){ const b=document.getElementById('btnN8n');
-  if(b && localStorage.fluxo_n8n_url && localStorage.fluxo_n8n_key){
-    let h=''; try{ h=new URL(localStorage.fluxo_n8n_url).host; }catch(e){}
-    b.textContent='✓ n8n connecté'; b.title='Connecté à '+(h||'votre n8n')+' — cliquer pour gérer';
-  } })();
 function runs(){ try{ return JSON.parse(localStorage.fluxo_runs||'[]'); }catch(e){ return []; } }
 function saveRuns(r){ localStorage.fluxo_runs=JSON.stringify(r.slice(0,30)); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function tsOf(run){ const m=/^r(\d{10,})/.exec(run.id||''); return m?+m[1]:0; }
 let _sel = null;                 // id de l'automatisation ouverte, ou null = accueil
 
-/* ---- Plateformes : chaque automatisation tourne sur n8n (défaut), Make ou Zapier ---- */
-// Make/Zapier retirés du parcours client (16/07 : focus n8n) — remettre ici pour rebrancher
-const PLATS=[['all','Toutes'],['n8n','n8n']];
-const PLAT_LABEL={n8n:'n8n', make:'Make', zapier:'Zapier'};
+/* Le moteur d'exécution reste un détail interne : le client ne filtre que ses automatisations. */
+const PLATS=[['all','Toutes']];
+const PLAT_LABEL={fluxo:'Fluxo'};
 let _platFilter='all';
-function runPlatform(r){ return (r&&r.platform) || 'n8n'; }
+function runPlatform(){ return 'fluxo'; }
 function renderPlatFilter(){
   const all=runs(); const counts={};
   all.forEach(r=>{ const p=runPlatform(r); counts[p]=(counts[p]||0)+1; });
@@ -135,7 +127,7 @@ function renderSessions(){
   box.innerHTML=groups.filter(g=>g[1].length).map(g=>
     '<div class="sess-group">'+g[0]+'</div>'+g[1].map(r=>{
       const n=(r.workflow&&r.workflow.nodes?r.workflow.nodes.length:0);
-      const plat=PLAT_LABEL[runPlatform(r)]||'n8n';
+      const plat=PLAT_LABEL[runPlatform(r)]||'Fluxo';
       return '<div class="sess'+(r.id===_sel?' on':'')+'" onclick="selectRun(\''+r.id+'\')">'
         +'<div class="sess-name">'+esc(r.name||'Automatisation')+'</div>'
         +'<div class="sess-meta">'+plat+' · '+n+' module'+(n>1?'s':'')+'</div>'
@@ -152,7 +144,7 @@ function renderMain(){
     if(!r){ _sel=null; return renderMain(); }
     $('topTitle').textContent=r.name||'Automatisation';
     const n=(r.workflow&&r.workflow.nodes)||[];
-    const chip=r.deployed?'<span class="chip-n8n">Déployée dans n8n</span>':(r.source?'<span class="chip-n8n">Lié à votre n8n</span>':'<span class="chip-ok">Vérifiée</span>');
+    const chip=r.deployed?'<span class="chip-n8n">Active</span>':(r.source?'<span class="chip-n8n">Gérée par Fluxo</span>':'<span class="chip-ok">Vérifiée</span>');
     const nodeChips=n.slice(0,14).map(x=>'<span class="node-chip">'+esc(x.name||x.type||'nœud')+'</span>').join('')
       +(n.length>14?'<span class="node-chip">+'+(n.length-14)+'</span>':'');
     b.innerHTML=
@@ -161,7 +153,7 @@ function renderMain(){
         +'<h1 style="font-size:26px;margin:0">'+esc(r.name||'Automatisation')+'</h1>'+chip
         +'<button class="ghost" style="padding:4px 10px;font-size:13px" onclick="renameRun(\''+r.id+'\')">✎ Renommer</button></div>'
       +'<p class="pane-sub" style="margin-bottom:14px">'+n.length+' module'+(n.length>1?'s':'')+' · créée le '+esc(r.date||'·')+'</p>'
-      +'<div class="run-plat">Tourne sur&nbsp;<b>n8n</b></div>'
+      +'<div class="run-plat">Exécutée et surveillée par&nbsp;<b>Fluxo</b></div>'
       +'<div class="btn-row" style="display:flex;gap:10px;flex-wrap:wrap;margin:20px 0 26px">'
         +'<button class="primary" onclick="open_(\''+r.id+'\')">Ouvrir dans le studio</button>'
         +'<button class="secondary" id="dlBtn">Télécharger le fichier</button>'
@@ -179,7 +171,7 @@ function renderMain(){
   const all=runs().slice().sort((a,b)=>tsOf(b)-tsOf(a));
   const recent=all.slice(0,6).map(r=>{
     const n=(r.workflow&&r.workflow.nodes?r.workflow.nodes.length:0);
-    const chip=r.deployed?'<span class="chip-n8n">Déployée dans n8n</span>':(r.source?'<span class="chip-n8n">Lié à n8n</span>':'<span class="chip-ok">Vérifiée</span>');
+    const chip=r.deployed?'<span class="chip-n8n">Active</span>':(r.source?'<span class="chip-n8n">Gérée par Fluxo</span>':'<span class="chip-ok">Vérifiée</span>');
     return '<div class="a-card" onclick="selectRun(\''+r.id+'\')">'
       +'<div class="ic">'+esc((r.name||'A')[0].toUpperCase())+'</div>'
       +'<div style="display:flex;align-items:center;gap:8px;justify-content:space-between">'
@@ -216,8 +208,7 @@ function renderMain(){
       +'</div>';
   }
   b.innerHTML=
-    '<div id="n8nHost"></div>'
-    +'<h1 class="pane-hello">Bonjour '+esc(who||'')+'</h1>'
+    '<h1 class="pane-hello">Bonjour '+esc(who||'')+'</h1>'
     +'<p class="pane-sub">Décrivez une automatisation, on la construit et on la teste sur vos vraies données avant de vous la livrer.</p>'
     +'<div class="home-ask">'
       +'<textarea id="homeAsk" placeholder="Exemple : chaque lundi, résumer les réponses de mon formulaire Google et me l\'envoyer par mail." '
@@ -242,6 +233,7 @@ function renderMain(){
 async function managedApi(path, body={}){
   const response=await fetch('/api/automations/pipedream/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data=await response.json().catch(()=>({error:'Réponse serveur invalide'}));
+  if(response.status===401){ if(window.FluxoSession) await window.FluxoSession.expire(); throw new Error('Connexion Fluxo requise'); }
   if(!response.ok) throw new Error(data.error||'Opération indisponible');
   return data;
 }
@@ -349,50 +341,6 @@ function toggleAside(){
 }
 function toggleAcct(e){ e.stopPropagation(); $('acctMenu').classList.toggle('open'); }
 document.addEventListener('click',()=>$('acctMenu').classList.remove('open'));
-
-/* ---- Connexion n8n : lister et importer un workflow existant ---- */
-async function api(path,body){ const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); return r.json(); }
-function openN8n(){
-  _sel=null; renderSessions(); renderMain();
-  const host=$('n8nHost');
-  host.innerHTML=
-    '<div class="card" style="background:var(--accent-soft);margin-bottom:22px">'
-    +'<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:15px">Connecter votre n8n</b>'
-      +'<button class="ghost" style="padding:4px 10px" onclick="document.getElementById(\'n8nHost\').innerHTML=\'\'">Fermer</button></div>'
-    +'<p class="small" style="margin:4px 0 12px">On liste vos workflows n8n. Choisissez-en un à modifier directement, sans copier-coller.</p>'
-    +'<label class="small">Adresse de votre n8n</label>'
-    +'<input type="text" id="n8nUrl" placeholder="https://votre-espace.app.n8n.cloud" style="margin:6px 0 10px">'
-    +'<label class="small">Clé API n8n <span class="muted">(n8n : Réglages &rarr; API)</span></label>'
-    +'<input type="text" id="n8nKey" placeholder="n8n_api_..." style="margin:6px 0 12px">'
-    +'<button onclick="listN8n()">Voir mes workflows</button>'
-    +'<div id="n8nErr" class="small" style="color:#c0392b;margin-top:8px"></div>'
-    +'<div id="n8nList" style="margin-top:14px"></div></div>';
-  $('n8nUrl').value=localStorage.fluxo_n8n_url||''; $('n8nKey').value=localStorage.fluxo_n8n_key||'';
-  host.scrollIntoView({behavior:'smooth'});
-}
-async function listN8n(){
-  const url=$('n8nUrl').value.trim(), key=$('n8nKey').value.trim();
-  if(!url.startsWith('http')||!key){ $('n8nErr').textContent='Renseignez l\'adresse et la clé API.'; return; }
-  localStorage.fluxo_n8n_url=url; localStorage.fluxo_n8n_key=key;
-  $('n8nList').innerHTML='<span class="spin"></span> Chargement de vos workflows...';
-  const d=await api('n8n-list',{n8n_url:url, api_key:key});
-  if(!d.ok){ $('n8nList').innerHTML=''; $('n8nErr').textContent='Impossible : '+(d.error||'vérifiez l\'adresse et la clé.'); return; }
-  if(!d.workflows.length){ $('n8nList').innerHTML='<p class="small">Aucun workflow dans ce n8n.</p>'; return; }
-  $('n8nList').innerHTML='<p class="small" style="margin-bottom:8px">Choisissez un workflow à modifier :</p>'+
-    d.workflows.map(w=>'<div class="member" style="display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:9px;margin-bottom:8px;background:var(--card)">'
-      +'<div style="flex:1"><b>'+esc(w.name||'Sans nom')+'</b><div class="small">'+w.nodes+' modules · '+(w.active?'<span class="ok">actif</span>':'inactif')+'</div></div>'
-      +'<button style="padding:8px 14px;font-size:14px" onclick="importN8n(\''+w.id+'\',\''+esc(w.name||'').replace(/'/g,'')+'\')">Modifier</button></div>').join('');
-}
-async function importN8n(id,name){
-  const url=localStorage.fluxo_n8n_url, key=localStorage.fluxo_n8n_key;
-  const d=await api('n8n-get',{n8n_url:url, api_key:key, id});
-  if(!d.ok){ $('n8nErr').textContent='Impossible de récupérer ce workflow.'; return; }
-  const run={ id:'r'+Date.now(), name:name||d.workflow.name||'Workflow n8n',
-    date:new Date().toLocaleDateString('fr-FR'), workflow:d.workflow, modules:[], guide:'',
-    source:{n8n_url:url, api_key:key, id} };
-  const list=runs(); list.unshift(run); saveRuns(list);
-  open_(run.id);
-}
 
 renderPlatFilter();
 renderSessions();

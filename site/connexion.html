@@ -3,8 +3,6 @@
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Se connecter · Fluxo</title>
-<script>/* déjà connecté -> redirection AVANT affichage (zéro flash) */
-if(localStorage.fluxo_user){ location.replace('projets.html'); }</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -75,8 +73,10 @@ if(localStorage.fluxo_user){ location.replace('projets.html'); }</script>
 <script src="chooser.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
-function done(who){
-  localStorage.fluxo_user = who;
+function done(account){
+  const who=String((account&&account.email)||account||'').toLowerCase();
+  if(window.FluxoSession && account&&account.workspace_id) window.FluxoSession.adopt(account);
+  else localStorage.fluxo_user = who;
   // usage personnel / professionnel -> adapte les questions « Activité » à la création
   try{ const u=document.querySelector('input[name="usage"]:checked');
     localStorage.fluxo_usage = (u&&u.value) || localStorage.fluxo_usage || 'perso'; }catch(e){}
@@ -103,7 +103,7 @@ async function onGoogleCredential(resp){
       body:JSON.stringify({credential:resp.credential})});
     const d=await r.json();
     if(!r.ok) throw new Error(d.error||'Connexion refusée.');
-    done(d.account.email);
+    done(d.account);
   }catch(e){ toast(e.message||'Connexion Google indisponible.'); }
 }
 let _googleInit=false;
@@ -127,5 +127,10 @@ window.addEventListener('load', ()=>{ let n=0; const t=setInterval(()=>{
 </script>
 
 <script src="layout.js"></script>
+<script>
+if(window.FluxoSession) window.FluxoSession.ready.then(account=>{
+  if(account) location.replace('projets.html');
+});
+</script>
 </body>
 </html>

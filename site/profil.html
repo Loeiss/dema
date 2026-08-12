@@ -26,7 +26,6 @@
       <a data-s="compte" class="active">Compte</a>
       <a data-s="infos">Mes informations</a>
       <a data-s="orga">Organisation</a>
-      <a data-s="platf">Plateformes</a>
       <a data-s="prefs">Préférences</a>
       <a data-s="secu">Sécurité</a>
       <a data-s="abo">Abonnement et crédits</a>
@@ -66,19 +65,13 @@
       <h2>Mes informations mémorisées</h2>
       <p class="muted" style="margin-bottom:16px">Les valeurs affichées ci-dessous restent dans ce navigateur. Les connexions de comptes sont présentées séparément et ne sont conservées côté Fluxo que lorsqu'elles sont chiffrées et liées à votre espace.</p>
       <div id="infosVault"></div>
-      <div class="card" style="margin-top:14px">
-        <b style="font-size:15px">Google · connexion pilote</b>
-        <p class="small" id="googleOAuthStatus" style="margin:6px 0 12px">Vérification de la connexion sécurisée…</p>
-        <button class="secondary" id="googleOAuthButton" onclick="connectGoogleOAuth()">Connecter Google</button>
-      </div>
       <div class="card" id="integrationConnectCard" style="margin-top:14px" hidden>
         <b style="font-size:15px">Applications connectées</b>
-        <p class="small" id="integrationConnectStatus" style="margin:6px 0 12px">Vérification du coffre d'intégrations…</p>
+        <p class="small" id="integrationConnectStatus" style="margin:6px 0 12px">Chargement des applications disponibles…</p>
         <div id="integrationAccounts"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <select id="integrationProviderSelect" aria-label="Coffre OAuth" style="max-width:190px" onchange="refreshIntegrationProvider()"></select>
-          <input id="integrationAppSearch" type="search" placeholder="Rechercher une application" aria-label="Rechercher une application" style="max-width:230px" oninput="queueIntegrationAppSearch()">
-          <select id="integrationAppSelect" aria-label="Application à connecter" style="max-width:240px"></select>
+          <input id="integrationAppSearch" type="search" placeholder="Rechercher parmi les applications" aria-label="Rechercher une application" style="min-width:240px;flex:1" oninput="queueIntegrationAppSearch()">
+          <select id="integrationAppSelect" aria-label="Application à connecter" style="min-width:230px;flex:1"></select>
           <button class="secondary" id="integrationConnectButton" onclick="connectIntegrationAccount()">Connecter cette application</button>
         </div>
       </div>
@@ -103,17 +96,6 @@
           <button onclick="inviteMember()">Inviter</button>
         </div>
         <div id="inviteResult" class="small" style="margin-top:12px"></div>
-      </div>
-    </section>
-
-    <!-- PLATEFORMES D'AUTOMATISATION -->
-    <section data-p="platf" hidden>
-      <h2>Plateformes d'automatisation</h2>
-      <p class="muted" style="margin-bottom:16px">Connectez vos plateformes. Fluxo y installe et y vérifie vos automatisations. Chaque connexion est validée en direct contre le vrai service, pas en apparence.</p>
-      <div id="platfCards"></div>
-      <div class="card" style="margin-top:14px">
-        <b style="font-size:15px">Connexions enregistrées</b>
-        <p class="small" style="margin:4px 0 0">Votre email, votre chat ID Telegram et vos clés sont désormais gérés dans <a style="cursor:pointer" onclick="document.querySelector('[data-s=infos]').click()">Mes informations</a>.</p>
       </div>
     </section>
 
@@ -250,57 +232,40 @@ function savePrefs(){ localStorage.fluxo_tz=$('fTz').value; toast('Préférences
 function toggle2fa(){ $('f2faZone').hidden=!$('f2fa').checked; }
 function copyRef(){ navigator.clipboard.writeText($('refLink').value); toast('Lien copié.'); }
 function saveOrg(){ localStorage.fluxo_org=$('fOrg').value.trim(); toast('Organisation enregistrée.'); }
-async function api(path,body){ const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); return r.json(); }
+async function api(path,body){
+  const r=await fetch('/api/'+path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await r.json().catch(()=>({error:'Réponse serveur invalide'}));
+  if(r.status===401){ if(window.FluxoSession) await window.FluxoSession.expire(); throw new Error('Connexion Fluxo requise'); }
+  if(!r.ok) throw new Error(data.error||'Opération indisponible');
+  return data;
+}
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
-async function refreshGoogleOAuthStatus(){
-  const label=$('googleOAuthStatus'), button=$('googleOAuthButton');
-  if(!label || !button) return;
-  try{
-    const d=await api('oauth/status',{});
-    const google=(d.providers||[]).find(p=>p.provider==='google');
-    if(d.google_workspace_connected){
-      label.textContent='✓ Compte Google connecté et chiffré pour cet espace Fluxo.';
-      button.textContent='Reconnecter Google';
-    }else if(google&&google.ready){
-      label.textContent='Connectez Gmail, Drive, Sheets et Agenda dans la fenêtre officielle Google.';
-      button.textContent='Connecter Google';
-    }else{
-      label.textContent='Connexion Google indisponible : configuration serveur incomplète.';
-      button.disabled=true;
-    }
-  }catch(e){
-    label.textContent='Connectez-vous à Fluxo pour gérer Google.';
-    button.disabled=true;
-  }
-}
-function connectGoogleOAuth(){ location.assign('/api/oauth/google/start'); }
-
 let integrationProviders=[];
+let integrationAppChoices=[];
 let integrationAppTimer=null;
 function renderIntegrationAccounts(accounts){
   const zone=$('integrationAccounts');
   if(!zone) return;
   if(!accounts.length){
-    zone.innerHTML='<p class="small muted" style="margin:0 0 12px">Aucune application connectée dans ce coffre.</p>';
+    zone.innerHTML='<p class="small muted" style="margin:0 0 12px">Aucune application connectée pour l’instant.</p>';
     return;
   }
   zone.innerHTML=accounts.map(a=>{
     const accountId=encodeURIComponent(String(a.id||'')).replace(/'/g,'%27');
     const provider=encodeURIComponent(String(a.provider||'')).replace(/'/g,'%27');
-    const vault=(integrationProviders.find(p=>p.provider===a.provider)||{}).label||a.provider||'coffre';
     const action=a.disconnect_supported
       ? '<button class="ghost" style="font-size:13px;color:#c0392b" onclick="disconnectIntegrationAccount(decodeURIComponent(\''+provider+'\'),decodeURIComponent(\''+accountId+'\'))">Déconnecter</button>'
-      : '<span class="small muted">Révocation depuis '+esc(vault)+'</span>';
+      : '<span class="small muted">Gérer depuis l’application</span>';
     return '<div class="member" style="margin:0 0 10px">'
       +'<div style="flex:1"><b>'+esc(a.app_label||a.app||'Application')+'</b>'
-      +'<div class="small">'+esc(a.name||'Compte autorisé')+' · '+esc(vault)+(a.healthy===false?' · reconnexion nécessaire':' · connecté')+'</div></div>'
+      +'<div class="small">'+esc(a.name||'Compte autorisé')+(a.healthy===false?' · reconnexion nécessaire':' · connecté')+'</div></div>'
       +action
       +'</div>';
   }).join('');
 }
 async function refreshIntegrationStatus(){
-  const card=$('integrationConnectCard'), label=$('integrationConnectStatus'), button=$('integrationConnectButton'), selector=$('integrationProviderSelect');
+  const card=$('integrationConnectCard'), label=$('integrationConnectStatus'), button=$('integrationConnectButton');
   if(!card || !label || !button) return;
   try{
     const status=await api('integrations/status',{});
@@ -308,27 +273,34 @@ async function refreshIntegrationStatus(){
     integrationProviders=(status.providers||[]).filter(p=>p&&p.ready);
     if(!integrationProviders.length){ card.hidden=true; return; }
     card.hidden=false;
-    const previous=selector.value;
-    selector.innerHTML=integrationProviders.map(p=>'<option value="'+esc(p.provider)+'">Coffre : '+esc(p.label)+'</option>').join('');
-    selector.value=integrationProviders.some(p=>p.provider===previous)?previous:(status.default_provider||integrationProviders[0].provider);
-    await refreshIntegrationProvider();
+    await Promise.all([refreshIntegrationAccounts(),refreshIntegrationApps()]);
   }catch(_){
     card.hidden=false;
-    label.textContent='Le coffre d’intégrations est momentanément indisponible.';
+    label.textContent='Les applications sont momentanément indisponibles.';
     button.disabled=true;
   }
 }
 async function refreshIntegrationApps(){
-  const provider=$('integrationProviderSelect')&&$('integrationProviderSelect').value;
   const selector=$('integrationAppSelect'), search=$('integrationAppSearch');
-  if(!provider||!selector) return;
+  if(!selector) return;
   selector.disabled=true;
   try{
-    const result=await api('integrations/apps',{provider,search:(search&&search.value||'').trim()});
-    if(result.error) throw new Error(result.error);
-    const apps=Array.isArray(result.apps)?result.apps:[];
-    selector.innerHTML=apps.map(app=>'<option value="'+esc(app.app)+'">'+esc(app.label||app.app)+'</option>').join('');
-    selector.disabled=!apps.length;
+    const query=(search&&search.value||'').trim();
+    const results=await Promise.allSettled(integrationProviders.map(async provider=>{
+      const result=await api('integrations/apps',{provider:provider.provider,search:query});
+      return (Array.isArray(result.apps)?result.apps:[]).map(app=>({provider:provider.provider,app:app.app,label:app.label||app.app}));
+    }));
+    const seen=new Set(); integrationAppChoices=[];
+    results.forEach(result=>{ if(result.status!=='fulfilled') return; result.value.forEach(app=>{
+      const key=String(app.label||app.app).toLocaleLowerCase('fr');
+      if(!app.app||seen.has(key)) return; seen.add(key); integrationAppChoices.push(app);
+    }); });
+    integrationAppChoices.sort((a,b)=>String(a.label).localeCompare(String(b.label),'fr'));
+    selector.innerHTML=integrationAppChoices.length
+      ? '<option value="">Choisir une application…</option>'+integrationAppChoices.map((app,index)=>'<option value="'+index+'">'+esc(app.label)+'</option>').join('')
+      : '<option value="">Aucune application trouvée</option>';
+    selector.disabled=!integrationAppChoices.length;
+    $('integrationConnectButton').disabled=!integrationAppChoices.length;
   }catch(_){
     selector.innerHTML='<option value="">Catalogue indisponible</option>';
     selector.disabled=true;
@@ -338,35 +310,29 @@ function queueIntegrationAppSearch(){
   clearTimeout(integrationAppTimer);
   integrationAppTimer=setTimeout(refreshIntegrationApps,250);
 }
-async function refreshIntegrationProvider(){
-  await Promise.all([refreshIntegrationAccounts(),refreshIntegrationApps()]);
-}
 async function refreshIntegrationAccounts(){
-  const label=$('integrationConnectStatus'), button=$('integrationConnectButton'), selector=$('integrationProviderSelect');
-  const provider=selector&&selector.value;
-  if(!provider) return;
+  const label=$('integrationConnectStatus'), button=$('integrationConnectButton');
   try{
     button.disabled=false;
-    const result=await api('integrations/accounts',{provider});
-    if(result.error) throw new Error(result.error);
-    const accounts=Array.isArray(result.accounts)?result.accounts:[];
+    const results=await Promise.allSettled(integrationProviders.map(provider=>api('integrations/accounts',{provider:provider.provider})));
+    const accounts=[]; results.forEach(result=>{ if(result.status==='fulfilled'&&Array.isArray(result.value.accounts)) accounts.push(...result.value.accounts); });
+    if(results.length && results.every(result=>result.status==='rejected')) throw new Error('Comptes indisponibles');
     label.textContent=accounts.length
       ? accounts.length+' compte'+(accounts.length>1?'s':'')+' isolé'+(accounts.length>1?'s':'')+' dans votre espace Fluxo.'
       : 'Connectez Google, HubSpot, Notion, Slack ou une autre application.';
     renderIntegrationAccounts(accounts);
   }catch(_){
-    label.textContent='Les comptes de ce coffre sont momentanément indisponibles.';
+    label.textContent='Les comptes connectés sont momentanément indisponibles.';
     button.disabled=true;
   }
 }
 async function connectIntegrationAccount(){
-  const button=$('integrationConnectButton'), selector=$('integrationAppSelect'), providerSelector=$('integrationProviderSelect');
-  const app=selector&&selector.value;
-  const provider=providerSelector&&providerSelector.value;
-  if(!app||!provider){ toast('Choisissez une application et un coffre.'); return; }
+  const button=$('integrationConnectButton'), selector=$('integrationAppSelect');
+  const choice=(selector&&selector.value!=='')?integrationAppChoices[Number(selector.value)]:null;
+  if(!choice){ toast('Choisissez une application.'); return; }
   button.disabled=true;
   try{
-    const result=await api('integrations/connect',{provider,app});
+    const result=await api('integrations/connect',{provider:choice.provider,app:choice.app});
     if(!result.connect_link_url) throw new Error(result.error||'Lien de connexion absent');
     location.assign(result.connect_link_url);
   }catch(_){
@@ -416,87 +382,13 @@ async function removeMember(i){ const l=members(); if(i<0||i>=l.length) return;
   l.splice(i,1); saveMembers(l); renderMembers(); $('inviteResult').innerHTML=''; toast('Membre retiré.'); }
 renderMembers();
 
-// ── Plateformes d'automatisation : connexion + validation RÉELLE contre leur API ──
-const PLATFORMS=[
-  {kind:'n8n', name:'n8n', tag:'Déploiement complet',
-   desc:'Auto-hébergé ou n8n Cloud. Installation, vérification sur vos vraies données et mise à jour en place.',
-   fields:[{k:'url',label:'Adresse de votre n8n',ph:'https://votre-espace.app.n8n.cloud'},
-           {k:'key',label:'Clé API n8n (Réglages → API)',ph:'n8n_api_...'}]}
-  // Make et Zapier retirés du parcours client (décision 16/07 : focus n8n).
-  // Pour les rebrancher, restaurer ici leurs deux entrées (voir l'historique git).
-];
-function platforms(){ try{ return JSON.parse(localStorage.fluxo_platforms||'{}'); }catch(e){ return {}; } }
-function savePlatforms(o){ localStorage.fluxo_platforms=JSON.stringify(o); }
-function renderPlatforms(){
-  const state=platforms();
-  $('platfCards').innerHTML=PLATFORMS.map(p=>{
-    const c=state[p.kind];
-    const connected=c&&c.verifiedAt;
-    const pill=connected
-      ? '<span class="chip-ok" style="background:hsl(160 55% 93%);color:var(--ok);padding:3px 11px;border-radius:20px;font-size:12px;font-weight:600">Connecté</span>'
-      : '<span style="background:var(--card-2);color:var(--muted);padding:3px 11px;border-radius:20px;font-size:12px;font-weight:600">'+p.tag+'</span>';
-    let inner;
-    if(connected){
-      inner='<div class="small" style="margin:8px 0 12px">'+esc(c.detail||'Connecté.')+' <span class="muted">· depuis le '+esc(c.verifiedAt)+'</span></div>'
-        +'<button class="ghost" style="font-size:13.5px;color:#c0392b" onclick="disconnectPlatform(\''+p.kind+'\')">Déconnecter</button>';
-    } else if(p.kind==='zapier'){
-      inner='<div id="pf_zapier_status" class="small" style="margin-top:10px;color:var(--muted)">'+esc(p.desc)+'</div>';
-    } else {
-      const flds=p.fields.map(f=>{
-        if(f.type==='select'){
-          return '<label class="small" style="display:block;margin-top:8px">'+esc(f.label)+'</label>'
-            +'<select id="pf_'+p.kind+'_'+f.k+'" style="max-width:200px;margin-top:4px">'
-            +f.opts.map(o=>'<option>'+o+'</option>').join('')+'</select>';
-        }
-        return '<label class="small" style="display:block;margin-top:8px">'+esc(f.label)+'</label>'
-          +'<input type="text" id="pf_'+p.kind+'_'+f.k+'" placeholder="'+esc(f.ph||'')+'" style="margin-top:4px">';
-      }).join('');
-      inner=flds
-        +'<div style="margin-top:12px"><button onclick="verifyPlatform(\''+p.kind+'\')">Connecter et valider</button></div>'
-        +'<div id="pf_'+p.kind+'_status" class="small" style="margin-top:10px"></div>';
-    }
-    return '<div class="card" style="margin-top:14px">'
-      +'<div style="display:flex;align-items:center;justify-content:space-between;gap:10px">'
-        +'<b style="font-size:16px">'+esc(p.name)+'</b>'+pill+'</div>'
-      +'<p class="small" style="margin:6px 0 0">'+esc(p.desc)+'</p>'
-      +inner+'</div>';
-  }).join('');
-  // pré-remplir n8n depuis une connexion déjà posée ailleurs (rétro-compat)
-  const st=platforms();
-  if(!st.n8n && localStorage.fluxo_n8n_url && $('pf_n8n_url')){
-    $('pf_n8n_url').value=localStorage.fluxo_n8n_url; $('pf_n8n_key').value=localStorage.fluxo_n8n_key||'';
-  }
-}
-async function verifyPlatform(kind){
-  const p=PLATFORMS.find(x=>x.kind===kind); const cfg={};
-  p.fields.forEach(f=>{ const el=$('pf_'+kind+'_'+f.k); cfg[f.k]=el?el.value.trim():''; });
-  const st=$('pf_'+kind+'_status'); st.innerHTML='<span class="spin"></span> Validation en direct contre '+esc(p.name)+'...';
-  let d; try{ d=await api('platform-verify',{kind, config:cfg}); }catch(e){ st.textContent='Validation indisponible.'; return; }
-  if(d.ok===true){
-    const all=platforms(); all[kind]=Object.assign({}, cfg, {detail:d.detail, verifiedAt:new Date().toLocaleDateString('fr-FR')});
-    savePlatforms(all);
-    if(kind==='n8n'){ localStorage.fluxo_n8n_url=cfg.url; localStorage.fluxo_n8n_key=cfg.key; }
-    toast(d.label+' connecté.'); renderPlatforms();
-  } else if(d.ok===null){
-    st.innerHTML='<span style="color:var(--muted)">'+esc(d.detail||'')+'</span>';
-  } else {
-    st.innerHTML='<span style="color:#c0392b">'+esc(d.error||'Échec de connexion.')+'</span>';
-  }
-}
-function disconnectPlatform(kind){
-  const all=platforms(); delete all[kind]; savePlatforms(all);
-  if(kind==='n8n'){ localStorage.removeItem('fluxo_n8n_url'); localStorage.removeItem('fluxo_n8n_key'); }
-  renderPlatforms(); toast('Déconnecté.');
-}
-renderPlatforms();
-
 // ── Coffre de connexions : email + clés donnés une fois, réutilisés partout ──
 function _vaultObj(k){ try{ return JSON.parse(localStorage.getItem(k)||'{}'); }catch(e){ return {}; } }
 function _maskVal(v){ v=String(v||''); return v.length>6? v.slice(0,3)+'••••'+v.slice(-2) : '••••'; }
 // ── MES INFORMATIONS MÉMORISÉES : chaque valeur est visible (clés masquées par défaut,
 // affichables à la demande), MODIFIABLE et supprimable. Les autorisations OAuth ne sont
-// pas ici : elles vivent dans le n8n du client. (demande de Léo, 21/07)
-// carte par APPLICATION : email, Telegram, n8n, chaque connecteur... (demande de Léo 21/07)
+// Les autorisations OAuth vivent côté serveur ; cette zone ne contient que les
+// valeurs non-OAuth explicitement mémorisées par l’utilisateur.
 const CRED_META={
   googlePalmApi:{app:'Google Gemini', emoji:'🔮'}, openAiApi:{app:'OpenAI', emoji:'🤖'},
   slackApi:{app:'Slack', emoji:'💬'}, notionApi:{app:'Notion', emoji:'📓'},
@@ -574,12 +466,6 @@ function renderInfos(){
     h+=_appCard('🌐 Sources de données', inner);
   }
 
-  // 🔗 n8n
-  const nUrl=localStorage.fluxo_n8n_url;
-  const nHost=nUrl?(()=>{ try{ return new URL(nUrl).host; }catch(e){ return nUrl; } })():'';
-  h+=_appCard('🔗 n8n', _row('Connexion', nUrl?('✓ connecté à '+esc(nHost)):'non connectée',
-    _btn('Gérer','document.querySelector(\'[data-s=platf]\').click()')));
-
   h+='<div style="margin-top:2px"><button class="secondary" style="font-size:13px" onclick="vaultForget(\'all\')">Tout oublier</button></div>';
   $('infosVault').innerHTML=h;
 }
@@ -605,7 +491,6 @@ async function vaultForget(kind, id){
   renderInfos(); toast('Oubliée.');
 }
 renderInfos();
-refreshGoogleOAuthStatus();
 refreshIntegrationStatus();
 
 // ── Clés API : nommées, masquées, copiables, révocables ──
