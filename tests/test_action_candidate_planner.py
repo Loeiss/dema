@@ -7,7 +7,7 @@ import pytest
 
 from eval.action_candidate_planner import (
     AUTHORITY, CandidateAction, CandidateActionCatalog, CandidateCatalogError,
-    capability_selection_prompt, parse_candidate_selection,
+    capability_review_status, capability_selection_prompt, parse_candidate_selection,
     parse_capability_selection,
 )
 from eval.automation_ir import Effect
@@ -98,6 +98,17 @@ def test_capability_selection_separates_certified_and_candidate_authority():
         "candidate_actions": [candidate.key], "missing_capabilities": [],
     }, managed, "composio", [candidate])
     assert result["candidate_actions"] == (candidate,)
+    assert capability_review_status(result) == "certification_required"
+    assert capability_review_status({
+        **result, "missing_capabilities": ["une capacité exacte"],
+    }) == "certification_and_capability_gap"
+    assert capability_review_status({
+        **result, "candidate_actions": (), "covered": False,
+        "missing_capabilities": ["une capacité exacte"],
+    }) == "capability_gap"
+    assert capability_review_status({
+        **result, "candidate_actions": (), "covered": True,
+    }) == "covered"
     with pytest.raises(CandidateCatalogError, match="inventée"):
         parse_capability_selection({
             "covered": True, "certified_operations": ["slack.delete_everything"],

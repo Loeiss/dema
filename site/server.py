@@ -155,6 +155,7 @@ from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E
                              parse_missing_values, planner_prompt)
 from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       CandidateCatalogError,
+                                      capability_review_status,
                                       capability_selection_prompt,
                                       parse_capability_selection,
                                       parse_candidate_selection)
@@ -10678,9 +10679,10 @@ class H(BaseHTTPRequestHandler):
                         )
                         return {
                             "ok": True, "applicable": False,
-                            "status": "certification_required",
+                            "status": capability_review_status(capabilities),
                             "certified_operations": capabilities["certified_operations"],
                             "candidate_actions": queued,
+                            "missing_capabilities": capabilities["missing_capabilities"],
                             "fallback": None,
                         }
                     if capabilities["covered"] is not True:

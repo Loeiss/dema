@@ -17,6 +17,7 @@ from typing import Any
 
 try:
     from .action_candidate_planner import (CandidateActionCatalog,
+                                            capability_review_status,
                                             capability_selection_prompt,
                                             parse_capability_selection)
     from .harness import extract_json, gen_openrouter
@@ -35,6 +36,7 @@ try:
                                            common_vertical_required_operations)
 except ImportError:  # pragma: no cover
     from action_candidate_planner import (CandidateActionCatalog,
+                                           capability_review_status,
                                            capability_selection_prompt,
                                            parse_capability_selection)
     from harness import extract_json, gen_openrouter
@@ -60,6 +62,11 @@ WORKFLOWS = (
     ("notion_watch", "Chaque matin, liste les pages Notion modifiées hier et envoie un résumé dans Slack.", "Canal Slack reports-test."),
     ("gmail_journal", "Toutes les heures, journalise les emails Gmail correspondant à la requête is:important dans Google Sheets.", "Feuille de test test-sheet, onglet Emails."),
     ("crm_enrichment", "Chaque jour, cherche les entreprises HubSpot sans domaine et récupère leurs contacts pour un rapport.", "Rapport en lecture seule, limite 50."),
+    ("airtable_inventory", "Chaque matin, liste les enregistrements de ma table Airtable Prospects et prépare un résumé des nouveaux éléments.", "Base et table de test à choisir après connexion."),
+    ("github_issue_watch", "Toutes les heures, liste les issues ouvertes du dépôt GitHub de l'équipe et prépare une synthèse des nouvelles priorités.", "Dépôt de test à préciser au déploiement."),
+    ("dropbox_document_search", "Chaque soir, recherche dans Dropbox les nouveaux fichiers PDF du dossier Contrats et prépare leur inventaire.", "Dossier de test à sélectionner après connexion."),
+    ("trello_board_review", "Chaque matin, liste les cartes ouvertes du tableau Trello Opérations et résume celles qui sont en retard.", "Tableau de test à sélectionner après connexion."),
+    ("stripe_payment_report", "Chaque jour, liste les paiements Stripe récents et prépare un rapport en lecture seule des échecs.", "Compte Stripe de test uniquement, aucune écriture."),
 )
 
 
@@ -174,7 +181,9 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 ),
             } for row in capability["candidate_actions"]]
             results.append({
-                "case_id": case_id, "status": "certification_required", "attempts": 1,
+                "case_id": case_id,
+                "status": capability_review_status(capability),
+                "attempts": 1,
                 "latency_seconds": round(latency, 3), "selected_actions": selected,
                 "certified_operations": capability["certified_operations"],
                 "missing_capabilities": capability["missing_capabilities"],
@@ -267,7 +276,12 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 row["status"] == "capabilities_certified_plan_invalid" for row in results
             ),
             "certification_required": sum(
-                row["status"] == "certification_required" for row in results
+                row["status"] in {
+                    "certification_required", "certification_and_capability_gap",
+                } for row in results
+            ),
+            "certification_with_gaps": sum(
+                row["status"] == "certification_and_capability_gap" for row in results
             ),
             "selected_actions": sum(len(row["selected_actions"]) for row in results),
         },

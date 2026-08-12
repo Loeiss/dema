@@ -288,3 +288,16 @@ def parse_capability_selection(
         "candidate_actions": tuple(available[key] for key in candidate_ids),
         "missing_capabilities": [str(value).strip() for value in missing],
     }
+
+
+def capability_review_status(selection: Mapping[str, Any]) -> str:
+    """Derive an honest review state from validated capability evidence."""
+    candidates = selection.get("candidate_actions") or ()
+    missing = selection.get("missing_capabilities") or ()
+    if candidates and missing:
+        return "certification_and_capability_gap"
+    if candidates:
+        return "certification_required"
+    if missing or selection.get("covered") is not True:
+        return "capability_gap"
+    return "covered"

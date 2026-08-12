@@ -43,12 +43,21 @@ Le rapport privé distingue couverture des capacités, certification demandée e
 plan complètement compilé. Un manque de valeur client n'est jamais interprété
 comme un manque de connecteur.
 
-Le banc représentatif courant contient cinq familles distinctes (HubSpot →
-Sheets → Gmail, recherche Slack, veille Notion → Slack, journal Gmail → Sheets
-et rapport HubSpot). Il utilise la même frontière de compilation que le serveur.
-Le 12 août 2026, les cinq plans sur cinq ont été compilés sans valeur inventée.
+Le banc de développement contient cinq familles couvertes par le manifeste
+(HubSpot → Sheets → Gmail, recherche Slack, veille Notion → Slack, journal Gmail
+→ Sheets et rapport HubSpot) et cinq demandes long-tail (Airtable, GitHub,
+Dropbox, Trello et Stripe). Il utilise la même frontière de compilation que le
+serveur. Les cinq premières doivent compiler ; les cinq autres doivent soit
+nommer des candidates exactes, soit déclarer honnêtement une capacité absente.
 Ce résultat est un banc de développement, pas un holdout et encore moins une
 preuve du taux client-prêt global.
+
+Sur le dernier passage du 12 août 2026, les dix sélections de capacités ont été
+valides : les cinq plans couverts ont compilé, et les cinq demandes long-tail
+ont nommé six actions exactes à certifier. Quatre de ces cinq cas
+conservaient aussi une capacité manquante ; Fluxo les expose désormais comme
+`certification_and_capability_gap` au lieu de laisser croire que la seule
+certification suffira.
 
 Les familles recherche Slack, veille Notion et rapport HubSpot possèdent
 désormais une recette serveur revue : le modèle ne génère ni leur dataflow ni
