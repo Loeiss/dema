@@ -17,6 +17,7 @@ import os
 import pathlib
 import re
 import sqlite3
+import secrets
 import time
 import uuid
 from typing import Any
@@ -256,6 +257,16 @@ class AutomationStore:
                 );
                 CREATE INDEX IF NOT EXISTS managed_graph_events_pending
                   ON managed_graph_events(state,lease_until,received_at);
+                CREATE TABLE IF NOT EXISTS managed_public_webhooks (
+                  webhook_id TEXT PRIMARY KEY,
+                  graph_id TEXT NOT NULL UNIQUE REFERENCES managed_graphs(id) ON DELETE CASCADE,
+                  workspace_id TEXT NOT NULL,
+                  secret_digest TEXT,
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS managed_public_webhooks_workspace
+                  ON managed_public_webhooks(workspace_id,created_at);
                 """
             )
             graph_columns = {
@@ -780,8 +791,11 @@ class AutomationStore:
         workspace = _opaque(workspace_id, "workspace_id")
         with self._connect() as database:
             rows = database.execute(
-                """SELECT id,name,state,trigger_kind,interval_seconds,next_run_at,created_at,updated_at
-                   FROM managed_graphs WHERE workspace_id=? ORDER BY created_at DESC""",
+                """SELECT g.id,g.name,g.state,g.trigger_kind,g.interval_seconds,
+                          g.next_run_at,g.created_at,g.updated_at,
+                          CASE WHEN w.webhook_id IS NULL THEN 0 ELSE 1 END AS public_webhook
+                   FROM managed_graphs g LEFT JOIN managed_public_webhooks w ON w.graph_id=g.id
+                   WHERE g.workspace_id=? ORDER BY g.created_at DESC""",
                 (workspace,),
             ).fetchall()
         return [dict(row) for row in rows]
@@ -824,6 +838,111 @@ class AutomationStore:
             raise
         finally:
             database.close()
+
+    def bind_public_webhook(self, workspace_id: str, graph_id: str) -> dict[str, str]:
+        """Bind a local event graph and return no reusable secret."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(graph_id, "graph_id")
+        identifier = f"wh_{secrets.token_urlsafe(24)}"
+        now = int(self._clock())
+        with self._connect() as database:
+            database.execute("BEGIN IMMEDIATE")
+            owner = database.execute(
+                "SELECT trigger_kind FROM managed_graphs WHERE id=? AND workspace_id=?",
+                (graph, workspace),
+            ).fetchone()
+            if owner is None:
+                database.execute("ROLLBACK")
+                raise LookupError("automatisation introuvable")
+            if str(owner["trigger_kind"]) != "event":
+                database.execute("ROLLBACK")
+                raise AutomationStoreError("automatisation non événementielle")
+            database.execute(
+                """INSERT INTO managed_graph_triggers(
+                     trigger_id,graph_id,workspace_id,provider,operation,trigger_slug,created_at
+                   ) VALUES(?,?,?,?,?,?,?)""",
+                (identifier, graph, workspace, "fluxo", "fluxo.public_webhook",
+                 "FLUXO_PUBLIC_WEBHOOK", now),
+            )
+            database.execute(
+                """INSERT INTO managed_public_webhooks(
+                     webhook_id,graph_id,workspace_id,secret_digest,created_at,updated_at
+                   ) VALUES(?,?,?,?,?,?)""",
+                (identifier, graph, workspace, None, now, now),
+            )
+            database.execute("COMMIT")
+        return {"webhook_id": identifier}
+
+    def rotate_public_webhook_secret(
+        self, workspace_id: str, graph_id: str,
+    ) -> dict[str, str]:
+        """Create a new webhook secret, returned once and stored only as a digest."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(graph_id, "graph_id")
+        secret = secrets.token_urlsafe(32)
+        now = int(self._clock())
+        with self._connect() as database:
+            row = database.execute(
+                """SELECT webhook_id FROM managed_public_webhooks
+                   WHERE graph_id=? AND workspace_id=?""",
+                (graph, workspace),
+            ).fetchone()
+            if row is None:
+                raise LookupError("webhook introuvable")
+            digest = self._digest("public-webhook-secret", str(row["webhook_id"]), secret)
+            database.execute(
+                """UPDATE managed_public_webhooks SET secret_digest=?,updated_at=?
+                   WHERE graph_id=? AND workspace_id=?""",
+                (digest, now, graph, workspace),
+            )
+        return {"webhook_id": str(row["webhook_id"]), "secret": secret}
+
+    def enqueue_public_webhook(
+        self, webhook_id: str, secret: str, *, message_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, bool]:
+        """Authenticate and enqueue one local webhook without revealing ownership."""
+        webhook = _opaque(webhook_id, "webhook_id")
+        supplied_message = _opaque(message_id, "message_id")
+        supplied = str(secret or "")
+        if len(supplied) < 32 or len(supplied) > 200:
+            raise LookupError("webhook inconnu")
+        now = int(self._clock())
+        encrypted = self._encrypt({"data": dict(payload)})
+        with self._connect() as database:
+            database.execute("BEGIN IMMEDIATE")
+            binding = database.execute(
+                """SELECT w.graph_id,w.workspace_id,w.secret_digest,g.state
+                   FROM managed_public_webhooks w JOIN managed_graphs g ON g.id=w.graph_id
+                   WHERE w.webhook_id=?""", (webhook,),
+            ).fetchone()
+            expected = self._digest("public-webhook-secret", webhook, supplied)
+            if (binding is None or not binding["secret_digest"]
+                    or not hmac.compare_digest(str(binding["secret_digest"]), expected)):
+                database.execute("ROLLBACK")
+                raise LookupError("webhook inconnu")
+            message = "pub_" + self._digest(
+                "public-webhook-message", webhook, supplied_message,
+            )
+            existing = database.execute(
+                "SELECT id FROM managed_graph_events WHERE message_id=?", (message,),
+            ).fetchone()
+            if existing is not None:
+                database.execute("COMMIT")
+                return {"accepted": True, "duplicate": True}
+            if str(binding["state"]) != "active":
+                database.execute("COMMIT")
+                return {"accepted": False, "duplicate": False}
+            database.execute(
+                """INSERT INTO managed_graph_events(
+                     id,message_id,trigger_id,graph_id,workspace_id,payload_ciphertext,
+                     state,received_at)
+                   VALUES(?,?,?,?,?,?, 'queued',?)""",
+                (str(uuid.uuid4()), message, webhook, binding["graph_id"],
+                 binding["workspace_id"], encrypted, now),
+            )
+            database.execute("COMMIT")
+        return {"accepted": True, "duplicate": False}
 
     def enqueue_graph_event(
         self, *, message_id: str, trigger_id: str, trigger_slug: str,

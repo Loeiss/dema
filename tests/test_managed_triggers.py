@@ -5,7 +5,8 @@ from eval.managed_trigger_catalog import ManagedTriggerCatalog, ManagedTriggerEr
 
 def test_trigger_catalog_exposes_reviewed_first_party_events() -> None:
     catalog = ManagedTriggerCatalog()
-    assert len(catalog.contracts()) == 8
+    assert len(catalog.contracts()) == 9
+    assert catalog.require_operation("fluxo.public_webhook").provider == "fluxo"
     assert catalog.require_operation("gmail.new_message").provider_version == "20260721_00"
     assert catalog.require_operation("slack.channel_message").app == "slack"
     assert catalog.require_operation("notion.page_created").app == "notion"

@@ -95,3 +95,36 @@ def test_public_webhook_route_verifies_before_enqueuing(monkeypatch):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_fluxo_public_webhook_requires_secret_and_message_id(monkeypatch):
+    calls = []
+
+    class Store:
+        def enqueue_public_webhook(self, webhook_id, secret, *, message_id, payload):
+            calls.append((webhook_id, secret, message_id, payload))
+            if secret != "s" * 40:
+                raise LookupError("hidden")
+            return {"accepted": True, "duplicate": False}
+
+    monkeypatch.setattr(server, "_automation_store", lambda: Store())
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = Request(
+            f"http://127.0.0.1:{httpd.server_port}/api/webhooks/fluxo/wh_test",
+            data=json.dumps({"lead_id": "lead-1"}).encode(), method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Fluxo-Webhook-Secret": "s" * 40,
+                "X-Fluxo-Message-Id": "event-1",
+            },
+        )
+        with urlopen(request, timeout=5) as response:  # nosec B310: loopback test
+            payload = json.loads(response.read())
+        assert payload == {"ok": True, "accepted": True, "duplicate": False}
+        assert calls == [("wh_test", "s" * 40, "event-1", {"lead_id": "lead-1"})]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

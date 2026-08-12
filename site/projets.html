@@ -256,6 +256,7 @@ async function loadManagedAutomations(){
       return '<div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)">'
         +'<div class="ic">↻</div><div style="flex:1"><b>'+esc(a.name||'Automatisation gérée')+'</b>'
         +'<div class="small">'+esc(cadence)+' · '+esc(status)+'</div></div>'
+        +(a.public_webhook?'<button class="secondary" style="padding:7px 12px" onclick="configureManagedWebhook(\''+esc(a.id)+'\')">Webhook</button>':'')
         +'<button class="secondary" style="padding:7px 12px" onclick="setManagedState(\''+esc(a.id)+'\',\''+(active?'paused':'active')+'\',\''+a._family+'\')">'+(active?'Mettre en pause':'Activer')+'</button>'
         +'<button class="ghost" style="padding:7px 12px" onclick="showManagedRuns(\''+esc(a.id)+'\',\''+a._family+'\')">État</button></div>';
     }).join(''):'<p class="small">Aucune automatisation gérée pour l’instant.</p>')
@@ -289,6 +290,15 @@ async function createManagedAutomation(){
 async function setManagedState(id,state,family='managed'){
   try{ await managedApi('state',{automation_id:id,state},family); await loadManagedAutomations(); }
   catch(error){ toast(error.message); }
+}
+async function configureManagedWebhook(id){
+  if(!await fluxoConfirm('L’ancien secret cessera immédiatement de fonctionner. Le nouveau ne sera affiché qu’une fois.', {title:'Créer un nouveau secret webhook ?', okText:'Créer'})) return;
+  try{
+    const data=await managedApi('webhook-secret',{automation_id:id});
+    const text='URL : '+data.url+'\n'+data.secret_header+' : '+data.secret+'\n'+data.idempotency_header+' : un identifiant unique par événement';
+    try{ await navigator.clipboard.writeText(text); toast('Configuration copiée. Conservez-la dans le coffre de l’application source.'); }
+    catch(error){ window.prompt('Copiez cette configuration maintenant — le secret ne sera plus affiché.',text); }
+  }catch(error){ toast(error.message); }
 }
 async function showManagedRuns(id,family='managed'){
   try{

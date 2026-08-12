@@ -95,7 +95,7 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
     triggers = [{
         "operation": contract.operation,
         "application": contract.app,
-        "provider": "composio",
+        "provider": contract.provider,
         "allowed_config": sorted(contract.allowed_config),
         "required_config": sorted(contract.required_config),
     } for contract in ManagedTriggerCatalog().contracts()]
@@ -168,12 +168,12 @@ def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog
     if trigger.kind not in {TriggerKind.SCHEDULE, TriggerKind.EVENT}:
         raise ManagedPlannerError("déclencheur managé non durable")
     if trigger.kind is TriggerKind.EVENT:
-        if trigger.config.get("provider") != "composio":
-            raise ManagedPlannerError("provider de déclencheur non certifié")
         try:
             event_contract = ManagedTriggerCatalog().require_operation(
                 str(trigger.config.get("operation") or "")
             )
+            if trigger.config.get("provider") != event_contract.provider:
+                raise ManagedTriggerError("provider de déclencheur non certifié")
             event_contract.validate_config(trigger.config.get("config") or {})
         except ManagedTriggerError as exc:
             raise ManagedPlannerError("déclencheur hors catalogue certifié") from exc

@@ -152,6 +152,27 @@ def test_event_plan_is_locked_to_reviewed_trigger_catalog():
     assert result.trigger.config["operation"] == "gmail.new_message"
 
 
+def test_public_fluxo_webhook_is_a_reviewed_event_trigger():
+    result = parse_logical_plan({
+        "applicable": True,
+        "name": "Lead entrant",
+        "trigger": {
+            "kind": "event",
+            "config": {
+                "provider": "fluxo", "operation": "fluxo.public_webhook",
+                "config": {},
+            },
+        },
+        "steps": [{
+            "step_id": "read", "operation": "crm.read",
+            "inputs": {"limit": 20}, "depends_on": [],
+        }],
+    }, _catalog(), "composio", build_id="build-webhook")
+    assert result is not None
+    assert result.trigger.config["provider"] == "fluxo"
+    assert result.trigger.config["operation"] == "fluxo.public_webhook"
+
+
 def test_event_plan_rejects_unknown_or_provider_authored_trigger():
     for config in (
         {"provider": "evil", "operation": "gmail.new_message", "config": {}},

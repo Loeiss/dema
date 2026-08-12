@@ -246,6 +246,54 @@ def _event_graph():
     )
 
 
+def _public_webhook_graph():
+    payload = _event_graph().to_dict()
+    payload["trigger"] = {
+        "kind": "event", "config": {
+            "provider": "fluxo", "operation": "fluxo.public_webhook", "config": {},
+        },
+    }
+    return AutomationIR.from_dict(payload)
+
+
+def test_public_webhook_secret_is_one_time_digest_and_events_are_idempotent(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: 1_000)
+    graph = store.create_graph(
+        "workspace-a", "Webhook", _public_webhook_graph(), activate=True,
+    )
+    binding = store.bind_public_webhook("workspace-a", graph["id"])
+    issued = store.rotate_public_webhook_secret("workspace-a", graph["id"])
+    assert issued["webhook_id"] == binding["webhook_id"]
+    assert len(issued["secret"]) >= 32
+    with store._connect() as database:
+        row = database.execute(
+            "SELECT secret_digest FROM managed_public_webhooks WHERE graph_id=?",
+            (graph["id"],),
+        ).fetchone()
+    assert issued["secret"] not in str(row["secret_digest"])
+    first = store.enqueue_public_webhook(
+        issued["webhook_id"], issued["secret"], message_id="event-1",
+        payload={"lead_id": "lead-1"},
+    )
+    assert first == {"accepted": True, "duplicate": False}
+    second = store.enqueue_public_webhook(
+        issued["webhook_id"], issued["secret"], message_id="event-1",
+        payload={"lead_id": "lead-1"},
+    )
+    assert second == {"accepted": True, "duplicate": True}
+    try:
+        store.enqueue_public_webhook(
+            issued["webhook_id"], "x" * 40, message_id="event-2", payload={},
+        )
+    except LookupError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("invalid webhook secret accepted")
+
+
 def test_event_payload_flows_through_typed_trigger_reference():
     provider = FakeProvider("read")
     result = ManagedGraphExecutor(

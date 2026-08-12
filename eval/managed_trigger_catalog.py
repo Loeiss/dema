@@ -23,6 +23,7 @@ class ManagedTriggerContract:
     provider_version: str
     allowed_config: frozenset[str]
     required_config: frozenset[str] = frozenset()
+    provider: str = "composio"
 
     def validate_config(self, config: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(config, Mapping):
@@ -45,6 +46,10 @@ class ManagedTriggerContract:
 
 
 _CONTRACTS = (
+    ManagedTriggerContract(
+        "fluxo.public_webhook", "fluxo", "FLUXO_PUBLIC_WEBHOOK", "1.0.0",
+        frozenset(), provider="fluxo",
+    ),
     ManagedTriggerContract(
         "gmail.new_message", "gmail", "GMAIL_NEW_GMAIL_MESSAGE", "20260721_00",
         frozenset({"interval", "labelIds", "query", "userId"}),
@@ -105,4 +110,3 @@ class ManagedTriggerCatalog:
             return self._by_slug[str(slug).upper()]
         except KeyError as exc:
             raise ManagedTriggerError("trigger non certifié") from exc
-

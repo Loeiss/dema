@@ -145,6 +145,7 @@ from runtime_selector import (default_runtime_profiles, parse_action_contracts, 
                               planning_payload as runtime_planning_payload)
 from action_catalog import action_contracts_by_effect  # noqa: E402
 from automation_ir import AutomationIR, Effect, TriggerKind  # noqa: E402
+from fluxo_primitives import validate_primitive  # noqa: E402
 from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError  # noqa: E402
 from managed_trigger_catalog import (ManagedTriggerCatalog,  # noqa: E402
                                      ManagedTriggerError)
@@ -392,16 +393,26 @@ def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None
     providers = _managed_runtime_providers()
     if automation.trigger.kind is TriggerKind.EVENT:
         trigger_config = automation.trigger.config
-        if trigger_config.get("provider") != "composio" or "composio" not in providers:
-            raise ManagedCatalogError("provider de déclencheur non certifié")
         try:
             trigger_contract = ManagedTriggerCatalog().require_operation(
                 str(trigger_config.get("operation") or "")
             )
+            if trigger_config.get("provider") != trigger_contract.provider:
+                raise ManagedTriggerError("provider de déclencheur non certifié")
+            if trigger_contract.provider == "composio" and "composio" not in providers:
+                raise ManagedTriggerError("provider de déclencheur indisponible")
             trigger_contract.validate_config(trigger_config.get("config") or {})
         except ManagedTriggerError as exc:
             raise ManagedCatalogError("déclencheur non certifié") from exc
     for step in automation.steps:
+        if step.kind.value == "control":
+            if step.provider != "fluxo" or step.operation is None:
+                raise ManagedCatalogError("primitive Fluxo invalide")
+            try:
+                validate_primitive(step.operation, step.inputs)
+            except (TypeError, ValueError) as exc:
+                raise ManagedCatalogError("primitive Fluxo non certifiée") from exc
+            continue
         if step.provider not in providers:
             raise ManagedCatalogError("runtime non certifié")
         provider = providers[step.provider]
@@ -444,6 +455,11 @@ def _persist_managed_graph(
     registered = None
     try:
         trigger_config = automation.trigger.config
+        if trigger_config.get("provider") == "fluxo":
+            _automation_store().bind_public_webhook(
+                workspace_id, str(created["id"]),
+            )
+            return created
         registered = _composio_provider().create_trigger(
             workspace_id, str(trigger_config["operation"]), trigger_config["config"],
         )
@@ -10297,6 +10313,26 @@ class H(BaseHTTPRequestHandler):
             self._handle_transcribe(n)
             return
         raw_body = self.rfile.read(n) or b"{}"
+        request_path = self.path.split("?", 1)[0]
+        if request_path.startswith("/api/webhooks/fluxo/"):
+            try:
+                webhook_id = request_path.rsplit("/", 1)[-1]
+                secret = str(self.headers.get("X-Fluxo-Webhook-Secret") or "")
+                message_id = str(self.headers.get("X-Fluxo-Message-Id") or "")
+                payload = json.loads(raw_body)
+                if not isinstance(payload, dict):
+                    raise ValueError("payload invalide")
+                accepted = _automation_store().enqueue_public_webhook(
+                    webhook_id, secret, message_id=message_id, payload=payload,
+                )
+            except (LookupError, ValueError, json.JSONDecodeError, AutomationStoreError):
+                self._send({"ok": False, "error": "webhook refusé"}, code=401,
+                           headers={"Cache-Control": "no-store"})
+                return
+            self._send({"ok": True, "accepted": bool(accepted.get("accepted")),
+                        "duplicate": bool(accepted.get("duplicate"))},
+                       headers={"Cache-Control": "no-store"})
+            return
         if self.path.split("?")[0] == "/api/webhooks/composio":
             try:
                 event = verify_composio_event(
@@ -10948,6 +10984,38 @@ class H(BaseHTTPRequestHandler):
                     return
                 self._send({"ok": True, "runs": runs, "dashboard": dashboard},
                            headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/managed/webhook-secret":
+                try:
+                    graph_id = str(body.get("automation_id") or "")
+                    automation = _automation_store().graph_automation(
+                        session["workspace_id"], graph_id,
+                    )
+                    trigger = automation.trigger
+                    if (trigger.kind is not TriggerKind.EVENT
+                            or trigger.config.get("provider") != "fluxo"
+                            or trigger.config.get("operation") != "fluxo.public_webhook"):
+                        raise AutomationStoreError("webhook Fluxo absent")
+                    public_base = str(os.environ.get("FLUXO_PUBLIC_BASE_URL") or "").rstrip("/")
+                    if not public_base.startswith("https://"):
+                        raise AutomationStoreError("URL publique HTTPS absente")
+                    issued = _automation_store().rotate_public_webhook_secret(
+                        session["workspace_id"], graph_id,
+                    )
+                except LookupError:
+                    self._send({"ok": False, "error": "automatisation introuvable"},
+                               code=404, headers={"Cache-Control": "no-store"})
+                    return
+                except AutomationStoreError:
+                    self._send({"ok": False, "error": "webhook public indisponible"},
+                               code=409, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({
+                    "ok": True,
+                    "url": f"{public_base}/api/webhooks/fluxo/{issued['webhook_id']}",
+                    "secret": issued["secret"],
+                    "secret_header": "X-Fluxo-Webhook-Secret",
+                    "idempotency_header": "X-Fluxo-Message-Id",
+                }, headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/state":
                 try:
                     graph_id = str(body.get("automation_id") or "")
