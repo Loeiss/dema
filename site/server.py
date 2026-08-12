@@ -150,7 +150,7 @@ from managed_compiler import (ManagedCompileContext, ManagedMultiProviderCompile
                               ManagedProviderCompiler)
 from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E402
-                             planner_prompt)
+                             parse_missing_values, planner_prompt)
 from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       CandidateCatalogError,
                                       capability_selection_prompt,
@@ -164,6 +164,10 @@ from vertical_email_journal import (build_email_journal_plan,  # noqa: E402
                                     detects_email_journal_vertical,
                                     email_journal_required_operations,
                                     email_journal_planner_instruction)
+from vertical_common_managed import (build_common_vertical_plan,  # noqa: E402
+                                     common_vertical_mini_software_spec,
+                                     common_vertical_missing_values,
+                                     common_vertical_required_operations)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -435,29 +439,43 @@ def _managed_runtime_ready() -> bool:
     )
 
 
+def _prepare_managed_plan(provider_id: str, payload: dict[str, Any], build_id: str, *,
+                          request_text: str = ""):
+    """Validate a model plan fully before accounts or provider data are touched."""
+    catalog = _managed_action_catalog()
+    if detects_called_contacts_vertical(request_text):
+        return build_called_contacts_plan(
+            payload, catalog, provider_id, build_id=build_id,
+            request_text=request_text,
+            python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
+        )
+    if detects_email_journal_vertical(request_text):
+        return build_email_journal_plan(
+            payload, catalog, provider_id, build_id=build_id,
+            request_text=request_text,
+            python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
+        )
+    if common_vertical_required_operations(request_text):
+        return build_common_vertical_plan(
+            request_text, catalog, provider_id, build_id=build_id,
+            python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
+        )
+    return parse_logical_plan(
+        payload, catalog, provider_id, build_id=build_id,
+        polyglot_runtimes=_certified_polyglot_runtimes(),
+    )
+
+
 def _compile_and_sandbox_managed_plan(
     workspace_id: str, provider_id: str, payload: dict[str, Any], build_id: str,
     *, required_apps: set[str] | None = None, request_text: str = "",
+    prepared=None,
 ) -> dict[str, Any] | None:
     """Compile one untrusted logical plan with server-owned accounts and sandbox it."""
     catalog = _managed_action_catalog()
-    if detects_called_contacts_vertical(request_text):
-        planned = build_called_contacts_plan(
-            payload, catalog, provider_id, build_id=build_id,
-            request_text=request_text,
-            python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
-        )
-    elif detects_email_journal_vertical(request_text):
-        planned = build_email_journal_plan(
-            payload, catalog, provider_id, build_id=build_id,
-            request_text=request_text,
-            python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
-        )
-    else:
-        planned = parse_logical_plan(
-            payload, catalog, provider_id, build_id=build_id,
-            polyglot_runtimes=_certified_polyglot_runtimes(),
-        )
+    planned = prepared if prepared is not None else _prepare_managed_plan(
+        provider_id, payload, build_id, request_text=request_text,
+    )
     if planned is None:
         return None
     planned_apps = {
@@ -511,14 +529,26 @@ def _compile_and_sandbox_managed_plan(
     created = _automation_store().create_graph(
         workspace_id, planned.name, automation, activate=False,
     )
+    mini_app = None
+    mini_spec = common_vertical_mini_software_spec(request_text)
+    if mini_spec is not None:
+        compiled_app = compile_mini_software(
+            MiniSoftwareSpec.from_dict(mini_spec), automation,
+        )
+        mini_app = _mini_software_store().publish(
+            workspace_id, str(created["id"]), compiled_app,
+        )
     operations = [step.operation for step in planned.logical.steps]
-    return {
+    response = {
         "automation": created,
         "sandbox": sandbox.to_dict(),
         "provider": "multi-runtime",
         "operations": operations,
         "activation_ready": _managed_runtime_ready(),
     }
+    if mini_app is not None:
+        response["mini_software"] = mini_app
+    return response
 
 
 def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
@@ -1309,6 +1339,32 @@ def _role_model(policy: str, role: str, default: str,
         if role in {"plan", "code_repair", "config_repair", "critic"}:
             return GPT56_LUNA
     return default
+
+
+def _managed_planner_models(request_text: str) -> tuple[str, ...]:
+    """Return a short quality ladder for small structured planning responses."""
+    tier = assess_workflow_difficulty(request_text).get("tier")
+    if tier == "hard":
+        return (GPT56_TERRA, FLASH, GPT56_LUNA)
+    if tier == "medium":
+        return (FLASH, GPT56_LUNA, GPT56_TERRA)
+    return (FLASH, GPT56_LUNA)
+
+
+def _managed_json_attempts(prompt: str, request_text: str, *, cap: int,
+                           on_usage=None):
+    """Yield bounded JSON objects; empty/malformed providers never end planning."""
+    seen: set[str] = set()
+    for model in _managed_planner_models(request_text):
+        raw = _gen_capped(prompt, model, cap=cap, on_usage=on_usage)
+        payload = extract_json(raw) if raw else None
+        if not isinstance(payload, dict):
+            continue
+        fingerprint = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        if fingerprint in seen:
+            continue
+        seen.add(fingerprint)
+        yield payload
 
 
 def _cheap_first_allowed(checklist: dict) -> bool:
@@ -8208,23 +8264,62 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         if (_managed_provider and _managed_apps and not _managed_unsupported
                 and _managed_action_catalog().contracts(_managed_provider)):
             try:
+                _managed_request_text = f"{ask}\n{answers}"
+                _known_operations = None
+                if detects_called_contacts_vertical(_managed_request_text):
+                    _known_operations = called_contacts_required_operations()
+                elif detects_email_journal_vertical(_managed_request_text):
+                    _known_operations = email_journal_required_operations()
+                else:
+                    _known_operations = common_vertical_required_operations(
+                        _managed_request_text,
+                    )
+                _managed_prepared = None
+                _managed_payload = None
+                if common_vertical_missing_values(_managed_request_text):
+                    raise ManagedPlannerError("valeur client explicite requise")
+                if _known_operations:
+                    for _operation in _known_operations:
+                        _managed_action_catalog().require_operation(
+                            _managed_provider, _operation,
+                        )
                 _managed_prompt = planner_prompt(
                     ask, answers, _managed_action_catalog(), _managed_provider,
                     polyglot_runtimes=_certified_polyglot_runtimes(),
+                    validated_operations=_known_operations,
                 )
-                _managed_request_text = f"{ask}\n{answers}"
                 if detects_called_contacts_vertical(_managed_request_text):
                     _managed_prompt += "\n\n" + called_contacts_planner_instruction()
-                _managed_raw = _gen_capped(
-                    _managed_prompt, FLASH,
-                    on_usage=meter.usage("gen", "managed_logical_plan"), cap=120,
-                )
-                _managed_payload = extract_json(_managed_raw) if _managed_raw else None
-                if isinstance(_managed_payload, dict):
+                elif detects_email_journal_vertical(_managed_request_text):
+                    _managed_prompt += "\n\n" + email_journal_planner_instruction()
+                if common_vertical_required_operations(_managed_request_text):
+                    _managed_payload = {"applicable": True}
+                    _managed_prepared = _prepare_managed_plan(
+                        _managed_provider, _managed_payload, job,
+                        request_text=_managed_request_text,
+                    )
+                else:
+                    for _attempted_payload in _managed_json_attempts(
+                        _managed_prompt, _managed_request_text, cap=120,
+                        on_usage=meter.usage("gen", "managed_logical_plan"),
+                    ):
+                        if _attempted_payload.get("applicable") is not True:
+                            continue
+                        try:
+                            _managed_prepared = _prepare_managed_plan(
+                                _managed_provider, _attempted_payload, job,
+                                request_text=_managed_request_text,
+                            )
+                        except (ManagedPlannerError, ManagedCatalogError, ValueError):
+                            continue
+                        _managed_payload = _attempted_payload
+                        break
+                if isinstance(_managed_payload, dict) and _managed_prepared is not None:
                     _managed_result = _compile_and_sandbox_managed_plan(
                         str(j.get("workspace_id") or ""), _managed_provider,
                         _managed_payload, job, required_apps=_managed_apps,
                         request_text=_managed_request_text,
+                        prepared=_managed_prepared,
                     )
                 else:
                     _managed_result = None
@@ -8234,6 +8329,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["runtime_kind"] = "managed"
                     j["managed_automation"] = automation
                     j["managed_execution"] = _managed_result["sandbox"]
+                    if _managed_result.get("mini_software"):
+                        j["mini_software"] = _managed_result["mini_software"]
                     j["runtime_plan"] = {
                         "version": "managed-v1", "mode": "sandbox",
                         "executable": True, "selected": _managed_provider,
@@ -9782,6 +9879,7 @@ _JOB_STATUS_FIELDS = (
     "quarantined", "confirmations", "bench_incident", "needs_input",
     "delivery_metrics", "gate_off", "node_unavailable", "difficulty",
     "runtime_plan", "runtime_kind", "managed_automation", "managed_execution",
+    "mini_software",
     "lifecycle", "billing_status",
     "credit_usage", "credit_exhausted", "credit_overrun", "billing_incident",
 )
@@ -10465,18 +10563,32 @@ class H(BaseHTTPRequestHandler):
                         capabilities = {"covered": True,
                                         "certified_operations": list(required),
                                         "candidate_actions": (), "missing_capabilities": []}
+                    elif common_vertical_required_operations(request_text):
+                        required = common_vertical_required_operations(request_text) or ()
+                        for operation in required:
+                            _managed_action_catalog().require_operation(provider_id, operation)
+                        capabilities = {"covered": True,
+                                        "certified_operations": list(required),
+                                        "candidate_actions": (), "missing_capabilities": []}
                     else:
-                        capability_raw = _gen_capped(capability_selection_prompt(
+                        capability_prompt = capability_selection_prompt(
                             str(body.get("ask") or ""), str(body.get("answers") or ""),
                             _managed_action_catalog(), provider_id, candidate_shortlist,
-                        ), FLASH, cap=90)
-                        capability_payload = extract_json(capability_raw) if capability_raw else None
-                        if not isinstance(capability_payload, dict):
-                            raise ManagedPlannerError("sélection de capacités absente")
-                        capabilities = parse_capability_selection(
-                            capability_payload, _managed_action_catalog(), provider_id,
-                            candidate_shortlist,
                         )
+                        capabilities = None
+                        for capability_payload in _managed_json_attempts(
+                            capability_prompt, request_text, cap=90,
+                        ):
+                            try:
+                                capabilities = parse_capability_selection(
+                                    capability_payload, _managed_action_catalog(), provider_id,
+                                    candidate_shortlist,
+                                )
+                                break
+                            except CandidateCatalogError:
+                                continue
+                        if capabilities is None:
+                            raise ManagedPlannerError("sélection de capacités absente")
                     if capabilities["candidate_actions"]:
                         queued = _action_certification_store().enqueue(
                             session["workspace_id"], capabilities["candidate_actions"],
@@ -10507,32 +10619,76 @@ class H(BaseHTTPRequestHandler):
                         prompt += "\n\n" + called_contacts_planner_instruction()
                     elif detects_email_journal_vertical(request_text):
                         prompt += "\n\n" + email_journal_planner_instruction()
-                    raw = _gen_capped(prompt, FLASH, cap=120)
-                    payload = extract_json(raw) if raw else None
-                    if not isinstance(payload, dict):
-                        raise ManagedPlannerError("le planificateur n’a pas produit de JSON")
-                    if payload.get("applicable") is not True:
-                        selected_raw = payload.get("candidate_actions")
-                        if not isinstance(selected_raw, list) or not selected_raw:
-                            return {"ok": False, "applicable": False,
-                                    "candidate_actions": [],
-                                    "unsupported_services": sorted(unsupported),
-                                    "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
-                                                 else "unsupported")}
-                        selected = parse_candidate_selection(payload, candidate_shortlist)
-                        queued = _action_certification_store().enqueue(
-                            session["workspace_id"], selected,
-                        )
+                    build_id = _new_job_id("managed")
+                    payload = None
+                    prepared = None
+                    common_missing = common_vertical_missing_values(request_text)
+                    if common_missing:
                         return {
-                            "ok": True, "applicable": False,
-                            "status": "certification_required",
-                            "candidate_actions": queued,
-                            "fallback": None,
+                            "ok": True, "applicable": False, "status": "needs_input",
+                            "questions": [
+                                {"key": row["key"], "q": row["question"], "opts": []}
+                                for row in common_missing
+                            ],
+                            "certified_operations": capabilities["certified_operations"],
+                            "candidate_actions": [], "fallback": None,
                         }
+                    if common_vertical_required_operations(request_text):
+                        payload = {"applicable": True}
+                        prepared = _prepare_managed_plan(
+                            provider_id, payload, build_id, request_text=request_text,
+                        )
+                    attempts = () if prepared is not None else _managed_json_attempts(
+                        prompt, request_text, cap=120,
+                    )
+                    for attempted in attempts:
+                        if attempted.get("applicable") is not True:
+                            if attempted.get("missing_values"):
+                                questions = parse_missing_values(attempted)
+                                return {
+                                    "ok": True, "applicable": False,
+                                    "status": "needs_input",
+                                    "questions": [
+                                        {"key": row["key"], "q": row["question"], "opts": []}
+                                        for row in questions
+                                    ],
+                                    "certified_operations": capabilities["certified_operations"],
+                                    "candidate_actions": [], "fallback": None,
+                                }
+                            selected_raw = attempted.get("candidate_actions")
+                            if isinstance(selected_raw, list) and selected_raw:
+                                selected = parse_candidate_selection(
+                                    attempted, candidate_shortlist,
+                                )
+                                queued = _action_certification_store().enqueue(
+                                    session["workspace_id"], selected,
+                                )
+                                return {
+                                    "ok": True, "applicable": False,
+                                    "status": "certification_required",
+                                    "candidate_actions": queued, "fallback": None,
+                                }
+                            continue
+                        try:
+                            candidate_plan = _prepare_managed_plan(
+                                provider_id, attempted, build_id,
+                                request_text=request_text,
+                            )
+                        except (ManagedPlannerError, ManagedCatalogError, ValueError):
+                            continue
+                        if candidate_plan is not None:
+                            payload, prepared = attempted, candidate_plan
+                            break
+                    if payload is None or prepared is None:
+                        return {"ok": False, "applicable": False,
+                                "candidate_actions": [],
+                                "unsupported_services": sorted(unsupported),
+                                "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
+                                             else "unsupported")}
                     result = _compile_and_sandbox_managed_plan(
                         session["workspace_id"], provider_id, payload,
-                        _new_job_id("managed"), required_apps=required_apps,
-                        request_text=request_text,
+                        build_id, required_apps=required_apps,
+                        request_text=request_text, prepared=prepared,
                     )
                     if result is None:
                         return {"ok": False, "applicable": False,

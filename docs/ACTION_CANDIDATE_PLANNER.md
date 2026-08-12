@@ -37,6 +37,20 @@ Le rapport privé distingue couverture des capacités, certification demandée e
 plan complètement compilé. Un manque de valeur client n'est jamais interprété
 comme un manque de connecteur.
 
+Le banc représentatif courant contient cinq familles distinctes (HubSpot →
+Sheets → Gmail, recherche Slack, veille Notion → Slack, journal Gmail → Sheets
+et rapport HubSpot). Il utilise la même frontière de compilation que le serveur.
+Le 12 août 2026, les cinq plans sur cinq ont été compilés sans valeur inventée.
+Ce résultat est un banc de développement, pas un holdout et encore moins une
+preuve du taux client-prêt global.
+
+Les familles recherche Slack, veille Notion et rapport HubSpot possèdent
+désormais une recette serveur revue : le modèle ne génère ni leur dataflow ni
+leur code. Slack et Notion résolvent un nom humain de canal par une lecture
+certifiée au lieu de demander un identifiant technique. Une acceptation réelle
+sur le workspace pilote a validé les lectures Slack, Notion et HubSpot et les
+transformations Modal ; les écritures Slack sont restées capturées en sandbox.
+
 ## Tableau client
 
 `site/tableau.html` est un renderer générique sans code généré. Il liste les
@@ -44,3 +58,8 @@ mini-logiciels du workspace, récupère leur manifeste public via
 `/api/mini-software/describe`, puis rend uniquement les vues déclaratives et
 les champs autorisés par `/api/mini-software/view`. Les lignes restent chiffrées
 dans le store et les recherches sont limitées au workspace de la session.
+
+La recette de rapport HubSpot publie automatiquement son manifeste de tableau.
+À l'activation, le worker projette uniquement la sortie de lecture
+`build_report` vers la table chiffrée ; le navigateur ne reçoit jamais les
+sorties intermédiaires brutes ni un schéma exécutable.

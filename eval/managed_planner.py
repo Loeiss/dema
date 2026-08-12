@@ -28,6 +28,28 @@ class ManagedPlannerError(ValueError):
     """Raised when a generated logical plan crosses the trust boundary."""
 
 
+def parse_missing_values(payload: Mapping[str, Any]) -> tuple[dict[str, str], ...]:
+    """Validate open client questions emitted instead of an invented value."""
+    if not isinstance(payload, Mapping) or payload.get("applicable") is not False:
+        raise ManagedPlannerError("valeurs manquantes invalides")
+    rows = payload.get("missing_values")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 12:
+        raise ManagedPlannerError("valeurs manquantes invalides")
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or set(row) != {"key", "question"}:
+            raise ManagedPlannerError("question métier invalide")
+        key = str(row.get("key") or "").strip()
+        question = str(row.get("question") or "").strip()
+        if (not key or len(key) > 100 or not key.replace("_", "").isalnum()
+                or key in seen or not question or len(question) > 240):
+            raise ManagedPlannerError("question métier invalide")
+        seen.add(key)
+        result.append({"key": key, "question": question})
+    return tuple(result)
+
+
 @dataclass(frozen=True)
 class ManagedLogicalPlan:
     name: str
@@ -40,8 +62,17 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
                    candidate_actions: list[Mapping[str, Any]] | None = None,
                    validated_operations: list[str] | None = None) -> str:
     """Describe only the reviewed portable operations to the planning model."""
+    validated = tuple(dict.fromkeys(str(value) for value in (validated_operations or ())))
+    available = {contract.operation for contract in catalog.contracts(provider)}
+    if validated and not set(validated) <= available:
+        raise ManagedPlannerError("capacité validée absente du catalogue")
     operations = []
     for contract in catalog.contracts(provider):
+        # The capability stage has already selected the exact external tools.
+        # Re-sending the whole manifest makes the graph model reconsider that
+        # decision and measurably increases invented or substituted operations.
+        if validated and contract.operation not in validated:
+            continue
         operations.append({
             "operation": contract.operation,
             "application": contract.app,
@@ -53,13 +84,19 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         })
     return (
         "Tu planifies une automatisation Fluxo avec un catalogue FERME. Retourne "
-        "uniquement un JSON brut. Si toutes les étapes nécessaires ne peuvent pas "
-        "être réalisées avec les opérations autorisées, retourne "
-        "{\"applicable\":false,\"candidate_actions\":[\"candidate_id exact\"]}. "
+        "uniquement un JSON brut. Si une valeur propre au client manque, ne l'invente "
+        "jamais et retourne {\"applicable\":false,\"candidate_actions\":[],"
+        "\"missing_values\":[{\"key\":\"identifiant_stable\","
+        "\"question\":\"Question ouverte en français\"}]}. "
+        "Si toutes les étapes nécessaires ne peuvent pas être réalisées avec les "
+        "opérations autorisées, retourne "
+        "{\"applicable\":false,\"candidate_actions\":[\"candidate_id exact\"],"
+        "\"missing_values\":[]}. "
         "candidate_actions doit contenir uniquement les actions CANDIDATES strictement "
         "nécessaires à la demande, jamais une alternative approximative. Ces actions "
         "seront seulement proposées à la certification et ne seront pas exécutées. "
-        "S'il n'existe aucun candidat exact, retourne candidate_actions vide. Sinon retourne: "
+        "S'il n'existe aucun candidat exact, retourne candidate_actions vide. Les questions "
+        "sont toujours ouvertes, sans options et sans « je préciserai plus tard ». Sinon retourne: "
         "{\"applicable\":true,\"name\":\"...\",\"trigger\":{\"kind\":\"schedule\","
         "\"config\":{\"interval_seconds\":1800}},\"steps\":[{\"step_id\":\"s1\","
         "\"operation\":\"...\",\"inputs\":{},\"depends_on\":[]}]} . "
@@ -77,7 +114,7 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "effet externe. Préfère Python/JS/TS; Rust/Go/C/C++/Java uniquement pour un "
         "calcul réellement intensif.\n\n"
         f"OPÉRATIONS AUTORISÉES:\n{json.dumps(operations, ensure_ascii=False)}\n\n"
-        f"CAPACITÉS REQUISES DÉJÀ VALIDÉES:\n{json.dumps(list(validated_operations or ()), ensure_ascii=False)}\n"
+        f"CAPACITÉS REQUISES DÉJÀ VALIDÉES:\n{json.dumps(list(validated), ensure_ascii=False)}\n"
         "Si cette liste n'est pas vide, les capacités externes de la demande sont "
         "déjà couvertes: construis le plan avec ces opérations et ne retourne "
         "applicable=false que si une valeur métier indispensable manque réellement.\n\n"

@@ -123,6 +123,13 @@
     "effect": "read", "allowed_inputs": ["cursor", "exclude_archived", "limit", "team_id", "types"], "required_inputs": []
   },
   {
+    "provider": "composio", "operation": "slack.find_channels", "app": "slack",
+    "component_key": "slack.find_channels", "component_version": "1.0.0",
+    "provider_action": "SLACK_FIND_CHANNELS", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["exact_match", "exclude_archived", "limit", "member_only", "query", "team_id", "types"],
+    "required_inputs": ["query"]
+  },
+  {
     "provider": "composio", "operation": "slack.send_message", "app": "slack",
     "component_key": "slack.send_message", "component_version": "1.0.0",
     "provider_action": "SLACK_SEND_MESSAGE", "provider_version": "20260721_00",

@@ -207,8 +207,10 @@ def parse_candidate_selection(
     """Validate untrusted planner selection against the exact supplied shortlist."""
     if not isinstance(payload, Mapping) or payload.get("applicable") is not False:
         raise CandidateCatalogError("sélection candidate invalide")
-    if set(payload) - {"applicable", "candidate_actions", "reason"}:
+    if set(payload) - {"applicable", "candidate_actions", "missing_values", "reason"}:
         raise CandidateCatalogError("sélection candidate invalide")
+    if payload.get("missing_values") not in (None, []):
+        raise CandidateCatalogError("sélection candidate mélangée à des valeurs")
     selected = payload.get("candidate_actions")
     if not isinstance(selected, list) or not 1 <= len(selected) <= maximum:
         raise CandidateCatalogError("sélection candidate vide ou trop large")

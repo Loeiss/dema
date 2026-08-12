@@ -28,7 +28,9 @@ except ImportError:  # pragma: no cover - legacy flat imports
 VERTICAL_ID = "called_contacts_hubspot_sheets_gmail.v1"
 _EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _REQUIRED_OPERATIONS = {
-    "hubspot.search_contacts",
+    "hubspot.search_calls",
+    "hubspot.read_call_contact_associations",
+    "hubspot.read_contacts_batch",
     "google_sheets.upsert_rows",
     "gmail.send_email",
 }
@@ -182,11 +184,12 @@ def detects_called_contacts_vertical(text: str) -> bool:
 def called_contacts_planner_instruction() -> str:
     """Return the narrow value-extraction contract for this reviewed vertical."""
     return (
-        "VERTICALE CERTIFIÉE DÉTECTÉE. Retourne exactement les trois opérations "
-        "hubspot.search_contacts, google_sheets.upsert_rows et gmail.send_email. "
-        "Extrais seulement les valeurs explicitement données par le client. Pour "
-        "HubSpot, mets limit=100 et query='appelé'; le serveur remplacera cette "
-        "valeur par la recherche certifiée des objets calls terminés. Pour "
+        "VERTICALE CERTIFIÉE DÉTECTÉE. Retourne exactement les cinq opérations "
+        "hubspot.search_calls, hubspot.read_call_contact_associations, "
+        "hubspot.read_contacts_batch, google_sheets.upsert_rows et gmail.send_email. "
+        "Pour les trois lectures HubSpot, mets inputs={} : le serveur possède leur "
+        "configuration certifiée. Extrais seulement les valeurs explicitement données "
+        "par le client. Pour "
         "Sheets, exige spreadsheetId et sheetName explicites. Pour Gmail, exige "
         "recipient_email explicite. Les champs rows et body peuvent être des valeurs "
         "vides: le serveur les reconstruira avec un programme certifié. Si une de ces "
@@ -203,8 +206,6 @@ def _operation_rows(payload: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
         if not isinstance(row, Mapping):
             raise ManagedPlannerError("valeurs de verticale invalides")
         operation = str(row.get("operation") or "")
-        if operation == "compute.transform":
-            continue
         if operation not in _REQUIRED_OPERATIONS or operation in indexed:
             raise ManagedPlannerError("opération hors verticale certifiée")
         indexed[operation] = row

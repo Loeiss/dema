@@ -12,6 +12,7 @@
   <div class="links">
     <a href="app.html"><b>Créer</b></a>
     <a href="securite.html">Sécurité</a>
+    <a href="tableau.html" style="font-size:13.5px;font-weight:650">Mes tableaux</a>
     <a href="credits.html" class="credits" id="credits">8 000 crédits</a>
   </div>
 </nav>
@@ -2099,6 +2100,7 @@ function saveRun(d, opts){
       runtime_kind:d.runtime_kind||prev.runtime_kind,
       managed_automation:d.managed_automation||prev.managed_automation,
       managed_execution:d.managed_execution||prev.managed_execution,
+      mini_software:d.mini_software||prev.mini_software,
       exec:(d.exec&&d.exec.length)?d.exec:(prev.exec||[]), gate_off:d.gate_off||null });
     if(i>=0) list[i]=run; else list.unshift(run);
     localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
@@ -2114,6 +2116,7 @@ function saveRun(d, opts){
   run.runtime_kind=d.runtime_kind;
   run.managed_automation=d.managed_automation;
   run.managed_execution=d.managed_execution;
+  run.mini_software=d.mini_software;
   list.unshift(run); localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
   window._result=Object.assign({}, d, {id:run.id});
 }
@@ -2395,7 +2398,8 @@ function showResult(d, opts){
     $('resTitle').className='ok';
     $('resDesc').textContent='Les lectures ont été exécutées avec les comptes de votre espace. Les écritures ont été capturées sans envoi et utiliseront leurs protections anti-doublon à l’activation.';
     const b=$('modBanner'); b.style.display='flex'; b.style.flexDirection='column'; b.style.alignItems='stretch'; b.style.background='';
-    b.innerHTML='<b style="margin-bottom:6px">Exécution managée</b><span>Les comptes restent dans le coffre OAuth ; vous n’avez pas besoin d’ouvrir n8n.</span>';
+    b.innerHTML='<b style="margin-bottom:6px">Exécution managée</b><span>Les comptes restent dans le coffre OAuth ; vous n’avez pas besoin d’ouvrir n8n.</span>'
+      +(d.mini_software?'<a href="tableau.html" style="margin-top:8px">Ouvrir le tableau généré →</a>':'');
   } else if(opts.modified){
     $('resTitle').textContent = opts.failed ? '⚠ Modification non appliquée' : '✓ Modification appliquée';
     $('resDesc').textContent = opts.failed

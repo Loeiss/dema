@@ -49,6 +49,11 @@ def test_planner_can_select_only_exact_supplied_candidate():
             "applicable": False,
             "candidate_actions": ["composio:gmail:GMAIL_SEND_EMAIL@20260812_00"],
         }, [row])
+    with pytest.raises(CandidateCatalogError, match="mélangée"):
+        parse_candidate_selection({
+            "applicable": False, "candidate_actions": [row.key],
+            "missing_values": [{"key": "query", "question": "Quelle recherche ?"}],
+        }, [row])
 
 
 def test_snapshot_requires_private_permissions_and_candidate_authority(tmp_path):

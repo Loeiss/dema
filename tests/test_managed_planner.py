@@ -5,7 +5,8 @@ import pytest
 
 from eval.automation_ir import Effect
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedActionContract
-from eval.managed_planner import ManagedPlannerError, parse_logical_plan, planner_prompt
+from eval.managed_planner import (ManagedPlannerError, parse_logical_plan,
+                                  parse_missing_values, planner_prompt)
 from eval.polyglot_runtime import Language, REVIEWED_RUNTIMES
 from eval.runtime_selector import TaskKind
 
@@ -59,7 +60,34 @@ def test_prompt_distinguishes_validated_capabilities_from_missing_values():
     )
     assert "CAPACITÉS REQUISES DÉJÀ VALIDÉES" in prompt
     assert '"crm.read"' in prompt
+    assert '"mail.send"' not in prompt
+    assert "GMAIL_PRIVATE_TOOL" not in prompt
     assert "valeur métier indispensable" in prompt
+
+
+def test_prompt_rejects_validated_capability_missing_from_catalog():
+    with pytest.raises(ManagedPlannerError):
+        planner_prompt(
+            "Lis mes contacts", "", _catalog(), "composio",
+            validated_operations=["crm.invented"],
+        )
+
+
+def test_missing_client_values_are_strict_open_questions():
+    rows = parse_missing_values({
+        "applicable": False, "candidate_actions": [],
+        "missing_values": [{
+            "key": "spreadsheet_id", "question": "Quel est l’identifiant du classeur ?",
+        }],
+    })
+    assert rows == ({
+        "key": "spreadsheet_id", "question": "Quel est l’identifiant du classeur ?",
+    },)
+    with pytest.raises(ManagedPlannerError):
+        parse_missing_values({
+            "applicable": False, "candidate_actions": [],
+            "missing_values": [{"key": "later", "question": ""}],
+        })
 
 
 def test_logical_plan_is_locked_to_catalog_effect_component_and_version():

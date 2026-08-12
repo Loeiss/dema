@@ -34,9 +34,9 @@ PAYLOAD = {
     "applicable": True,
     "name": "valeurs extraites",
     "steps": [
-        {"operation": "hubspot.search_contacts", "inputs": {
-            "limit": 100, "query": "appelé",
-        }},
+        {"operation": "hubspot.search_calls", "inputs": {}},
+        {"operation": "hubspot.read_call_contact_associations", "inputs": {}},
+        {"operation": "hubspot.read_contacts_batch", "inputs": {}},
         {"operation": "google_sheets.upsert_rows", "inputs": {
             "spreadsheetId": "sheet123", "sheetName": "Suivi",
         }},

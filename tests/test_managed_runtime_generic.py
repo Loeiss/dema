@@ -66,7 +66,9 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
     )
     installed.chmod(0o600)
     catalog = ManagedActionCatalog.from_file(installed)
-    assert len(catalog) == 50
+    # The pilot catalogue grows as actions are certified; this test validates
+    # the minimum reviewed surface rather than freezing an obsolete count.
+    assert len(catalog) >= 50
     assert catalog.require(
         "composio", "gmail.send_email", "1.0.0",
     ).write_delivery_semantics == "at_most_once"

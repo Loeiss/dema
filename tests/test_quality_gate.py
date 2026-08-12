@@ -228,6 +228,14 @@ def test_server_credit_ledger_is_authoritative_in_the_frontend():
     assert "Le cache sert uniquement" in layout
 
 
+def test_managed_result_exposes_the_generated_dashboard_link():
+    app = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
+    server = (ROOT / "site" / "server.py").read_text(encoding="utf-8")
+    assert '"mini_software",' in server
+    assert 'd.mini_software?\'<a href="tableau.html"' in app
+    assert 'run.mini_software=d.mini_software' in app
+
+
 def test_server_refuses_a_revoked_n8n_key_before_serving(monkeypatch):
     srv = _server()
     monkeypatch.setenv("N8N_API_KEY", "revoked-key")
