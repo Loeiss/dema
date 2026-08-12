@@ -14,6 +14,10 @@ data/oauth_google_pending_states.json
 data/oauth_google_workspace_connections.json
 data/managed_google_n8n_credentials.json
 data/managed_actions.local.json
+# Catalogue fournisseur re-téléchargeable. Il contient uniquement des métadonnées
+# publiques, mais reste un état opérateur volumineux et non une autorité Git.
+data/managed_action_candidates.json
+data/managed_action_catalog_sync_report.json
 data/composio_certification_fixture.json
 data/vertical_acceptance_fixture.json
 data/managed_hidden_holdout.jsonl
