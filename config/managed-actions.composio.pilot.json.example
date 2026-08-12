@@ -96,6 +96,13 @@
     "effect": "read", "allowed_inputs": ["user_id"], "required_inputs": []
   },
   {
+    "provider": "composio", "operation": "gmail.fetch_message", "app": "gmail",
+    "component_key": "gmail.fetch_message", "component_version": "1.0.0",
+    "provider_action": "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["format", "message_id", "user_id"],
+    "required_inputs": ["message_id"]
+  },
+  {
     "provider": "composio", "operation": "google_sheets.get_values", "app": "google_sheets",
     "component_key": "google_sheets.get_values", "component_version": "1.0.0",
     "provider_action": "GOOGLESHEETS_VALUES_GET", "provider_version": "20260812_00",

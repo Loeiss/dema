@@ -98,6 +98,17 @@ acceptance a également fermé deux écarts de contrat fournisseur observés en
 réel : HubSpot renvoie `toObjectId` dans les associations v4, et l'upsert Sheets
 attend un tableau bidimensionnel accompagné de ses en-têtes.
 
+## Deuxième verticale acceptée
+
+La verticale `gmail_journal_sheets.v1` est indépendante du CRM : elle liste les
+messages correspondant à une requête Gmail explicite, extrait leurs identifiants
+dans Modal, récupère chaque message avec un `foreach` borné à 100, normalise les
+métadonnées puis les upsert dans Sheets par `message_id`. Une acceptance réelle
+non vide a passé les cinq étapes en sandbox puis en production, avec une ligne
+Sheets effectivement écrite. La requête Gmail et la destination Sheets doivent
+être présentes textuellement dans la demande; le modèle ne peut inventer ni
+l'une ni l'autre.
+
 La couche générique gère maintenant les horaires, DAG, références de sorties,
 conditions, boucles bornées, sandbox sans écriture, outbox idempotente, leases
 et reprise après crash. Les sorties métier ne sont pas persistées en clair et

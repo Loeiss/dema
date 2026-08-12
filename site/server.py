@@ -154,6 +154,9 @@ from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E
 from vertical_called_contacts import (build_called_contacts_plan,  # noqa: E402
                                       called_contacts_planner_instruction,
                                       detects_called_contacts_vertical)
+from vertical_email_journal import (build_email_journal_plan,  # noqa: E402
+                                    detects_email_journal_vertical,
+                                    email_journal_planner_instruction)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -398,6 +401,12 @@ def _compile_and_sandbox_managed_plan(
             request_text=request_text,
             python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
         )
+    elif detects_email_journal_vertical(request_text):
+        planned = build_email_journal_plan(
+            payload, catalog, provider_id, build_id=build_id,
+            request_text=request_text,
+            python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
+        )
     else:
         planned = parse_logical_plan(
             payload, catalog, provider_id, build_id=build_id,
@@ -441,7 +450,9 @@ def _compile_and_sandbox_managed_plan(
         metadata={
             "planner": "managed-v2", "provider": "per-step",
             "recipe": ("called_contacts_hubspot_sheets_gmail.v1"
-                       if detects_called_contacts_vertical(request_text) else "generic"),
+                       if detects_called_contacts_vertical(request_text)
+                       else "gmail_journal_sheets.v1"
+                       if detects_email_journal_vertical(request_text) else "generic"),
         },
     )
     _validate_managed_graph(workspace_id, automation)
@@ -10331,6 +10342,8 @@ class H(BaseHTTPRequestHandler):
                     )
                     if detects_called_contacts_vertical(request_text):
                         prompt += "\n\n" + called_contacts_planner_instruction()
+                    elif detects_email_journal_vertical(request_text):
+                        prompt += "\n\n" + email_journal_planner_instruction()
                     raw = _gen_capped(prompt, FLASH, cap=120)
                     payload = extract_json(raw) if raw else None
                     if not isinstance(payload, dict):
