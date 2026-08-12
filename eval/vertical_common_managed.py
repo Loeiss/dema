@@ -27,6 +27,7 @@ _CHANNEL = re.compile(
     r"(?i)\bcanal(?:\s+slack|\s+d['’]alerte)?\s*(?:[:#-]\s*)?"
     r"([a-z0-9][a-z0-9_.-]{0,79})\b"
 )
+_HASH_CHANNEL = re.compile(r"(?<![\w-])#([a-z0-9][a-z0-9_.-]{0,79})\b", re.I)
 _SEARCH = re.compile(
     r"(?i)\b(?:contenant|contiennent|avec(?:\s+les mots?)?)\s+"
     r"(.+?)(?=\s+puis\b|\s+et\s+envoi|[.;]|$)"
@@ -35,6 +36,8 @@ _SEARCH = re.compile(
 
 def _channel(text: str) -> str | None:
     match = _CHANNEL.search(str(text or ""))
+    if match is None:
+        match = _HASH_CHANNEL.search(str(text or ""))
     return match.group(1) if match else None
 
 
@@ -48,21 +51,32 @@ def _search_query(text: str) -> str | None:
 
 def detects_slack_search_alert(text: str) -> bool:
     value = str(text or "").lower()
-    return "slack" in value and any(word in value for word in ("cherche", "recherche")) \
-        and "message" in value and any(word in value for word in ("alerte", "alert"))
+    return "slack" in value \
+        and any(word in value for word in (
+            "cherche", "recherche", "trouve", "surveille", "détect", "detect", "repère", "repere",
+        )) \
+        and "message" in value \
+        and any(word in value for word in (
+            "alerte", "alert", "notifi", "prévien", "previen",
+        ))
 
 
 def detects_notion_slack_digest(text: str) -> bool:
     value = str(text or "").lower()
     return "notion" in value and "slack" in value \
-        and any(word in value for word in ("modifi", "édit", "edit")) \
-        and any(word in value for word in ("résum", "resum", "récap", "recap"))
+        and any(word in value for word in ("modifi", "édit", "edit", "chang")) \
+        and any(word in value for word in (
+            "résum", "resum", "récap", "recap", "digest", "synthèse", "synthese",
+        ))
 
 
 def detects_hubspot_company_report(text: str) -> bool:
     value = str(text or "").lower()
-    return "hubspot" in value and any(word in value for word in ("entreprise", "company")) \
-        and "domaine" in value and "contact" in value \
+    return "hubspot" in value and any(word in value for word in (
+        "entreprise", "company", "société", "societe", "compagnie", "organisation",
+    )) \
+        and any(word in value for word in ("domaine", "site web", "site internet")) \
+        and "contact" in value \
         and any(word in value for word in ("rapport", "tableau", "liste"))
 
 

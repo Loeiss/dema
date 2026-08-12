@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 from eval.managed_action_catalog import ManagedActionCatalog
 from eval.managed_compiler import ManagedCompileContext, ManagedProviderCompiler
 from eval.managed_executor import ExecutionMode, ManagedGraphExecutor
@@ -88,6 +90,39 @@ def test_human_channel_name_is_resolved_instead_of_requesting_provider_id(tmp_pa
         "Recherche dans Slack les messages contenant incident critique et envoie une alerte."
     )
     assert {row["key"] for row in missing} == {"slack_channel"}
+
+
+@pytest.mark.parametrize(("request_text", "expected"), [
+    ("Surveille Slack chaque heure pour les messages avec les mots panne production et publie une alerte dans #ops.",
+     ("slack.find_channels", "slack.search_messages", "slack.send_message")),
+    ("Dans Slack, trouve les messages contenant erreur paiement et alerte le canal incidents.",
+     ("slack.find_channels", "slack.search_messages", "slack.send_message")),
+    ("Chaque heure, détecte sur Slack les messages avec timeout API et notifie #support.",
+     ("slack.find_channels", "slack.search_messages", "slack.send_message")),
+    ("Tous les matins, récapitule dans Slack #direction les pages Notion changées la veille.",
+     ("notion.search_pages", "slack.find_channels", "slack.send_message")),
+    ("Envoie sur Slack canal veille un digest des documents Notion édités hier.",
+     ("notion.search_pages", "slack.find_channels", "slack.send_message")),
+    ("Chaque jour, résume dans Slack canal general ce qui a changé dans Notion hier.",
+     ("notion.search_pages", "slack.find_channels", "slack.send_message")),
+    ("Crée un tableau quotidien des sociétés HubSpot sans site web, avec leurs contacts.",
+     ("hubspot.list_companies", "hubspot.list_contacts")),
+    ("Liste les compagnies sans nom de domaine dans HubSpot et associe leurs contacts dans un rapport.",
+     ("hubspot.list_companies", "hubspot.list_contacts")),
+    ("Rapport HubSpot des organisations sans domaine et de leurs contacts.",
+     ("hubspot.list_companies", "hubspot.list_contacts")),
+])
+def test_development_paraphrases_keep_the_same_certified_family(request_text, expected):
+    assert common_vertical_required_operations(request_text) == expected
+
+
+@pytest.mark.parametrize(("request_text", "channel"), [
+    ("Surveille Slack pour les messages avec panne et publie une alerte dans #ops.", "ops"),
+    ("Recherche les messages Slack contenant panne puis alerte le canal incidents.", "incidents"),
+])
+def test_channel_labels_are_extracted_from_common_human_forms(tmp_path, request_text, channel):
+    plan = _plan(tmp_path, request_text)
+    assert plan.logical.steps[0].inputs["query"] == channel
 
 
 def test_certified_transformations_produce_bounded_business_outputs():
