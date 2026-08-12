@@ -341,3 +341,38 @@ class MiniSoftwareStore:
             "view_id": view_name, "type": view["type"], "label": view["label"],
             "fields": fields, "aggregation": aggregation, "value": value,
         }
+
+    def project_step_output(
+        self, workspace_id: str, source_graph_id: str, step_id: str, output: Any,
+    ) -> dict[str, int]:
+        """Materialize matching table paths for one successful read step."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(source_graph_id, "source_graph_id")
+        step = str(step_id or "")
+        if not _IDENTIFIER.fullmatch(step):
+            raise MiniSoftwareStoreError("step_id invalide")
+        database = self._connect()
+        try:
+            apps = database.execute(
+                """SELECT id,manifest_ciphertext FROM mini_apps
+                   WHERE workspace_id=? AND source_graph_id=? AND state='active'""",
+                (workspace, graph),
+            ).fetchall()
+        finally:
+            database.close()
+        projected = 0
+        for app in apps:
+            manifest = self._decrypt(str(app["manifest_ciphertext"]))
+            for table in manifest["tables"]:
+                if table["source_step"] != step:
+                    continue
+                current = output
+                for part in table["source_path"]:
+                    if not isinstance(current, Mapping) or part not in current:
+                        raise MiniSoftwareStoreError("chemin de projection absent")
+                    current = current[part]
+                if not isinstance(current, list) or any(not isinstance(row, Mapping) for row in current):
+                    raise MiniSoftwareStoreError("sortie de projection invalide")
+                self.upsert_rows(workspace, str(app["id"]), table["table_id"], current)
+                projected += len(current)
+        return {"rows_projected": projected}

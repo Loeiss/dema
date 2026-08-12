@@ -229,6 +229,19 @@ def test_dataflow_condition_foreach_and_production_idempotence():
     assert again.status == "succeeded" and len(writer.calls) == 2
 
 
+def test_production_read_output_reaches_private_projection_sink_only():
+    captured = []
+    result = ManagedGraphExecutor(
+        {"composio": FakeProvider("read")}, workspace_id="workspace-a",
+        automation_id="auto-a", mode=ExecutionMode.PRODUCTION,
+        output_sink=lambda step_id, output: captured.append((step_id, output)),
+    ).execute(_read_graph())
+    assert result.status == "succeeded"
+    assert captured == [("read", {"items": [1, 2]})]
+    # Public run serialization remains shape-only.
+    assert "items" not in json.dumps(result.to_dict())
+
+
 def test_at_most_once_write_is_allowed_but_ambiguous_call_never_retries():
     step = AutomationStep(
         step_id="notify", kind=StepKind.INTEGRATION_ACTION, effect=Effect.WRITE,

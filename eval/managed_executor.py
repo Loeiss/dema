@@ -11,7 +11,7 @@ from enum import Enum
 import hashlib
 import json
 import re
-from typing import Any, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 try:
     from .automation_ir import AutomationIR, AutomationStep, Effect, StepKind
@@ -139,12 +139,14 @@ class ManagedGraphExecutor:
 
     def __init__(self, providers: Mapping[str, ActionProvider], *, workspace_id: str,
                  automation_id: str, mode: ExecutionMode = ExecutionMode.SANDBOX,
-                 ledger: IdempotencyLedger | None = None):
+                 ledger: IdempotencyLedger | None = None,
+                 output_sink: Callable[[str, Any], None] | None = None):
         self.providers = dict(providers)
         self.workspace_id = str(workspace_id)
         self.automation_id = str(automation_id)
         self.mode = ExecutionMode(mode)
         self.ledger = ledger
+        self.output_sink = output_sink
 
     def execute(self, automation: AutomationIR) -> ManagedRunResult:
         outputs: dict[str, Any] = {}
@@ -189,6 +191,9 @@ class ManagedGraphExecutor:
                                 for item in items]
                 output = step_outputs if step.foreach is not None else step_outputs[0]
                 outputs[step.step_id] = output
+                if self.output_sink is not None and self.mode is ExecutionMode.PRODUCTION \
+                        and step.effect is Effect.READ:
+                    self.output_sink(step.step_id, output)
                 status = "captured" if step.effect is not Effect.READ and self.mode is ExecutionMode.SANDBOX else "succeeded"
                 states[step.step_id] = status
                 results.append(ManagedStepResult(step.step_id, status, output_type=type(output).__name__, iterations=len(items)))

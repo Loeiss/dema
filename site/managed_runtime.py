@@ -37,13 +37,17 @@ class ManagedRuntimeWorker:
     """Single-process pilot worker with durable leases and crash recovery."""
 
     def __init__(self, store: AutomationStore, providers: Mapping[str, Any], *,
-                 poll_seconds: float = 2.0, lease_seconds: int = 300):
+                 poll_seconds: float = 2.0, lease_seconds: int = 300,
+                 projection_sink: Any = None):
         if not 0.2 <= float(poll_seconds) <= 60:
             raise ValueError("poll_seconds invalide")
         self.store = store
         self.providers = dict(providers)
         self.poll_seconds = float(poll_seconds)
         self.lease_seconds = int(lease_seconds)
+        if projection_sink is not None and not callable(projection_sink):
+            raise ValueError("projection_sink invalide")
+        self.projection_sink = projection_sink
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -56,6 +60,12 @@ class ManagedRuntimeWorker:
             self.providers, workspace_id=claimed["workspace_id"],
             automation_id=claimed["graph_id"], mode=ExecutionMode.PRODUCTION,
             ledger=StoreIdempotencyLedger(self.store),
+            output_sink=(
+                lambda step_id, output: self.projection_sink(
+                    claimed["workspace_id"], claimed["graph_id"], step_id, output,
+                )
+                if self.projection_sink is not None else None
+            ),
         )
         automation = claimed["automation"]
         effects = {step.step_id: step.effect for step in automation.steps}

@@ -108,3 +108,23 @@ def test_generic_renderer_exposes_only_declared_fields(tmp_path):
     rendered = store.render_view("workspace-a", app_id, "contacts_table")
     assert rendered["rows"] == [{"contact_id": "contact-1", "score": 10}]
     assert "qualified" not in rendered["rows"][0]
+
+
+def test_successful_step_output_materializes_only_matching_active_app(tmp_path):
+    store = MiniSoftwareStore(_env(tmp_path))
+    app_id = store.publish("workspace-a", "graph-a", _compiled())["app_id"]
+    result = store.project_step_output(
+        "workspace-a", "graph-a", "contacts", {"rows": [_row()]},
+    )
+    assert result == {"rows_projected": 1}
+    assert store.read_table("workspace-a", app_id, "contacts") == [_row()]
+    assert store.project_step_output(
+        "workspace-b", "graph-a", "contacts", {"rows": [_row("foreign")]},
+    ) == {"rows_projected": 0}
+
+
+def test_projection_path_mismatch_fails_closed(tmp_path):
+    store = MiniSoftwareStore(_env(tmp_path))
+    store.publish("workspace-a", "graph-a", _compiled())
+    with pytest.raises(MiniSoftwareStoreError, match="chemin"):
+        store.project_step_output("workspace-a", "graph-a", "contacts", {"other": []})

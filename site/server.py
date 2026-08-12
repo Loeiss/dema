@@ -387,6 +387,7 @@ def _start_managed_runtime_worker() -> ManagedRuntimeWorker | None:
     worker = ManagedRuntimeWorker(
         _automation_store(), _managed_runtime_providers(),
         poll_seconds=float(os.environ.get("FLUXO_MANAGED_RUNTIME_POLL_SECONDS") or "2"),
+        projection_sink=_mini_software_store().project_step_output,
     )
     worker.start()
     _MANAGED_RUNTIME_WORKER = worker
