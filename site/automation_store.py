@@ -641,12 +641,14 @@ class AutomationStore:
         """
         workspace = _opaque(workspace_id, "workspace_id")
         global_limit = self._positive_limit(
-            self._env.get("FLUXO_PIPEDREAM_MONTHLY_ACTION_LIMIT"), 9_000,
-            "limite Pipedream globale",
+            self._env.get("FLUXO_MANAGED_MONTHLY_ACTION_LIMIT")
+            or self._env.get("FLUXO_PIPEDREAM_MONTHLY_ACTION_LIMIT"), 9_000,
+            "limite provider globale",
         )
         workspace_limit = self._positive_limit(
-            self._env.get("FLUXO_PIPEDREAM_WORKSPACE_ACTION_LIMIT"), 2_000,
-            "limite Pipedream workspace",
+            self._env.get("FLUXO_MANAGED_WORKSPACE_ACTION_LIMIT")
+            or self._env.get("FLUXO_PIPEDREAM_WORKSPACE_ACTION_LIMIT"), 2_000,
+            "limite provider workspace",
         )
         now = int(self._clock())
         period = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m")
@@ -686,6 +688,27 @@ class AutomationStore:
             raise
         finally:
             database.close()
+
+    def provider_usage_status(self, workspace_id: str) -> dict[str, int | str]:
+        """Return current tenant usage without exposing any other workspace."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        workspace_limit = self._positive_limit(
+            self._env.get("FLUXO_MANAGED_WORKSPACE_ACTION_LIMIT")
+            or self._env.get("FLUXO_PIPEDREAM_WORKSPACE_ACTION_LIMIT"), 2_000,
+            "limite provider workspace",
+        )
+        now = int(self._clock())
+        period = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m")
+        with self._connect() as database:
+            row = database.execute(
+                """SELECT actions FROM managed_provider_usage
+                   WHERE period=? AND workspace_id=?""", (period, workspace),
+            ).fetchone()
+        used = int(row["actions"] or 0) if row is not None else 0
+        return {
+            "period": period, "used": used, "limit": workspace_limit,
+            "remaining": max(0, workspace_limit - used),
+        }
 
     def list_runs(self, workspace_id: str, automation_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """Return safe run telemetry scoped to one workspace and automation."""
@@ -976,6 +999,7 @@ class AutomationStore:
             "repairs_pending": repair_counts["queued"] + repair_counts["processing"],
             "repairs": repair_counts,
             "last_repair_at": repair_latest_at,
+            "provider_actions": self.provider_usage_status(workspace),
         }
 
     def claim_due_graph(self, *, lease_seconds: int = 300) -> dict[str, Any] | None:

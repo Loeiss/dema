@@ -299,9 +299,11 @@ async function showManagedRuns(id,family='managed'){
       return when+' · '+(r.state==='succeeded'?'réussie':'échouée')+count;
     }).join('\n'):'Aucune exécution pour l’instant.';
     const d=data.dashboard||{}; const repairs=d.repairs||{};
+    const usage=d.provider_actions||{};
     const health=family==='managed'?'\n\nSanté : '+Number(d.succeeded||0)+' réussie(s), '+Number(d.failed||0)+' échouée(s)'
       +'\nRéparations : '+Number(repairs.queued||0)+' en attente, '+Number(repairs.processing||0)+' en cours, '
-      +Number(repairs.resolved||0)+' résolue(s), '+Number(repairs.failed||0)+' non résolue(s)':'';
+      +Number(repairs.resolved||0)+' résolue(s), '+Number(repairs.failed||0)+' non résolue(s)'
+      +'\nActions externes ce mois : '+Number(usage.used||0)+' / '+Number(usage.limit||0):'';
     alert(summary+health);
   }catch(error){ toast(error.message); }
 }

@@ -5,7 +5,8 @@ import threading
 import time
 from typing import Any, Mapping
 
-from eval.managed_executor import ExecutionMode, ManagedGraphExecutor
+from eval.managed_executor import (ExecutionMode, ManagedExecutionError,
+                                   ManagedGraphExecutor)
 from eval.execution_router import ExecutionStatus
 from eval.lifecycle import (ExecutionObservation, LifecycleMonitor, RecoveryAction,
                             plan_recovery)
@@ -31,6 +32,37 @@ class StoreIdempotencyLedger:
 
     def status(self, automation_id: str, key: str) -> str | None:
         return self.store.graph_effect_status(automation_id, key)
+
+
+class StoreMeteredProvider:
+    """Reserve one durable tenant action before every external execution."""
+
+    def __init__(self, store: AutomationStore, provider: Any):
+        self.store, self.provider = store, provider
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.provider, name)
+
+    def _reserve(self, workspace_id: str) -> None:
+        try:
+            self.store.reserve_provider_action(workspace_id)
+        except Exception as exc:  # noqa: BLE001 - quota internals remain private
+            raise ManagedExecutionError("provider_budget_exhausted") from exc
+
+    def execute_action(self, workspace_id: str, component_key: str,
+                       component_version: str, account_ref: str | None,
+                       inputs: Mapping[str, Any]) -> Any:
+        self._reserve(workspace_id)
+        return self.provider.execute_action(
+            workspace_id, component_key, component_version, account_ref, inputs,
+        )
+
+    def execute_code(self, workspace_id: str, runtime: str, runtime_version: str,
+                     source: str, inputs: Mapping[str, Any]) -> Any:
+        self._reserve(workspace_id)
+        return self.provider.execute_code(
+            workspace_id, runtime, runtime_version, source, inputs,
+        )
 
 
 class ManagedRuntimeWorker:
@@ -59,8 +91,12 @@ class ManagedRuntimeWorker:
             claimed = self.store.claim_due_graph(lease_seconds=self.lease_seconds)
         if claimed is None:
             return False
+        metered_providers = {
+            name: StoreMeteredProvider(self.store, provider)
+            for name, provider in self.providers.items()
+        }
         executor = ManagedGraphExecutor(
-            self.providers, workspace_id=claimed["workspace_id"],
+            metered_providers, workspace_id=claimed["workspace_id"],
             automation_id=claimed["graph_id"], mode=ExecutionMode.PRODUCTION,
             ledger=StoreIdempotencyLedger(self.store),
             output_sink=(
@@ -82,6 +118,11 @@ class ManagedRuntimeWorker:
             retry_delays: list[int] = []
             for row in outcome.steps:
                 if row.status != "failed":
+                    continue
+                if row.error_category == "provider_budget_exhausted":
+                    self.store.set_graph_state(
+                        claimed["workspace_id"], claimed["graph_id"], "paused",
+                    )
                     continue
                 decision = plan_recovery(ExecutionObservation(
                     workspace_id=claimed["workspace_id"],

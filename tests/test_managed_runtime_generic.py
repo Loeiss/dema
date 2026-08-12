@@ -367,10 +367,31 @@ def test_graph_store_worker_leases_recovers_and_persists_no_raw_output(tmp_path)
     assert store.list_graphs("workspace-b") == []
     dashboard = store.graph_dashboard("workspace-a", created["id"])
     assert dashboard["runs"] == 1 and dashboard["succeeded"] == 1
+    assert dashboard["provider_actions"]["used"] == 1
     assert store.list_graph_runs("workspace-b", created["id"]) == []
     raw = (tmp_path / "automation.sqlite3").read_bytes()
     assert b"ca_owned" not in raw and b"workspace-a" in raw
     assert created["state"] == "active"
+
+
+def test_managed_worker_pauses_before_provider_when_tenant_budget_is_exhausted(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        "FLUXO_MANAGED_WORKSPACE_ACTION_LIMIT": "1",
+    }, clock=lambda: 1_000)
+    first = store.create_graph("workspace-a", "Première", _read_graph(), activate=True)
+    provider = FakeProvider("read")
+    worker = ManagedRuntimeWorker(store, {"composio": provider})
+    assert worker.run_once() is True
+    assert len(provider.calls) == 1
+    second = store.create_graph("workspace-a", "Deuxième", _read_graph(), activate=True)
+    assert worker.run_once() is True
+    assert len(provider.calls) == 1
+    rows = {row["id"]: row for row in store.list_graphs("workspace-a")}
+    assert rows[first["id"]]["state"] == "active"
+    assert rows[second["id"]]["state"] == "paused"
+    assert store.graph_dashboard("workspace-a", second["id"])["failed"] == 1
 
 
 def test_graph_publication_compensation_deletes_only_owned_unrun_drafts(tmp_path):
