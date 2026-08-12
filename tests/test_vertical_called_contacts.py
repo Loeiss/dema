@@ -104,7 +104,7 @@ class VerticalProvider:
             assert inputs["toObjectType"] == "contacts"
             return {"results": [{
                 "from": {"id": f"call-{workspace}"},
-                "to": [{"id": f"contact-{workspace}"}],
+                "to": [{"toObjectId": f"contact-{workspace}"}],
             }]}
         if key == "hubspot.read_contacts_batch":
             assert inputs["objectType"] == "contacts"
@@ -160,7 +160,9 @@ def test_recipe_rebuilds_exact_certified_dataflow(tmp_path):
     assert plan.logical.steps[1].source == EXTRACT_CALL_IDS_SOURCE.strip()
     assert plan.logical.steps[3].source == EXTRACT_CONTACT_IDS_SOURCE.strip()
     assert plan.logical.steps[5].source == NORMALIZE_CONTACTS_SOURCE.strip()
-    assert plan.logical.steps[6].inputs["rows"]["$ref"]["step"] == "normalize_contacts"
+    assert plan.logical.steps[6].inputs["rows"]["$ref"] == {
+        "step": "normalize_contacts", "path": ("sheet_rows",),
+    }
     assert plan.logical.steps[7].depends_on[-1] == "upsert_tracking_sheet"
     assert plan.logical.steps[0].inputs["objectType"] == "calls"
     assert plan.logical.steps[0].inputs["filterGroups"][0]["filters"][0] == {

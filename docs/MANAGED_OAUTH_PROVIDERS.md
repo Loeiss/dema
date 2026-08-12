@@ -81,6 +81,15 @@ transformations ont réussi, les étapes dépendantes ont été ignorées propre
 et **zéro écriture** Sheets/Gmail n'a été envoyée. Ce scénario vide est un succès
 métier attendu et non une livraison dégradée.
 
+Une acceptance non vide a ensuite créé un contact et un appel HubSpot de test
+associés, tous deux explicitement étiquetés « Fluxo Acceptance Test ». Les huit
+étapes ont réussi en sandbox, puis en production : lecture de l'appel, résolution
+de l'association et du contact, transformations Modal, upsert réel dans la
+feuille pilote et envoi réel du récapitulatif au compte Gmail pilote. Cette
+acceptance a également fermé deux écarts de contrat fournisseur observés en
+réel : HubSpot renvoie `toObjectId` dans les associations v4, et l'upsert Sheets
+attend un tableau bidimensionnel accompagné de ses en-têtes.
+
 La couche générique gère maintenant les horaires, DAG, références de sorties,
 conditions, boucles bornées, sandbox sans écriture, outbox idempotente, leases
 et reprise après crash. Les sorties métier ne sont pas persistées en clair et

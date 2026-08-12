@@ -87,7 +87,12 @@ for row in rows[:100]:
     lines.append("- " + row["name"] + " — " + (row["call_status"] or "statut non renseigné"))
 if len(rows) > 100:
     lines.append("- … " + str(len(rows) - 100) + " autre(s) contact(s)")
-print(json.dumps({"rows": rows, "count": len(rows), "summary_body": "\n".join(lines)}, ensure_ascii=False))
+headers = ["contact_id", "name", "email", "phone", "call_status", "last_modified"]
+sheet_rows = [[row.get(key) for key in headers] for row in rows]
+print(json.dumps({
+    "rows": rows, "headers": headers, "sheet_rows": sheet_rows,
+    "count": len(rows), "summary_body": "\n".join(lines)
+}, ensure_ascii=False))
 '''
 
 
@@ -140,7 +145,11 @@ for batch in batches(payload.get("associations")):
     if not isinstance(targets, list):
         continue
     for target in targets:
-        identifier = str(target.get("id") or "").strip() if isinstance(target, dict) else ""
+        # HubSpot v4 association batches currently expose ``toObjectId``;
+        # older/provider-normalised responses may expose ``id``.
+        identifier = str(
+            target.get("toObjectId") or target.get("id") or ""
+        ).strip() if isinstance(target, dict) else ""
         if identifier and identifier not in seen:
             seen.add(identifier)
             ids.append({"id": identifier})
@@ -242,11 +251,14 @@ def build_called_contacts_plan(
             raise ManagedPlannerError("feuille client explicite requise")
         sheets_inputs = {
             key: value for key, value in sheet_values.items()
-            if key in {"spreadsheetId", "sheetName", "tableStart", "headers"}
+            if key in {"spreadsheetId", "sheetName", "tableStart"}
         }
         sheets_inputs.update({
             "keyColumn": "contact_id",
-            "rows": {"$ref": {"step": "normalize_contacts", "path": ["rows"]}},
+            "headers": [
+                "contact_id", "name", "email", "phone", "call_status", "last_modified",
+            ],
+            "rows": {"$ref": {"step": "normalize_contacts", "path": ["sheet_rows"]}},
             "strictMode": True,
         })
         sheets_inputs = sheets_contract.validate_inputs(sheets_inputs)
