@@ -154,6 +154,7 @@ class PolyglotCertificate:
 
     image: str
     issued_at: int
+    identity_unprivileged: bool
     network_blocked: bool
     memory_bounded: bool
     cpu_bounded: bool
@@ -166,7 +167,8 @@ class PolyglotCertificate:
         return (
             bool(_PINNED_IMAGE_RE.fullmatch(self.image))
             and 0 <= int(time.time()) - self.issued_at <= CERTIFICATE_MAX_AGE_SECONDS
-            and all((self.network_blocked, self.memory_bounded, self.cpu_bounded,
+            and all((self.identity_unprivileged, self.network_blocked,
+                     self.memory_bounded, self.cpu_bounded,
                      self.timeout_bounded, self.filesystem_ephemeral))
             and dict(self.languages) == {key.value: value for key, value in REVIEWED_RUNTIMES.items()}
         )
@@ -183,6 +185,7 @@ class PolyglotCertificate:
             certificate = cls(
                 image=str(payload.get("image") or ""),
                 issued_at=int(payload.get("issued_at") or 0),
+                identity_unprivileged=payload.get("identity_unprivileged") is True,
                 network_blocked=payload.get("network_blocked") is True,
                 memory_bounded=payload.get("memory_bounded") is True,
                 cpu_bounded=payload.get("cpu_bounded") is True,
@@ -229,11 +232,22 @@ class ModalSandboxBackend:
     def certified(self) -> bool:
         if not _PINNED_IMAGE_RE.fullmatch(self._image):
             return False
-        if not self._env.get("MODAL_TOKEN_ID") or not self._env.get("MODAL_TOKEN_SECRET"):
-            return False
         try:
-            import modal  # noqa: F401
+            import modal
         except ImportError:
+            return False
+        has_environment_token = bool(
+            self._env.get("MODAL_TOKEN_ID") and self._env.get("MODAL_TOKEN_SECRET")
+        )
+        environment = str(self._env.get("FLUXO_ENV") or "development").strip().lower()
+        has_local_profile = False
+        if environment != "production":
+            try:
+                config = modal.config.Config()
+                has_local_profile = bool(config.get("token_id") and config.get("token_secret"))
+            except Exception:
+                has_local_profile = False
+        if not (has_environment_token or has_local_profile):
             return False
         return PolyglotCertificate.load(self._certificate_path, self._image) is not None
 
@@ -254,6 +268,14 @@ class ModalSandboxBackend:
         }
         return table[language]
 
+    @staticmethod
+    def _as_runner(command: tuple[str, ...]) -> tuple[str, ...]:
+        """Drop root before every compiler or customer-code process."""
+        return (
+            "setpriv", "--reuid=10001", "--regid=10001", "--init-groups", "--",
+            *command,
+        )
+
     def execute(self, program: ComputeProgram, input_json: bytes, limits: ComputeLimits) -> BackendResult:
         if not self.certified():
             return BackendResult(False, error_category="runtime_not_certified")
@@ -263,7 +285,7 @@ class ModalSandboxBackend:
             app = modal.App.lookup("fluxo-polyglot-runtime", create_if_missing=False)
             image = modal.Image.from_name(self._image)
             sandbox = modal.Sandbox.create(
-                "sleep", str(int(limits.wall_seconds) + 15),
+                *self._as_runner(("python3", "/opt/fluxo/polyglot_runner.py")),
                 app=app,
                 image=image,
                 timeout=int(limits.wall_seconds) + 20,
@@ -274,31 +296,24 @@ class ModalSandboxBackend:
                 block_network=True,
                 env={"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC"},
             )
-            source_path, run_command, compile_command = self._paths(program.language)
             try:
-                sandbox.filesystem.write_text(program.source, source_path)
-                sandbox.filesystem.write_bytes(input_json, "/tmp/input.json")
-                if compile_command is not None:
-                    compiler = sandbox.exec(*compile_command, timeout=int(limits.wall_seconds))
-                    compiler.wait()
-                    if compiler.returncode != 0:
-                        return BackendResult(False, error_category="compile_error")
-                # The shell string is static and contains only fixed paths/limits;
-                # neither source nor customer data is interpolated into it.
-                quoted = " ".join(run_command)
-                command = (
-                    f"ulimit -f {max(1, limits.output_bytes // 512)}; "
-                    f"{quoted} < /tmp/input.json > /tmp/output.json 2>/dev/null"
-                )
-                process = sandbox.exec("sh", "-c", command, timeout=int(limits.wall_seconds))
-                process.wait()
-                if process.returncode != 0:
-                    return BackendResult(False, error_category="execution_error")
-                info = sandbox.filesystem.stat("/tmp/output.json")
-                if int(info.size) > limits.output_bytes:
-                    return BackendResult(False, error_category="output_too_large")
-                output = json.loads(sandbox.filesystem.read_text("/tmp/output.json"))
-                return BackendResult(True, output=sanitize_result(output))
+                request = json.dumps({
+                    "language": program.language.value,
+                    "runtime_version": program.runtime_version,
+                    "source": program.source,
+                    "input": json.loads(input_json),
+                    "wall_seconds": int(limits.wall_seconds),
+                }, separators=(",", ":"))
+                sandbox.stdin.write(request)
+                sandbox.stdin.write_eof()
+                sandbox.stdin.drain()
+                raw = sandbox.stdout.read()
+                sandbox.wait()
+                response = json.loads(raw)
+                if response.get("ok") is not True:
+                    category = str(response.get("error_category") or "execution_error")
+                    return BackendResult(False, error_category=category)
+                return BackendResult(True, output=sanitize_result(response.get("output")))
             finally:
                 sandbox.terminate(wait=True)
                 sandbox.detach()

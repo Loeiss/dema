@@ -18,18 +18,31 @@ HERE = pathlib.Path(__file__).resolve().parent
 def main() -> int:
     image_name = str(os.environ.get("FLUXO_MODAL_IMAGE") or "").strip()
     if not IMAGE_RE.fullmatch(image_name):
-        raise SystemExit("FLUXO_MODAL_IMAGE doit être un tag exact, ex. fluxo-polyglot:v1")
-    if not os.environ.get("MODAL_TOKEN_ID") or not os.environ.get("MODAL_TOKEN_SECRET"):
-        raise SystemExit("tokens Modal absents")
+        raise SystemExit("FLUXO_MODAL_IMAGE doit être un tag exact, ex. fluxo-polyglot:v5")
     try:
         import modal
     except ImportError as exc:
         raise SystemExit(
             "Installez deploy/requirements-polyglot.txt dans un environnement privé"
         ) from exc
+    has_environment_token = bool(
+        os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET")
+    )
+    try:
+        config = modal.config.Config()
+        has_local_profile = bool(config.get("token_id") and config.get("token_secret"))
+    except Exception:
+        has_local_profile = False
+    if not (has_environment_token or has_local_profile):
+        raise SystemExit("authentification Modal absente ; lancez `modal token new --verify`")
+    certificate = pathlib.Path(
+        os.environ.get("FLUXO_MODAL_CERTIFICATE")
+        or HERE.parent / "data" / "polyglot_runtime_certificate.json"
+    )
+    certificate.unlink(missing_ok=True)
     app = modal.App.lookup("fluxo-polyglot-runtime", create_if_missing=True)
     image = modal.Image.from_dockerfile(
-        HERE / "Dockerfile.polyglot", context_dir=HERE.parent,
+        HERE / "Dockerfile.polyglot", context_dir=HERE.parent, add_python="3.12",
     )
     with modal.enable_output():
         image.build(app=app).publish(image_name)

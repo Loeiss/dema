@@ -12,10 +12,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        ca-certificates python3 nodejs node-typescript rustc golang-go \
-       gcc g++ openjdk-21-jdk-headless \
+       gcc g++ openjdk-21-jdk-headless util-linux \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 runner
+    && useradd --create-home --uid 10001 runner \
+    && mkdir -p /opt/fluxo/go-cache \
+    && GOCACHE=/opt/fluxo/go-cache GOMAXPROCS=2 go install std \
+    && chown -R runner:runner /opt/fluxo/go-cache
 
-USER runner
+COPY deploy/polyglot_runner.py /opt/fluxo/polyglot_runner.py
+
 WORKDIR /tmp
 CMD ["sleep", "3600"]

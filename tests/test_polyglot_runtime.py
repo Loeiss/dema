@@ -90,6 +90,7 @@ def test_private_fresh_certificate_is_required(tmp_path) -> None:
     certificate_path.write_text(json.dumps({
         "image": image,
         "issued_at": int(time.time()),
+        "identity_unprivileged": True,
         "network_blocked": True,
         "memory_bounded": True,
         "cpu_bounded": True,
@@ -109,6 +110,14 @@ def test_modal_backend_is_unavailable_without_tokens_or_sdk(tmp_path) -> None:
         env={"FLUXO_MODAL_IMAGE": "fluxo-polyglot:v1"}, root=tmp_path
     )
     assert backend.certified() is False
+
+
+def test_modal_commands_always_drop_root() -> None:
+    command = ModalSandboxBackend._as_runner(("python3", "/tmp/main.py"))
+    assert command[:5] == (
+        "setpriv", "--reuid=10001", "--regid=10001", "--init-groups", "--",
+    )
+    assert command[-2:] == ("python3", "/tmp/main.py")
 
 
 def test_execution_router_can_run_only_certified_pure_code() -> None:
