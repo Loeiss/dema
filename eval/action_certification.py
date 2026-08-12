@@ -133,6 +133,10 @@ def main() -> int:
     parser.add_argument("--candidates", type=pathlib.Path,
                         default=ROOT / "data/managed_action_candidates.json")
     parser.add_argument("--managed", type=pathlib.Path, required=True)
+    parser.add_argument(
+        "--certification-db", type=pathlib.Path,
+        help="File tenant queue DB to close after the real read succeeds",
+    )
     parser.add_argument("--approve-read-only", action="store_true")
     args = parser.parse_args()
     if not args.approve_read_only:
@@ -143,12 +147,28 @@ def main() -> int:
     import sys
     sys.path.insert(0, str(ROOT / "site"))
     from integrations.composio import ComposioProvider
+    queue = None
+    if args.certification_db is not None:
+        from action_certification_store import ActionCertificationStore
+        queue = ActionCertificationStore({
+            "FLUXO_ACTION_CERTIFICATION_DB": str(args.certification_db),
+        })
+        queued = queue.list(args.workspace_id, candidate_ids={args.candidate_id})
+        if len(queued) != 1 or queued[0]["state"] not in {
+            "needs_read_fixture", "certification_failed",
+        }:
+            raise SystemExit("demande de certification absente de la file tenant")
     result = certify_read(
         workspace_id=args.workspace_id, candidate_id=args.candidate_id,
         operation=args.operation, inputs=fixture,
         candidates_path=args.candidates, managed_path=args.managed,
         provider_factory=lambda catalog: ComposioProvider.from_env(catalog=catalog),
     )
+    if queue is not None:
+        queue.finish(
+            args.workspace_id, args.candidate_id, certified=True,
+            operation=args.operation, output_shape=result["output_shape"],
+        )
     print(json.dumps(result, ensure_ascii=False))
     return 0
 

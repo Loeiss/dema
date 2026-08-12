@@ -27,6 +27,12 @@ un manifeste et une fixture en mode `0600`. Elle n'affiche ni ne persiste la
 réponse métier ; seul le type de sortie et le contrat métadonnées sont gardés.
 Elle refuse toutes les écritures et actions destructives.
 
+Quand la lecture provient de la file tenant créée par le planner, passer aussi
+`--certification-db data/fluxo_action_certification.sqlite3`. La commande vérifie
+que la demande appartient bien au workspace avant l'appel, puis ferme la ligne
+avec l'opération certifiée, la forme de sortie et la date. Aucune fixture ni
+sortie fournisseur n'entre dans cette base.
+
 Le banc représentatif s'exécute avec :
 
 ```bash
