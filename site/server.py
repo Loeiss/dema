@@ -586,12 +586,10 @@ def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
 def _legacy_n8n_fallback_enabled() -> bool:
     """Keep legacy n8n builds behind an explicit, removable migration switch.
 
-    Existing installations retain their historical behaviour for now. New Fluxo
-    deployments can set ``FLUXO_LEGACY_N8N_FALLBACK=false`` and fail honestly when
-    the direct runtime cannot yet compile a request, instead of silently creating
-    a different n8n product.
+    Direct Fluxo execution is the default. An existing installation must opt in
+    explicitly when it still needs the historical n8n builder during migration.
     """
-    return str(os.environ.get("FLUXO_LEGACY_N8N_FALLBACK", "true")).strip().lower() \
+    return str(os.environ.get("FLUXO_LEGACY_N8N_FALLBACK", "false")).strip().lower() \
         in {"1", "true", "yes", "on"}
 
 
@@ -11374,10 +11372,34 @@ def _require_live_n8n_key() -> None:
         )
 
 
+def _require_delivery_runtime() -> str:
+    """Fail closed unless one explicitly selected delivery path is usable.
+
+    n8n is validated only for legacy deployments which opted into that fallback.
+    New deployments require a reviewed managed-action catalog and at least one
+    configured managed provider; they never need a customer-visible n8n account.
+    """
+    if _legacy_n8n_fallback_enabled():
+        _require_live_n8n_key()
+        return "legacy_n8n"
+    if len(_managed_action_catalog()) == 0:
+        raise SystemExit(
+            "Runtime Fluxo direct indisponible : manifeste d'actions certifiées absent. "
+            "Configurez FLUXO_MANAGED_ACTION_CATALOG ou activez explicitement le "
+            "fallback n8n historique."
+        )
+    if not _managed_runtime_providers():
+        raise SystemExit(
+            "Runtime Fluxo direct indisponible : aucun provider managé certifié. "
+            "Configurez Composio/OOMOL (et Modal pour le code) avant le démarrage."
+        )
+    return "managed"
+
+
 if __name__ == "__main__":
     if not os.environ.get("OPENROUTER_API_KEY"):
         raise SystemExit("OPENROUTER_API_KEY absent : créez un fichier .env avant le démarrage.")
-    _require_live_n8n_key()
+    _require_delivery_runtime()
     port = int(os.environ.get("FLUXO_PORT", "8800"))
     # 127.0.0.1 par défaut : en production on reste DERRIÈRE nginx (jamais exposé en direct).
     # Mettre FLUXO_HOST=0.0.0.0 seulement si vraiment nécessaire (déconseillé).
