@@ -707,6 +707,29 @@ class AutomationStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def delete_draft_graph(self, workspace_id: str, graph_id: str) -> bool:
+        """Delete only an owned draft graph during an incomplete publication.
+
+        Active or previously executed graphs are never eligible for compensation.
+        """
+        workspace = _opaque(workspace_id, "workspace_id")
+        identifier = _opaque(graph_id, "graph_id")
+        with self._connect() as database:
+            database.execute("BEGIN IMMEDIATE")
+            runs = database.execute(
+                "SELECT 1 FROM managed_graph_runs WHERE graph_id=? LIMIT 1",
+                (identifier,),
+            ).fetchone()
+            if runs is not None:
+                database.execute("ROLLBACK")
+                return False
+            cursor = database.execute(
+                "DELETE FROM managed_graphs WHERE id=? AND workspace_id=? AND state='draft'",
+                (identifier, workspace),
+            )
+            database.execute("COMMIT")
+            return cursor.rowcount == 1
+
     def graph_automation(self, workspace_id: str, graph_id: str) -> Any:
         """Decrypt one tenant-owned immutable graph for an internal compiler."""
         try:

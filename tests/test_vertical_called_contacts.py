@@ -21,7 +21,9 @@ from eval.vertical_called_contacts import (EXTRACT_CALL_IDS_SOURCE,  # noqa: E40
                                             EXTRACT_CONTACT_IDS_SOURCE,
                                             NORMALIZE_CONTACTS_SOURCE,
                                             build_called_contacts_plan,
+                                            called_contacts_mini_software_spec,
                                             detects_called_contacts_vertical)
+from eval.mini_software import MiniSoftwareSpec, compile_mini_software  # noqa: E402
 from managed_runtime import ManagedRuntimeWorker, StoreIdempotencyLedger  # noqa: E402
 
 
@@ -168,6 +170,14 @@ def test_recipe_rebuilds_exact_certified_dataflow(tmp_path):
     assert plan.logical.steps[0].inputs["filterGroups"][0]["filters"][0] == {
         "propertyName": "hs_call_status", "operator": "EQ", "value": "COMPLETED",
     }
+
+
+def test_called_contacts_dashboard_binds_to_normalized_read_output(tmp_path):
+    automation = _compile(tmp_path, "workspace-a")
+    spec = MiniSoftwareSpec.from_dict(called_contacts_mini_software_spec(REQUEST))
+    compiled = compile_mini_software(spec, automation)
+    assert compiled["tables"][0]["source_step"] == "normalize_contacts"
+    assert compiled["tables"][0]["source_path"] == ["rows"]
 
 
 def test_intake_collects_only_the_two_customer_owned_values():

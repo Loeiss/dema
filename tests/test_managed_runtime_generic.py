@@ -319,6 +319,21 @@ def test_graph_store_worker_leases_recovers_and_persists_no_raw_output(tmp_path)
     assert created["state"] == "active"
 
 
+def test_graph_publication_compensation_deletes_only_owned_unrun_drafts(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: 1_000)
+    draft = store.create_graph("workspace-a", "Brouillon", _read_graph(), activate=False)
+    assert store.delete_draft_graph("workspace-b", draft["id"]) is False
+    assert store.delete_draft_graph("workspace-a", draft["id"]) is True
+    assert store.list_graphs("workspace-a") == []
+
+    active = store.create_graph("workspace-a", "Active", _read_graph(), activate=True)
+    assert store.delete_draft_graph("workspace-a", active["id"]) is False
+    assert store.list_graphs("workspace-a")[0]["id"] == active["id"]
+
+
 def test_graph_repair_queue_is_tenant_scoped_and_idempotent_per_run(tmp_path):
     store = AutomationStore({
         "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),

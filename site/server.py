@@ -157,11 +157,13 @@ from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       parse_capability_selection,
                                       parse_candidate_selection)
 from vertical_called_contacts import (build_called_contacts_plan,  # noqa: E402
+                                      called_contacts_mini_software_spec,
                                       called_contacts_required_operations,
                                       called_contacts_planner_instruction,
                                       detects_called_contacts_vertical)
 from vertical_email_journal import (build_email_journal_plan,  # noqa: E402
                                     detects_email_journal_vertical,
+                                    email_journal_mini_software_spec,
                                     email_journal_required_operations,
                                     email_journal_planner_instruction)
 from vertical_common_managed import (build_common_vertical_plan,  # noqa: E402
@@ -530,14 +532,26 @@ def _compile_and_sandbox_managed_plan(
         workspace_id, planned.name, automation, activate=False,
     )
     mini_app = None
-    mini_spec = common_vertical_mini_software_spec(request_text)
+    mini_spec = (
+        called_contacts_mini_software_spec(request_text)
+        or email_journal_mini_software_spec(request_text)
+        or common_vertical_mini_software_spec(request_text)
+    )
     if mini_spec is not None:
-        compiled_app = compile_mini_software(
-            MiniSoftwareSpec.from_dict(mini_spec), automation,
-        )
-        mini_app = _mini_software_store().publish(
-            workspace_id, str(created["id"]), compiled_app,
-        )
+        try:
+            compiled_app = compile_mini_software(
+                MiniSoftwareSpec.from_dict(mini_spec), automation,
+            )
+            mini_app = _mini_software_store().publish(
+                workspace_id, str(created["id"]), compiled_app,
+            )
+        except Exception:
+            # Compensate the graph insert so a dashboard storage incident cannot
+            # leave a deliverable-looking orphan behind.
+            _automation_store().delete_draft_graph(
+                workspace_id, str(created["id"]),
+            )
+            raise
     operations = [step.operation for step in planned.logical.steps]
     response = {
         "automation": created,

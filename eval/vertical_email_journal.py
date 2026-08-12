@@ -58,14 +58,49 @@ for message in messages[:100]:
     preview = message.get("preview")
     preview_text = preview.get("body") if isinstance(preview, dict) else preview
     labels = message.get("labelIds")
-    rows.append([
-        identifier, str(message.get("messageTimestamp") or "")[:160],
-        str(message.get("sender") or "")[:320], str(message.get("to") or "")[:320],
-        str(message.get("subject") or "")[:500], str(preview_text or "")[:1000],
-        ",".join(str(value)[:80] for value in labels[:20]) if isinstance(labels, list) else "",
-    ])
-print(json.dumps({"headers": headers, "sheet_rows": rows, "count": len(rows)}, ensure_ascii=False))
+    rows.append({
+        "message_id": identifier,
+        "timestamp": str(message.get("messageTimestamp") or "")[:160],
+        "sender": str(message.get("sender") or "")[:320],
+        "recipient": str(message.get("to") or "")[:320],
+        "subject": str(message.get("subject") or "")[:500],
+        "preview": str(preview_text or "")[:1000],
+        "labels": ",".join(str(value)[:80] for value in labels[:20]) if isinstance(labels, list) else "",
+    })
+sheet_rows = [[row.get(key) for key in headers] for row in rows]
+print(json.dumps({"headers": headers, "rows": rows, "sheet_rows": sheet_rows,
+                  "count": len(rows)}, ensure_ascii=False))
 '''
+
+
+def email_journal_mini_software_spec(text: str) -> dict[str, Any] | None:
+    """Return the server-owned dashboard for the certified email journal."""
+    if not detects_email_journal_vertical(text):
+        return None
+    return {
+        "name": "Journal des e-mails Gmail",
+        "tables": [{
+            "table_id": "emails", "label": "E-mails journalisés",
+            "source_step": "normalize_messages", "source_path": ["rows"],
+            "primary_key": "message_id",
+            "columns": [
+                {"key": "message_id", "label": "ID message", "type": "string"},
+                {"key": "timestamp", "label": "Date", "type": "datetime"},
+                {"key": "sender", "label": "Expéditeur", "type": "string"},
+                {"key": "recipient", "label": "Destinataire", "type": "string"},
+                {"key": "subject", "label": "Objet", "type": "string"},
+                {"key": "preview", "label": "Aperçu", "type": "string"},
+                {"key": "labels", "label": "Libellés", "type": "string"},
+            ],
+        }],
+        "views": [
+            {"view_id": "email_count", "label": "E-mails suivis", "type": "metric",
+             "table_id": "emails", "fields": ["message_id"], "aggregation": "count"},
+            {"view_id": "email_table", "label": "Journal", "type": "table",
+             "table_id": "emails",
+             "fields": ["timestamp", "sender", "recipient", "subject", "labels"]},
+        ],
+    }
 
 
 def detects_email_journal_vertical(text: str) -> bool:

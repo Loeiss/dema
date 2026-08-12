@@ -16,7 +16,9 @@ from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E
 from eval.vertical_email_journal import (EXTRACT_MESSAGE_IDS_SOURCE,  # noqa: E402
                                          NORMALIZE_MESSAGES_SOURCE,
                                          build_email_journal_plan,
-                                         detects_email_journal_vertical)
+                                         detects_email_journal_vertical,
+                                         email_journal_mini_software_spec)
+from eval.mini_software import MiniSoftwareSpec, compile_mini_software  # noqa: E402
 
 
 REQUEST = (
@@ -110,6 +112,23 @@ def test_sandbox_reads_each_message_and_captures_sheet_write(tmp_path):
     assert [call[0] for call in provider.calls] == [
         "gmail.list_messages", "gmail.fetch_message", "gmail.fetch_message",
     ]
+    normalized = Code().execute_code(
+        "workspace-a", "python", "1.0.0", NORMALIZE_MESSAGES_SOURCE.strip(),
+        {"messages": [Provider().execute_action(
+            "workspace-a", "gmail.fetch_message", "1", "gmail-owned",
+            {"message_id": "m1"},
+        )]},
+    )
+    assert normalized["rows"][0]["message_id"] == "m1"
+    assert normalized["sheet_rows"][0][0] == "m1"
+
+
+def test_email_journal_dashboard_binds_to_normalized_read_output(tmp_path):
+    _, automation = _automation(tmp_path)
+    spec = MiniSoftwareSpec.from_dict(email_journal_mini_software_spec(REQUEST))
+    compiled = compile_mini_software(spec, automation)
+    assert compiled["tables"][0]["source_step"] == "normalize_messages"
+    assert compiled["tables"][0]["source_path"] == ["rows"]
 
 
 def test_empty_mailbox_is_success_without_write(tmp_path):

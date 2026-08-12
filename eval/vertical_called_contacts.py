@@ -45,6 +45,35 @@ def called_contacts_required_operations() -> tuple[str, ...]:
     )
 
 
+def called_contacts_mini_software_spec(text: str) -> dict[str, Any] | None:
+    """Return the server-owned dashboard for the certified contacts workflow."""
+    if not detects_called_contacts_vertical(text):
+        return None
+    return {
+        "name": "Suivi des contacts appelés HubSpot",
+        "tables": [{
+            "table_id": "contacts", "label": "Contacts appelés",
+            "source_step": "normalize_contacts", "source_path": ["rows"],
+            "primary_key": "contact_id",
+            "columns": [
+                {"key": "contact_id", "label": "ID contact", "type": "string"},
+                {"key": "name", "label": "Nom", "type": "string"},
+                {"key": "email", "label": "E-mail", "type": "string"},
+                {"key": "phone", "label": "Téléphone", "type": "string"},
+                {"key": "call_status", "label": "Statut d'appel", "type": "string"},
+                {"key": "last_modified", "label": "Dernière modification", "type": "datetime"},
+            ],
+        }],
+        "views": [
+            {"view_id": "contact_count", "label": "Contacts suivis", "type": "metric",
+             "table_id": "contacts", "fields": ["contact_id"], "aggregation": "count"},
+            {"view_id": "contact_table", "label": "Contacts appelés", "type": "table",
+             "table_id": "contacts",
+             "fields": ["name", "email", "phone", "call_status", "last_modified"]},
+        ],
+    }
+
+
 # Pure adapter-owned transformation. It accepts the bounded range of shapes
 # returned by Composio without storing or logging the raw provider response.
 NORMALIZE_CONTACTS_SOURCE = r'''import json, sys
