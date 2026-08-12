@@ -29,8 +29,10 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SITE = pathlib.Path(__file__).parent
-EVAL = SITE.parent / "eval"
-DATA = SITE.parent / "data"
+ROOT = SITE.parent
+EVAL = ROOT / "eval"
+DATA = ROOT / "data"
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(EVAL))
 sys.path.insert(0, str(SITE))
 
