@@ -398,11 +398,16 @@ def test_graph_repair_queue_is_tenant_scoped_and_idempotent_per_run(tmp_path):
     assert claimed is not None
     first = store.enqueue_graph_repair(
         "workspace-a", created["id"], claimed["run_id"], "dataflow",
+        step_id="read", error_category="invalid_reference",
     )
     second = store.enqueue_graph_repair(
         "workspace-a", created["id"], claimed["run_id"], "dataflow",
     )
     assert first == second
+    queued = store.claim_graph_repair()
+    assert queued is not None
+    assert queued["step_id"] == "read"
+    assert queued["error_category"] == "invalid_reference"
     try:
         store.enqueue_graph_repair(
             "workspace-b", created["id"], claimed["run_id"], "dataflow",
@@ -439,6 +444,32 @@ def test_repair_worker_claims_validates_and_publishes_atomically(tmp_path):
             "SELECT state FROM managed_graph_repairs WHERE id=?", (repair_id,),
         ).fetchone()[0]
     assert state == "resolved"
+    dashboard = store.graph_dashboard("workspace-a", graph["id"])
+    assert dashboard["repairs"] == {
+        "queued": 0, "processing": 0, "resolved": 1, "failed": 0,
+    }
+    assert dashboard["repairs_pending"] == 0
+    assert dashboard["last_repair_at"] == 1_000
+
+
+def test_graph_dashboard_reports_failed_repairs_without_error_payloads(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: 1_000)
+    graph = store.create_graph("workspace-a", "Lecture", _read_graph(), activate=True)
+    claimed = store.claim_due_graph()
+    repair_id = store.enqueue_graph_repair(
+        "workspace-a", graph["id"], claimed["run_id"], "logic",
+        step_id="read", error_category="provider_rate_limit",
+    )
+    assert store.claim_graph_repair()["repair_id"] == repair_id
+    store.finish_graph_repair(repair_id, resolved=False)
+    dashboard = store.graph_dashboard("workspace-a", graph["id"])
+    assert dashboard["repairs"] == {
+        "queued": 0, "processing": 0, "resolved": 0, "failed": 1,
+    }
+    assert "provider_rate_limit" not in json.dumps(dashboard)
 
 
 def test_repair_worker_rejects_a_noop_even_if_validator_accepts(tmp_path):

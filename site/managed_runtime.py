@@ -120,9 +120,11 @@ class ManagedRuntimeWorker:
                     pause=lambda _reason: self.store.set_graph_state(
                         claimed["workspace_id"], claimed["graph_id"], "paused",
                     ),
-                    enqueue_repair=lambda repair_class: self.store.enqueue_graph_repair(
+                    enqueue_repair=lambda repair_class, step_id=row.step_id,
+                            error_category=row.error_category: self.store.enqueue_graph_repair(
                         claimed["workspace_id"], claimed["graph_id"],
-                        claimed["run_id"], repair_class,
+                        claimed["run_id"], repair_class, step_id=step_id,
+                        error_category=error_category,
                     ),
                     # Alerts are emitted through lifecycle telemetry for now;
                     # provider-specific notification is a separate adapter.

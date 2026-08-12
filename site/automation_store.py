@@ -221,6 +221,8 @@ class AutomationStore:
                   workspace_id TEXT NOT NULL,
                   run_id TEXT NOT NULL,
                   repair_class TEXT,
+                  step_id TEXT,
+                  error_category TEXT,
                   state TEXT NOT NULL CHECK(state IN ('queued','processing','resolved','failed')),
                   created_at INTEGER NOT NULL,
                   updated_at INTEGER NOT NULL,
@@ -262,6 +264,19 @@ class AutomationStore:
             if "trigger_kind" not in graph_columns:
                 database.execute(
                     "ALTER TABLE managed_graphs ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'schedule'"
+                )
+            repair_columns = {
+                str(row[1]) for row in database.execute(
+                    "PRAGMA table_info(managed_graph_repairs)"
+                )
+            }
+            if "step_id" not in repair_columns:
+                database.execute(
+                    "ALTER TABLE managed_graph_repairs ADD COLUMN step_id TEXT"
+                )
+            if "error_category" not in repair_columns:
+                database.execute(
+                    "ALTER TABLE managed_graph_repairs ADD COLUMN error_category TEXT"
                 )
         finally:
             database.close()
@@ -939,17 +954,28 @@ class AutomationStore:
                    FROM managed_graph_runs WHERE graph_id=? AND workspace_id=?""",
                 (graph, workspace),
             ).fetchone()
-            queued = int(database.execute(
-                """SELECT COUNT(*) FROM managed_graph_repairs
-                   WHERE graph_id=? AND workspace_id=? AND state IN ('queued','processing')""",
-                (graph, workspace),
-            ).fetchone()[0])
+            repair_rows = database.execute(
+                """SELECT state,COUNT(*) AS count,MAX(updated_at) AS latest_at
+                   FROM managed_graph_repairs WHERE graph_id=? AND workspace_id=?
+                   GROUP BY state""", (graph, workspace),
+            ).fetchall()
+            repair_counts = {
+                "queued": 0, "processing": 0, "resolved": 0, "failed": 0,
+            }
+            repair_latest_at = None
+            for repair_row in repair_rows:
+                repair_counts[str(repair_row["state"])] = int(repair_row["count"] or 0)
+                latest_at = int(repair_row["latest_at"] or 0) or None
+                if latest_at is not None:
+                    repair_latest_at = max(repair_latest_at or 0, latest_at)
         return {
             "state": str(owner["state"]), "next_run_at": int(owner["next_run_at"]),
             "runs": int(row["total"] or 0), "succeeded": int(row["succeeded"] or 0),
             "failed": int(row["failed"] or 0),
             "last_finished_at": int(row["last_finished_at"] or 0) or None,
-            "repairs_pending": queued,
+            "repairs_pending": repair_counts["queued"] + repair_counts["processing"],
+            "repairs": repair_counts,
+            "last_repair_at": repair_latest_at,
         }
 
     def claim_due_graph(self, *, lease_seconds: int = 300) -> dict[str, Any] | None:
@@ -1181,7 +1207,8 @@ class AutomationStore:
 
     def enqueue_graph_repair(
         self, workspace_id: str, graph_id: str, run_id: str,
-        repair_class: str | None,
+        repair_class: str | None, *, step_id: str | None = None,
+        error_category: str | None = None,
     ) -> str:
         """Queue one engine repair without storing errors, outputs or customer data."""
         workspace = _opaque(workspace_id, "workspace_id")
@@ -1190,15 +1217,20 @@ class AutomationStore:
         category = str(repair_class or "unknown").strip()[:80]
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", category):
             category = "unknown"
+        step = _opaque(step_id, "step_id") if step_id is not None else None
+        error = str(error_category or category).strip()[:80]
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", error):
+            error = "unknown"
         identifier = str(uuid.uuid4())
         now = int(self._clock())
         with self._connect() as database:
             database.execute(
                 """INSERT OR IGNORE INTO managed_graph_repairs(
-                     id,graph_id,workspace_id,run_id,repair_class,state,created_at,updated_at)
-                   SELECT ?,g.id,g.workspace_id,?,?, 'queued',?,?
+                     id,graph_id,workspace_id,run_id,repair_class,step_id,error_category,
+                     state,created_at,updated_at)
+                   SELECT ?,g.id,g.workspace_id,?,?,?,?, 'queued',?,?
                    FROM managed_graphs g WHERE g.id=? AND g.workspace_id=?""",
-                (identifier, run, category, now, now, graph, workspace),
+                (identifier, run, category, step, error, now, now, graph, workspace),
             )
             row = database.execute(
                 """SELECT id FROM managed_graph_repairs
@@ -1240,6 +1272,8 @@ class AutomationStore:
                 "repair_id": str(row["id"]), "graph_id": str(row["graph_id"]),
                 "workspace_id": str(row["workspace_id"]),
                 "repair_class": str(row["repair_class"] or "unknown"),
+                "step_id": str(row["step_id"] or "") or None,
+                "error_category": str(row["error_category"] or "unknown"),
                 "automation": AutomationIR.from_dict(payload["ir"]),
             }
         except Exception:
