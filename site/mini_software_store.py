@@ -294,3 +294,50 @@ class MiniSoftwareStore:
             return [self._decrypt(str(row["row_ciphertext"])) for row in rows]
         finally:
             database.close()
+
+    def render_view(
+        self, workspace_id: str, app_id: str, view_id: str,
+        *, limit: int = 200,
+    ) -> dict[str, Any]:
+        """Render one generic view from its strict manifest, without executable code."""
+        workspace, app = _opaque(workspace_id, "workspace_id"), _opaque(app_id, "app_id")
+        view_name = str(view_id or "")
+        if not _IDENTIFIER.fullmatch(view_name):
+            raise MiniSoftwareStoreError("view_id invalide")
+        database = self._connect()
+        try:
+            manifest = self._manifest(database, workspace, app)
+        finally:
+            database.close()
+        view = next((item for item in manifest["views"] if item["view_id"] == view_name), None)
+        if view is None:
+            raise MiniSoftwareStoreError("vue inconnue")
+        rows = self.read_table(workspace, app, view["table_id"], limit=limit)
+        fields = list(view["fields"])
+        if view["type"] == "table":
+            return {
+                "view_id": view_name, "type": "table", "label": view["label"],
+                "fields": fields,
+                "rows": [{field: row.get(field) for field in fields} for row in rows],
+            }
+        values = [row.get(fields[-1]) for row in rows]
+        aggregation = view["aggregation"]
+        if aggregation == "count":
+            value: int | float | None = len(rows)
+        else:
+            numeric = [item for item in values
+                       if isinstance(item, (int, float)) and not isinstance(item, bool)]
+            if not numeric:
+                value = None
+            elif aggregation == "sum":
+                value = sum(numeric)
+            elif aggregation == "average":
+                value = sum(numeric) / len(numeric)
+            elif aggregation == "minimum":
+                value = min(numeric)
+            else:
+                value = max(numeric)
+        return {
+            "view_id": view_name, "type": view["type"], "label": view["label"],
+            "fields": fields, "aggregation": aggregation, "value": value,
+        }

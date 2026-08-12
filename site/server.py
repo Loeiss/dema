@@ -184,6 +184,10 @@ from integrations.managed_auth import (PILOT_APPS, PROVIDERS, canonical_app, com
                                        provider_name, public_account,
                                        safe_connect_link)
 from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E402
+from mini_software_store import (MiniSoftwareStore,  # noqa: E402
+                                 MiniSoftwareStoreError)
+from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
+                           compile_mini_software)
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
                                ManagedRuntimeError, PipedreamRuntimeWorker)
 from managed_runtime import ManagedRuntimeWorker  # noqa: E402
@@ -196,6 +200,7 @@ _PIPEDREAM_PROVIDER: PipedreamProvider | None = None
 _COMPOSIO_PROVIDER: ComposioProvider | None = None
 _OOMOL_PROVIDER: OOMOLProvider | None = None
 _AUTOMATION_STORE: AutomationStore | None = None
+_MINI_SOFTWARE_STORE: MiniSoftwareStore | None = None
 _PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
 _MANAGED_RUNTIME_WORKER: ManagedRuntimeWorker | None = None
 _MANAGED_ACTION_CATALOG: ManagedActionCatalog | None = None
@@ -295,6 +300,14 @@ def _automation_store() -> AutomationStore:
     if _AUTOMATION_STORE is None:
         _AUTOMATION_STORE = AutomationStore()
     return _AUTOMATION_STORE
+
+
+def _mini_software_store() -> MiniSoftwareStore:
+    """Return the encrypted process-local mini-software projection store."""
+    global _MINI_SOFTWARE_STORE
+    if _MINI_SOFTWARE_STORE is None:
+        _MINI_SOFTWARE_STORE = MiniSoftwareStore()
+    return _MINI_SOFTWARE_STORE
 
 
 def _managed_action_catalog() -> ManagedActionCatalog:
@@ -10426,6 +10439,45 @@ class H(BaseHTTPRequestHandler):
                     return
                 self._send({"ok": True, "automation": updated},
                            headers={"Cache-Control": "no-store"})
+            elif p == "/api/mini-software/publish":
+                try:
+                    graph_id = str(body.get("automation_id") or "")
+                    automation = _automation_store().graph_automation(
+                        session["workspace_id"], graph_id,
+                    )
+                    spec = MiniSoftwareSpec.from_dict(body.get("spec") or {})
+                    compiled = compile_mini_software(spec, automation)
+                    app = _mini_software_store().publish(
+                        session["workspace_id"], graph_id, compiled,
+                    )
+                except LookupError:
+                    self._send({"ok": False, "error": "automatisation introuvable"}, code=404,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                except (AutomationStoreError, MiniSoftwareError, MiniSoftwareStoreError):
+                    self._send({"ok": False, "error": "mini-logiciel non certifiable"}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "app": app}, headers={"Cache-Control": "no-store"})
+            elif p == "/api/mini-software/list":
+                try:
+                    apps = _mini_software_store().list_apps(session["workspace_id"])
+                except MiniSoftwareStoreError:
+                    self._send({"ok": False, "error": "stockage indisponible"}, code=503,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "apps": apps}, headers={"Cache-Control": "no-store"})
+            elif p == "/api/mini-software/view":
+                try:
+                    view = _mini_software_store().render_view(
+                        session["workspace_id"], str(body.get("app_id") or ""),
+                        str(body.get("view_id") or ""),
+                    )
+                except MiniSoftwareStoreError:
+                    self._send({"ok": False, "error": "vue introuvable"}, code=404,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "view": view}, headers={"Cache-Control": "no-store"})
             elif p == "/api/managed-n8n-status":
                 self._send(managed_n8n_public_status(session["workspace_id"]))
             elif p == "/api/oauth/google/sync-n8n":

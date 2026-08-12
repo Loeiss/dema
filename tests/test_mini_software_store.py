@@ -99,3 +99,12 @@ def test_database_contains_no_business_plaintext(tmp_path):
     raw = (tmp_path / "mini.sqlite3").read_bytes()
     assert b"sensitive-contact" not in raw
     assert (tmp_path / "mini.sqlite3").stat().st_mode & 0o777 == 0o600
+
+
+def test_generic_renderer_exposes_only_declared_fields(tmp_path):
+    store = MiniSoftwareStore(_env(tmp_path))
+    app_id = store.publish("workspace-a", "graph-a", _compiled())["app_id"]
+    store.upsert_rows("workspace-a", app_id, "contacts", [_row()])
+    rendered = store.render_view("workspace-a", app_id, "contacts_table")
+    assert rendered["rows"] == [{"contact_id": "contact-1", "score": 10}]
+    assert "qualified" not in rendered["rows"][0]

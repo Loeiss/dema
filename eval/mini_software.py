@@ -172,8 +172,16 @@ class MiniSoftwareSpec:
 
 def compile_mini_software(spec: MiniSoftwareSpec, automation: AutomationIR) -> dict[str, Any]:
     """Bind a declarative app to safe read outputs of one immutable graph."""
-    if not isinstance(spec, MiniSoftwareSpec) or not isinstance(automation, AutomationIR):
+    if not isinstance(spec, MiniSoftwareSpec):
         raise MiniSoftwareError("types de compilation invalides")
+    if not isinstance(automation, AutomationIR):
+        # The standalone server imports eval modules both as top-level modules
+        # and through ``eval``. Rebuild across that boundary through the strict
+        # parser instead of trusting duck typing.
+        try:
+            automation = AutomationIR.from_dict(automation.to_dict())
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise MiniSoftwareError("types de compilation invalides") from exc
     steps = {step.step_id: step for step in automation.steps}
     for table in spec.tables:
         source = steps.get(table.source_step)

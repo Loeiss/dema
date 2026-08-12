@@ -707,6 +707,27 @@ class AutomationStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def graph_automation(self, workspace_id: str, graph_id: str) -> Any:
+        """Decrypt one tenant-owned immutable graph for an internal compiler."""
+        try:
+            from eval.automation_ir import AutomationIR
+        except ImportError:  # pragma: no cover
+            from automation_ir import AutomationIR
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(graph_id, "graph_id")
+        with self._connect() as database:
+            row = database.execute(
+                "SELECT ir_ciphertext FROM managed_graphs WHERE id=? AND workspace_id=?",
+                (graph, workspace),
+            ).fetchone()
+        if row is None:
+            raise LookupError("automatisation introuvable")
+        payload = self._decrypt(str(row["ir_ciphertext"]))
+        try:
+            return AutomationIR.from_dict(payload["ir"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AutomationStoreError("IR chiffrée invalide") from exc
+
     def set_graph_state(self, workspace_id: str, graph_id: str, state: str) -> dict[str, Any]:
         """Activate or pause one tenant-owned graph."""
         workspace = _opaque(workspace_id, "workspace_id")
