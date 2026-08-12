@@ -74,5 +74,64 @@
     "allowed_inputs": ["bcc", "body", "cc", "extra_recipients", "from_email", "is_html", "recipient_email", "subject", "user_id"],
     "required_inputs": ["body", "recipient_email", "subject"],
     "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "hubspot.update_contact", "app": "hubspot",
+    "component_key": "hubspot.update_contact", "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_UPDATE_CONTACT", "provider_version": "20260721_00",
+    "effect": "write", "allowed_inputs": ["contactId", "custom_properties", "properties"],
+    "required_inputs": ["contactId"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "gmail.list_messages", "app": "gmail",
+    "component_key": "gmail.list_messages", "component_version": "1.0.0",
+    "provider_action": "GMAIL_LIST_MESSAGES", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["include_spam_trash", "label_ids", "max_results", "page_token", "q", "user_id"],
+    "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "gmail.get_profile", "app": "gmail",
+    "component_key": "gmail.get_profile", "component_version": "1.0.0",
+    "provider_action": "GMAIL_GET_PROFILE", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["user_id"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.get_values", "app": "google_sheets",
+    "component_key": "google_sheets.get_values", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_VALUES_GET", "provider_version": "20260812_00",
+    "effect": "read", "allowed_inputs": ["date_time_render_option", "end_row", "major_dimension", "range", "spreadsheet_id", "start_row", "value_render_option"],
+    "required_inputs": ["spreadsheet_id", "range"]
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.lookup_row", "app": "google_sheets",
+    "component_key": "google_sheets.lookup_row", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_LOOKUP_SPREADSHEET_ROW", "provider_version": "20260812_00",
+    "effect": "read", "allowed_inputs": ["case_sensitive", "date_time_render_option", "normalize_whitespace", "query", "range", "spreadsheet_id", "value_render_option"],
+    "required_inputs": ["spreadsheet_id", "query"]
+  },
+  {
+    "provider": "composio", "operation": "slack.list_channels", "app": "slack",
+    "component_key": "slack.list_channels", "component_version": "1.0.0",
+    "provider_action": "SLACK_LIST_ALL_CHANNELS", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["cursor", "exclude_archived", "limit", "team_id", "types"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "slack.send_message", "app": "slack",
+    "component_key": "slack.send_message", "component_version": "1.0.0",
+    "provider_action": "SLACK_SEND_MESSAGE", "provider_version": "20260721_00",
+    "effect": "write", "allowed_inputs": ["blocks", "channel", "fallback_text", "markdown_text", "reply_broadcast", "thread_ts", "unfurl_links", "unfurl_media"],
+    "required_inputs": ["channel"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "notion.search_pages", "app": "notion",
+    "component_key": "notion.search_pages", "component_version": "1.0.0",
+    "provider_action": "NOTION_SEARCH_NOTION_PAGE", "provider_version": "20260730_00",
+    "effect": "read", "allowed_inputs": ["direction", "filter_properties", "filter_property", "filter_value", "page_size", "query", "start_cursor", "timestamp"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "notion.get_page_markdown", "app": "notion",
+    "component_key": "notion.get_page_markdown", "component_version": "1.0.0",
+    "provider_action": "NOTION_GET_PAGE_MARKDOWN", "provider_version": "20260730_00",
+    "effect": "read", "allowed_inputs": ["include_transcript", "page_id"], "required_inputs": ["page_id"]
   }
 ]

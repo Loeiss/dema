@@ -64,6 +64,14 @@ Cette preuve certifie les trois contrats et la barrière `at_most_once`. Le
 routeur reste volontairement progressif : il ne prétend pas encore couvrir les
 milliers d'actions du catalogue.
 
+Le manifeste pilote contient désormais 15 contrats dont les slugs, versions et
+schémas d'entrée ont été revérifiés en direct auprès de Composio : recherches et
+lecture groupée HubSpot, mise à jour de contact, profil/liste/envoi Gmail,
+lecture/recherche/upsert Sheets, liste/envoi Slack et recherche/lecture Notion.
+Cela signifie « autorisé par le contrat Fluxo », pas « compte client disponible » :
+Slack et Notion restent inactivables dans un workspace qui ne les a pas connectés,
+et leurs écritures ne seront dites acceptées en production qu'après un test réel.
+
 La sémantique métier « contacts appelés » a ensuite été corrigée et vérifiée le
 même jour : HubSpot porte `hs_call_status` sur l'objet CRM `calls`, pas sur le
 contact. Le graphe certifié fait donc désormais :
