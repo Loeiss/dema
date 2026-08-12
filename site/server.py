@@ -429,6 +429,39 @@ def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None
             raise ManagedCatalogError("compte client absent")
 
 
+def _persist_managed_graph(
+    workspace_id: str, name: str, automation: AutomationIR,
+) -> dict[str, Any]:
+    """Persist a graph and atomically bind its reviewed event trigger when needed."""
+    created = _automation_store().create_graph(
+        workspace_id, name, automation, activate=False,
+    )
+    if automation.trigger.kind is not TriggerKind.EVENT:
+        return created
+    registered = None
+    try:
+        trigger_config = automation.trigger.config
+        registered = _composio_provider().create_trigger(
+            workspace_id, str(trigger_config["operation"]), trigger_config["config"],
+        )
+        _automation_store().bind_graph_trigger(
+            workspace_id, str(created["id"]), trigger_id=str(registered["id"]),
+            provider="composio", operation=str(registered["operation"]),
+            trigger_slug=str(registered["slug"]),
+        )
+        return created
+    except Exception:
+        if registered is not None:
+            try:
+                _composio_provider().delete_trigger(
+                    workspace_id, str(registered["id"]),
+                )
+            except Exception:  # noqa: BLE001 - cleanup remains best effort
+                pass
+        _automation_store().delete_draft_graph(workspace_id, str(created["id"]))
+        raise
+
+
 def _start_managed_runtime_worker() -> ManagedRuntimeWorker | None:
     """Start the generic worker only behind an explicit production gate."""
     global _MANAGED_RUNTIME_WORKER
@@ -542,9 +575,7 @@ def _compile_and_sandbox_managed_plan(
     ).execute(automation)
     if sandbox.status != "succeeded":
         raise ManagedPlannerError("test à blanc managé non concluant")
-    created = _automation_store().create_graph(
-        workspace_id, planned.name, automation, activate=False,
-    )
+    created = _persist_managed_graph(workspace_id, planned.name, automation)
     mini_app = None
     mini_spec = (
         called_contacts_mini_software_spec(request_text)
@@ -10556,40 +10587,18 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": True, "runs": runs},
                            headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/create":
-                created = None
                 try:
                     automation = AutomationIR.from_dict(body.get("automation") or {})
                     _validate_managed_graph(session["workspace_id"], automation)
-                    created = _automation_store().create_graph(
+                    created = _persist_managed_graph(
                         session["workspace_id"], str(body.get("name") or "Automatisation Fluxo"),
-                        automation, activate=False,
+                        automation,
                     )
-                    if automation.trigger.kind is TriggerKind.EVENT:
-                        trigger_config = automation.trigger.config
-                        registered = _composio_provider().create_trigger(
-                            session["workspace_id"],
-                            str(trigger_config["operation"]),
-                            trigger_config["config"],
-                        )
-                        _automation_store().bind_graph_trigger(
-                            session["workspace_id"], str(created["id"]),
-                            trigger_id=str(registered["id"]), provider="composio",
-                            operation=str(registered["operation"]),
-                            trigger_slug=str(registered["slug"]),
-                        )
                 except (ValueError, ManagedCatalogError, AutomationStoreError):
-                    if created is not None:
-                        _automation_store().delete_draft_graph(
-                            session["workspace_id"], str(created["id"]),
-                        )
                     self._send({"ok": False, "error": "automatisation managée non certifiée"},
                                code=400, headers={"Cache-Control": "no-store"})
                     return
                 except Exception:  # noqa: BLE001 - provider data stays private
-                    if created is not None:
-                        _automation_store().delete_draft_graph(
-                            session["workspace_id"], str(created["id"]),
-                        )
                     self._send({"ok": False, "error": "comptes requis indisponibles"},
                                code=409, headers={"Cache-Control": "no-store"})
                     return

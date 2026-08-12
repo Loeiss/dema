@@ -113,6 +113,43 @@ def test_logical_plan_is_locked_to_catalog_effect_component_and_version():
     assert send.account_ref is None
 
 
+def test_event_plan_is_locked_to_reviewed_trigger_catalog():
+    result = parse_logical_plan({
+        "applicable": True,
+        "name": "Journaliser les nouveaux mails",
+        "trigger": {
+            "kind": "event",
+            "config": {
+                "provider": "composio", "operation": "gmail.new_message",
+                "config": {"interval": 2, "query": "is:unread"},
+            },
+        },
+        "steps": [{
+            "step_id": "read", "operation": "crm.read",
+            "inputs": {"limit": 20}, "depends_on": [],
+        }],
+    }, _catalog(), "composio", build_id="build-event")
+    assert result is not None
+    assert result.trigger.kind.value == "event"
+    assert result.trigger.config["operation"] == "gmail.new_message"
+
+
+def test_event_plan_rejects_unknown_or_provider_authored_trigger():
+    for config in (
+        {"provider": "evil", "operation": "gmail.new_message", "config": {}},
+        {"provider": "composio", "operation": "gmail.anything", "config": {}},
+    ):
+        with pytest.raises(ManagedPlannerError):
+            parse_logical_plan({
+                "applicable": True, "name": "unsafe",
+                "trigger": {"kind": "event", "config": config},
+                "steps": [{
+                    "step_id": "read", "operation": "crm.read",
+                    "inputs": {"limit": 20}, "depends_on": [],
+                }],
+            }, _catalog(), "composio", build_id="build-event")
+
+
 @pytest.mark.parametrize("mutation", [
     {"provider": "evil"}, {"component_key": "evil"}, {"effect": "read"},
     {"account_ref": "foreign"}, {"unexpected": True},

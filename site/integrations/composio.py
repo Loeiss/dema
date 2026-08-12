@@ -363,6 +363,32 @@ class ComposioProvider:
             "slug": contract.provider_slug, "state": "active",
         }
 
+    def delete_trigger(self, workspace_id: str, trigger_id: str) -> None:
+        """Delete only a trigger proven to belong to the workspace user."""
+        value = str(trigger_id or "")
+        if not value.startswith("ti_") or len(value) > 240:
+            raise ValueError("trigger_id invalide")
+        user_id = _external_user_id(workspace_id)
+        response = self._request(
+            "GET", "/api/v3.1/trigger_instances/active",
+            query={"user_ids": user_id, "trigger_ids": value},
+        )
+        rows = (
+            response.get("items") or response.get("data") or []
+            if isinstance(response, Mapping) else response
+        )
+        if not isinstance(rows, list) or not any(
+            isinstance(row, Mapping)
+            and str(row.get("id") or row.get("trigger_id") or "") == value
+            and str(row.get("user_id") or user_id) == user_id
+            for row in rows
+        ):
+            raise LookupError("déclencheur introuvable dans cet espace")
+        self._request(
+            "DELETE",
+            f"/api/v3.1/trigger_instances/manage/{quote(value, safe='')}",
+        )
+
     def effect_for_action(self, component_key: str, component_version: str) -> str | None:
         """Return only the effect certified by the private Fluxo manifest."""
         try:

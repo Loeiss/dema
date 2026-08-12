@@ -16,12 +16,14 @@ try:
     from .runtime_orchestrator import LogicalAutomation, LogicalStep
     from .runtime_selector import TaskKind
     from .fluxo_primitives import PRIMITIVES, validate_primitive
+    from .managed_trigger_catalog import ManagedTriggerCatalog, ManagedTriggerError
 except ImportError:  # pragma: no cover
     from automation_ir import AutomationTrigger, Effect, TriggerKind
     from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
     from runtime_orchestrator import LogicalAutomation, LogicalStep
     from runtime_selector import TaskKind
     from fluxo_primitives import PRIMITIVES, validate_primitive
+    from managed_trigger_catalog import ManagedTriggerCatalog, ManagedTriggerError
 
 
 class ManagedPlannerError(ValueError):
@@ -82,6 +84,13 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
             "required_any_of": [sorted(group) for group in contract.required_any_of],
             "delivery": contract.write_delivery_semantics,
         })
+    triggers = [{
+        "operation": contract.operation,
+        "application": contract.app,
+        "provider": "composio",
+        "allowed_config": sorted(contract.allowed_config),
+        "required_config": sorted(contract.required_config),
+    } for contract in ManagedTriggerCatalog().contracts()]
     return (
         "Tu planifies une automatisation Fluxo avec un catalogue FERME. Retourne "
         "uniquement un JSON brut. Si une valeur propre au client manque, ne l'invente "
@@ -100,6 +109,9 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "{\"applicable\":true,\"name\":\"...\",\"trigger\":{\"kind\":\"schedule\","
         "\"config\":{\"interval_seconds\":1800}},\"steps\":[{\"step_id\":\"s1\","
         "\"operation\":\"...\",\"inputs\":{},\"depends_on\":[]}]} . "
+        "Pour une demande réactive, utilise plutôt trigger.kind=event et exactement "
+        "{\"provider\":\"composio\",\"operation\":\"...\",\"config\":{}} "
+        "avec un déclencheur de la liste fermée. "
         "Champs optionnels d'une étape: condition, foreach, idempotency_key. "
         "Les références de données utilisent seulement "
         "{\"$ref\":{\"step\":\"s1\",\"path\":[\"champ\"]}}. "
@@ -114,6 +126,7 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "effet externe. Préfère Python/JS/TS; Rust/Go/C/C++/Java uniquement pour un "
         "calcul réellement intensif.\n\n"
         f"OPÉRATIONS AUTORISÉES:\n{json.dumps(operations, ensure_ascii=False)}\n\n"
+        f"DÉCLENCHEURS AUTORISÉS:\n{json.dumps(triggers, ensure_ascii=False)}\n\n"
         f"CAPACITÉS REQUISES DÉJÀ VALIDÉES:\n{json.dumps(list(validated), ensure_ascii=False)}\n"
         "Si cette liste n'est pas vide, les capacités externes de la demande sont "
         "déjà couvertes: construis le plan avec ces opérations et ne retourne "
@@ -142,8 +155,18 @@ def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog
         trigger = AutomationTrigger.from_dict(payload.get("trigger") or {})
     except (TypeError, ValueError) as exc:
         raise ManagedPlannerError("déclencheur managé invalide") from exc
-    if trigger.kind is not TriggerKind.SCHEDULE:
-        raise ManagedPlannerError("seules les planifications sont activables")
+    if trigger.kind not in {TriggerKind.SCHEDULE, TriggerKind.EVENT}:
+        raise ManagedPlannerError("déclencheur managé non durable")
+    if trigger.kind is TriggerKind.EVENT:
+        if trigger.config.get("provider") != "composio":
+            raise ManagedPlannerError("provider de déclencheur non certifié")
+        try:
+            event_contract = ManagedTriggerCatalog().require_operation(
+                str(trigger.config.get("operation") or "")
+            )
+            event_contract.validate_config(trigger.config.get("config") or {})
+        except ManagedTriggerError as exc:
+            raise ManagedPlannerError("déclencheur hors catalogue certifié") from exc
     rows = payload.get("steps")
     if not isinstance(rows, list) or not 1 <= len(rows) <= 30:
         raise ManagedPlannerError("étapes managées invalides")

@@ -64,3 +64,36 @@ def test_composio_trigger_revalidates_definition_and_tenant_account() -> None:
         "slug": "GMAIL_NEW_GMAIL_MESSAGE", "state": "active",
     }
     assert b'"connected_account_id":"ca_owned"' in calls[-1][2]
+
+
+def test_composio_deletes_only_a_tenant_owned_trigger() -> None:
+    from integrations.composio import ComposioConfig, ComposioProvider, _external_user_id
+
+    owner = _external_user_id("workspace-a")
+    calls = []
+
+    def transport(method, url, _headers, _body, _timeout):
+        calls.append((method, url))
+        if method == "GET":
+            return 200, {"items": [{"id": "ti_owned", "user_id": owner}]}
+        if method == "DELETE":
+            return 204, {}
+        raise AssertionError((method, url))
+
+    provider = ComposioProvider(
+        ComposioConfig("key", "development", "http://localhost:8800"),
+        transport=transport,
+    )
+    provider.delete_trigger("workspace-a", "ti_owned")
+    assert calls[-1][0] == "DELETE"
+
+    def foreign(method, url, _headers, _body, _timeout):
+        return 200, {"items": [{"id": "ti_owned", "user_id": "other"}]}
+
+    provider._transport = foreign
+    try:
+        provider.delete_trigger("workspace-a", "ti_owned")
+    except LookupError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("cross-tenant trigger deletion accepted")
