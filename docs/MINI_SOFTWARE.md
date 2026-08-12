@@ -7,13 +7,14 @@ code serveur. Chaque table doit être alimentée par une étape `read` existante
 du graphe immutable ; une sortie d'écriture ne peut jamais devenir une source
 de données publique.
 
-Cette première tranche reste volontairement `runtime_ready=false`. Elle prouve
-la frontière de génération mais ne publie pas encore un dashboard client : les
-outputs métier des exécutions ne sont actuellement pas persistés en clair, et
-les exposer sans projection privée par workspace casserait la frontière de
-confidentialité. La tranche suivante devra ajouter un store de projection
-chiffré/tenanté, une politique de rétention puis un renderer générique des vues.
+Le manifeste compilé reste volontairement `runtime_ready=false` jusqu'à sa
+publication. `site/mini_software_store.py` fournit maintenant cette frontière :
+il revalide le schéma strict, chiffre le manifeste et chaque ligne métier au
+repos, isole tous les accès par workspace, valide les types et effectue les
+upserts idempotents via un digest privé de la clé primaire. Après cette
+publication, l'application devient une projection privée exploitable en
+lecture, sans exécuter de SQL, HTML, route ou code serveur généré.
 
 Cette fermeture est une propriété de sécurité, pas une fonctionnalité manquante
-masquée : un manifeste peut être compilé et inspecté, mais il ne peut être servi
-aux clients avant que le store de projection soit certifié.
+masquée : le renderer générique et ses routes authentifiées restent à brancher
+avant d'exposer ces projections dans l'interface client.

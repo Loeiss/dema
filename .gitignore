@@ -4,6 +4,7 @@
 data/fluxo_identity.sqlite3*
 data/identity.sqlite3*
 data/fluxo_automations.sqlite3*
+data/fluxo_mini_software.sqlite3*
 data/fluxo_oomol_connections.sqlite3*
 data/openrouter_prices.json
 data/polyglot_runtime_certificate.json
