@@ -150,6 +150,9 @@ from managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # n
 from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E402
                              planner_prompt)
+from vertical_called_contacts import (build_called_contacts_plan,  # noqa: E402
+                                      called_contacts_planner_instruction,
+                                      detects_called_contacts_vertical)
 from setup_guide import guide as build_guide  # noqa: E402
 from validator import _catalog, repair, validate  # noqa: E402
 from telemetry import config_issues  # noqa: E402
@@ -180,8 +183,9 @@ from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E4
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
                                ManagedRuntimeError, PipedreamRuntimeWorker)
 from managed_runtime import ManagedRuntimeWorker  # noqa: E402
-from polyglot_runtime import (ModalSandboxBackend, PolyglotExecutionProvider,  # noqa: E402
-                              PolyglotRuntime, REVIEWED_RUNTIMES)
+from polyglot_runtime import (Language, ModalSandboxBackend,  # noqa: E402
+                              PolyglotExecutionProvider, PolyglotRuntime,
+                              REVIEWED_RUNTIMES)
 
 
 _PIPEDREAM_PROVIDER: PipedreamProvider | None = None
@@ -383,14 +387,21 @@ def _managed_runtime_ready() -> bool:
 
 def _compile_and_sandbox_managed_plan(
     workspace_id: str, provider_id: str, payload: dict[str, Any], build_id: str,
-    *, required_apps: set[str] | None = None,
+    *, required_apps: set[str] | None = None, request_text: str = "",
 ) -> dict[str, Any] | None:
     """Compile one untrusted logical plan with server-owned accounts and sandbox it."""
     catalog = _managed_action_catalog()
-    planned = parse_logical_plan(
-        payload, catalog, provider_id, build_id=build_id,
-        polyglot_runtimes=_certified_polyglot_runtimes(),
-    )
+    if detects_called_contacts_vertical(request_text):
+        planned = build_called_contacts_plan(
+            payload, catalog, provider_id, build_id=build_id,
+            request_text=request_text,
+            python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
+        )
+    else:
+        planned = parse_logical_plan(
+            payload, catalog, provider_id, build_id=build_id,
+            polyglot_runtimes=_certified_polyglot_runtimes(),
+        )
     if planned is None:
         return None
     planned_apps = {
@@ -420,7 +431,11 @@ def _compile_and_sandbox_managed_plan(
     )
     automation = compiler.compile(
         planned.logical, trigger=planned.trigger,
-        metadata={"planner": "managed-v1", "provider": provider_id},
+        metadata={
+            "planner": "managed-v1", "provider": provider_id,
+            "recipe": ("called_contacts_hubspot_sheets_gmail.v1"
+                       if detects_called_contacts_vertical(request_text) else "generic"),
+        },
     )
     _validate_managed_graph(workspace_id, automation)
     sandbox = ManagedGraphExecutor(
@@ -8115,6 +8130,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     ask, answers, _managed_action_catalog(), _managed_provider,
                     polyglot_runtimes=_certified_polyglot_runtimes(),
                 )
+                _managed_request_text = f"{ask}\n{answers}"
+                if detects_called_contacts_vertical(_managed_request_text):
+                    _managed_prompt += "\n\n" + called_contacts_planner_instruction()
                 _managed_raw = _gen_capped(
                     _managed_prompt, FLASH,
                     on_usage=meter.usage("gen", "managed_logical_plan"), cap=120,
@@ -8124,6 +8142,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     _managed_result = _compile_and_sandbox_managed_plan(
                         str(j.get("workspace_id") or ""), _managed_provider,
                         _managed_payload, job, required_apps=_managed_apps,
+                        request_text=_managed_request_text,
                     )
                 else:
                     _managed_result = None
@@ -8161,8 +8180,36 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["done"] = True
                     _finish_job_trace(job, j, "build")
                     return
+                if detects_called_contacts_vertical(_managed_request_text):
+                    log("Verticale certifiée incomplète : activation bloquée sans fallback opaque.")
+                    j["runtime_kind"] = "managed"
+                    j["deliverable"] = False
+                    j["draft_available"] = False
+                    j["quality_status"] = "client_resource_required"
+                    j["guide"] = (
+                        "Fluxo a besoin du filtre HubSpot interne, du spreadsheetId, "
+                        "du nom d’onglet et du destinataire exacts avant de tester."
+                    )
+                    meter.mark("gen"); meter.mark("verif"); meter.mark("fix")
+                    j["done"] = True
+                    _finish_job_trace(job, j, "build")
+                    return
                 log("Catalogue managé insuffisant pour cette demande : fallback n8n explicite.")
             except Exception:  # noqa: BLE001 - never expose provider/customer payloads
+                if detects_called_contacts_vertical(_managed_request_text):
+                    log("Verticale certifiée non prouvée : aucune activation ni fallback opaque.")
+                    j["runtime_kind"] = "managed"
+                    j["deliverable"] = False
+                    j["draft_available"] = False
+                    j["quality_status"] = "managed_validation_failed"
+                    j["guide"] = (
+                        "La lecture réelle ou un compte connecté n’a pas pu être "
+                        "certifié. Reconnectez l’application concernée puis relancez."
+                    )
+                    meter.mark("gen"); meter.mark("verif"); meter.mark("fix")
+                    j["done"] = True
+                    _finish_job_trace(job, j, "build")
+                    return
                 log("Voie managée non certifiable pour cette demande : fallback n8n explicite.")
         log("Recherche d'exemples vérifiés (RAG)...")
         try:
@@ -10272,6 +10319,11 @@ class H(BaseHTTPRequestHandler):
                         _managed_action_catalog(), provider_id,
                         polyglot_runtimes=_certified_polyglot_runtimes(),
                     )
+                    request_text = (
+                        f"{body.get('ask') or ''}\n{body.get('answers') or ''}"
+                    )
+                    if detects_called_contacts_vertical(request_text):
+                        prompt += "\n\n" + called_contacts_planner_instruction()
                     raw = _gen_capped(prompt, FLASH, cap=120)
                     payload = extract_json(raw) if raw else None
                     if not isinstance(payload, dict):
@@ -10279,6 +10331,7 @@ class H(BaseHTTPRequestHandler):
                     result = _compile_and_sandbox_managed_plan(
                         session["workspace_id"], provider_id, payload,
                         _new_job_id("managed"), required_apps=required_apps,
+                        request_text=request_text,
                     )
                     if result is None:
                         return {"ok": False, "applicable": False,

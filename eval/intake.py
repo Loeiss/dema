@@ -427,6 +427,41 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
     out = list(questions or [])
     asked = " ".join(str((q or {}).get("q") or q).lower() for q in out)
 
+    called_contacts = (
+        "hubspot" in text
+        and ("google sheet" in text or "google sheets" in text)
+        and ("gmail" in text or "email" in text or "e-mail" in text)
+        and any(token in text for token in ("appelé", "appele", "appel", "called"))
+    )
+    if called_contacts and not all(token in asked for token in ("nom interne", "valeur interne")):
+        out.append({
+            "q": ("Dans HubSpot, quel est le nom interne exact de la propriété qui "
+                  "porte le statut d’appel, et quelle valeur interne exacte correspond "
+                  "à « Appelé » ? Copiez-les depuis les paramètres de la propriété."),
+            "opts": [],
+            "multi": False,
+        })
+    if called_contacts and not any(token in asked for token in (
+        "spreadsheet id", "spreadsheetid", "identifiant du fichier",
+    )):
+        out.append({
+            "q": ("Quel est le spreadsheetId du fichier Google Sheets et le nom exact "
+                  "de l’onglet de suivi ? Le spreadsheetId se trouve dans l’URL du fichier."),
+            "opts": [],
+            "multi": False,
+        })
+    if called_contacts and not any(token in asked for token in (
+        "destinataire", "adresse e-mail", "adresse email",
+    )):
+        out.append({
+            "q": "À quelle adresse e-mail exacte faut-il envoyer le récapitulatif ?",
+            "opts": [],
+            "multi": False,
+        })
+    # The specialised questions above also cover the generic Sheets destination;
+    # refresh the duplicate detector before applying the generic safety nets.
+    asked = " ".join(str((q or {}).get("q") or q).lower() for q in out)
+
     uses_sheets = "google sheet" in text or "google sheets" in text
     named_sheet = bool(re.search(r"(?:google\s+sheet(?:s)?|tableau|feuille)\s*[«\"']",
                                  text))
