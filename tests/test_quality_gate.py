@@ -52,6 +52,14 @@ def test_client_values_are_open_and_real_choices_survive():
     assert '"opts": []' in intake.Q_JSON_PROMPT
 
 
+def test_profile_exposes_safe_action_certification_progress():
+    profile = (ROOT / "site" / "profil.html").read_text(encoding="utf-8")
+    assert "Capacités en préparation" in profile
+    assert "action-certification/list" in profile
+    assert "candidate_id" not in profile
+    assert "provider_action" not in profile
+
+
 def test_hard_red_blocks_delivery_but_oauth_and_antibot_are_confirmations():
     srv = _server()
     local = [{"node": "Départ", "status": "ok", "msg": "déclencheur"}]

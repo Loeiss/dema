@@ -75,6 +75,11 @@
           <button class="secondary" id="integrationConnectButton" onclick="connectIntegrationAccount()">Connecter cette application</button>
         </div>
       </div>
+      <div class="card" id="certificationQueueCard" style="margin-top:14px" hidden>
+        <b style="font-size:15px">Capacités en préparation</b>
+        <p class="small" style="margin:6px 0 12px">Fluxo n’autorise une nouvelle action qu’après avoir vérifié son contrat et son comportement. Vous n’avez rien de technique à configurer ici.</p>
+        <div id="certificationQueue"></div>
+      </div>
       <p class="small" style="margin-top:12px;color:var(--muted)">Les autorisations passent toujours par la fenêtre officielle de l’application. Fluxo ne montre jamais les jetons dans le navigateur. Une connexion rend le compte disponible dans votre espace ; seules les actions vérifiées par Fluxo peuvent ensuite être exécutées automatiquement.</p>
     </section>
 
@@ -273,12 +278,34 @@ async function refreshIntegrationStatus(){
     integrationProviders=(status.providers||[]).filter(p=>p&&p.ready);
     if(!integrationProviders.length){ card.hidden=true; return; }
     card.hidden=false;
-    await Promise.all([refreshIntegrationAccounts(),refreshIntegrationApps()]);
+    await Promise.all([refreshIntegrationAccounts(),refreshIntegrationApps(),refreshCertificationQueue()]);
   }catch(_){
     card.hidden=false;
     label.textContent='Les applications sont momentanément indisponibles.';
     button.disabled=true;
   }
+}
+function certificationLabel(row){
+  const labels={
+    needs_read_fixture:'Lecture à vérifier', needs_write_review:'Écriture à sécuriser',
+    needs_effect_review:'Comportement à vérifier', blocked_destructive:'Action refusée',
+    certification_failed:'Nouvelle vérification requise', certified_read:'Lecture vérifiée'
+  };
+  return labels[String(row.state||'')]||'Vérification en cours';
+}
+async function refreshCertificationQueue(){
+  const card=$('certificationQueueCard'),zone=$('certificationQueue');
+  if(!card||!zone) return;
+  try{
+    const result=await api('action-certification/list',{});
+    const rows=Array.isArray(result.actions)?result.actions:[];
+    const pending=rows.filter(row=>row&&row.state!=='certified_read').slice(0,12);
+    card.hidden=!pending.length;
+    zone.innerHTML=pending.map(row=>'<div class="member" style="margin:0">'
+      +'<div style="flex:1"><b>'+esc(String(row.app||'Application').replaceAll('_',' '))+'</b>'
+      +'<div class="small">'+esc(certificationLabel(row))+'</div></div>'
+      +'<span class="small muted">Demandée '+Number(row.request_count||1)+' fois</span></div>').join('');
+  }catch(_){ card.hidden=true; zone.replaceChildren(); }
 }
 async function refreshIntegrationApps(){
   const selector=$('integrationAppSelect'), search=$('integrationAppSearch');
