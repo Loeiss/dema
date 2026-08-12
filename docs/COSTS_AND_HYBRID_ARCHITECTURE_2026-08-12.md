@@ -53,6 +53,24 @@ de supply-chain ; il doit donc gagner sur une mesure concrète.
   bout en bout. Le probe hybride actuel est un outil de développement, pas une
   preuve statistique.
 
+## Acceptation réelle du 12 août 2026
+
+Le banc `eval/managed_vertical_acceptance.py` a exécuté les cinq familles
+revues sur le workspace pilote : contacts appelés HubSpot, journal Gmail,
+alerte Slack, digest Notion→Slack et rapport HubSpot. Résultat : **5/5** avec
+lectures OAuth réelles, transformations Modal réelles et toutes les écritures
+capturées. Aucune sortie client ni référence de compte n'est persistée.
+
+Ce passage a notamment détecté puis fermé un dépassement de payload dans le
+journal Gmail : seuls les en-têtes nécessaires sont désormais transmis au
+runtime isolé, jamais le corps complet. Cette acceptation prouve les cinq
+verticales et leurs frontières, pas un taux général de 97–98 %.
+
+Les événements Gmail et Slack ont des contrats Composio revus. Les triggers
+HubSpot actuellement exposés demandent en plus un `app_id` et une clé développeur ;
+ils restent donc fermés tant qu'un flux de secrets serveur dédié et audité n'est
+pas disponible. Fluxo ne demandera pas ces secrets dans un plan utilisateur.
+
 ## Coûts externes actuels
 
 | Poste | Démarrage | Quand payer | Source officielle |
