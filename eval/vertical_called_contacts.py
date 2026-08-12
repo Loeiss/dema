@@ -32,10 +32,6 @@ _REQUIRED_OPERATIONS = {
     "google_sheets.upsert_rows",
     "gmail.send_email",
 }
-_HUBSPOT_OPERATORS = {
-    "EQ", "NEQ", "IN", "NOT_IN", "HAS_PROPERTY", "NOT_HAS_PROPERTY",
-    "GT", "GTE", "LT", "LTE", "BETWEEN",
-}
 
 
 # Pure adapter-owned transformation. It accepts the bounded range of shapes
@@ -80,7 +76,9 @@ for contact in contacts(root)[:500]:
         "name": name[:240],
         "email": str(properties.get("email") or "")[:320],
         "phone": str(properties.get("phone") or "")[:120],
-        "call_status": str(properties.get("hs_call_status") or properties.get("call_status") or "")[:160],
+        # Every contact reaching this step is associated with a call whose
+        # server-owned HubSpot filter is hs_call_status=COMPLETED.
+        "call_status": "COMPLETED",
         "last_modified": str(properties.get("lastmodifieddate") or properties.get("updatedAt") or contact.get("updatedAt") or "")[:160],
     })
 
@@ -90,6 +88,65 @@ for row in rows[:100]:
 if len(rows) > 100:
     lines.append("- … " + str(len(rows) - 100) + " autre(s) contact(s)")
 print(json.dumps({"rows": rows, "count": len(rows), "summary_body": "\n".join(lines)}, ensure_ascii=False))
+'''
+
+
+EXTRACT_CALL_IDS_SOURCE = r'''import json, sys
+payload = json.load(sys.stdin)
+
+def results(value, depth=0):
+    if depth > 5 or not isinstance(value, dict):
+        return []
+    if isinstance(value.get("results"), list):
+        return value["results"]
+    for key in ("data", "response", "result"):
+        found = results(value.get(key), depth + 1)
+        if found:
+            return found
+    return []
+
+ids = []
+seen = set()
+for row in results(payload.get("calls"))[:500]:
+    identifier = str(row.get("id") or "").strip() if isinstance(row, dict) else ""
+    if identifier and identifier not in seen:
+        seen.add(identifier)
+        ids.append({"id": identifier})
+print(json.dumps({"association_inputs": ids, "count": len(ids)}, ensure_ascii=False))
+'''
+
+
+EXTRACT_CONTACT_IDS_SOURCE = r'''import json, sys
+payload = json.load(sys.stdin)
+
+def batches(value, depth=0):
+    if depth > 6:
+        return []
+    if isinstance(value, dict):
+        if isinstance(value.get("results"), list):
+            rows = value["results"]
+            if any(isinstance(row, dict) and "to" in row for row in rows):
+                return rows
+        for key in ("data", "response", "result"):
+            found = batches(value.get(key), depth + 1)
+            if found:
+                return found
+    return []
+
+ids = []
+seen = set()
+for batch in batches(payload.get("associations")):
+    targets = batch.get("to") if isinstance(batch, dict) else []
+    if not isinstance(targets, list):
+        continue
+    for target in targets:
+        identifier = str(target.get("id") or "").strip() if isinstance(target, dict) else ""
+        if identifier and identifier not in seen:
+            seen.add(identifier)
+            ids.append({"id": identifier})
+            if len(ids) >= 500:
+                break
+print(json.dumps({"contact_inputs": ids, "count": len(ids)}, ensure_ascii=False))
 '''
 
 
@@ -110,44 +167,13 @@ def called_contacts_planner_instruction() -> str:
         "VERTICALE CERTIFIÉE DÉTECTÉE. Retourne exactement les trois opérations "
         "hubspot.search_contacts, google_sheets.upsert_rows et gmail.send_email. "
         "Extrais seulement les valeurs explicitement données par le client. Pour "
-        "HubSpot, filterGroups doit contenir le nom INTERNE de la propriété et sa "
-        "valeur INTERNE, tous deux cités par le client; n'utilise jamais query. Pour "
+        "HubSpot, mets limit=100 et query='appelé'; le serveur remplacera cette "
+        "valeur par la recherche certifiée des objets calls terminés. Pour "
         "Sheets, exige spreadsheetId et sheetName explicites. Pour Gmail, exige "
         "recipient_email explicite. Les champs rows et body peuvent être des valeurs "
         "vides: le serveur les reconstruira avec un programme certifié. Si une de ces "
-        "valeurs manque, retourne applicable=false."
+        "valeurs Sheets ou Gmail manque, retourne applicable=false."
     )
-
-
-def _validate_explicit_filters(value: Any, request_text: str) -> None:
-    """Reject broad or model-invented HubSpot predicates."""
-    if not isinstance(value, list) or not 1 <= len(value) <= 10:
-        raise ManagedPlannerError("filtres HubSpot invalides")
-    request = request_text.lower()
-    count = 0
-    for group in value:
-        filters = group.get("filters") if isinstance(group, Mapping) else None
-        if not isinstance(filters, list) or not 1 <= len(filters) <= 10:
-            raise ManagedPlannerError("filtres HubSpot invalides")
-        for item in filters:
-            if not isinstance(item, Mapping):
-                raise ManagedPlannerError("filtre HubSpot invalide")
-            prop = str(item.get("propertyName") or "").strip()
-            operator = str(item.get("operator") or "").strip().upper()
-            raw_values = item.get("values") if "values" in item else item.get("value")
-            values = raw_values if isinstance(raw_values, list) else [raw_values]
-            clean_values = [str(raw).strip() for raw in values if str(raw or "").strip()]
-            if not prop or operator not in _HUBSPOT_OPERATORS:
-                raise ManagedPlannerError("filtre HubSpot invalide")
-            if operator not in {"HAS_PROPERTY", "NOT_HAS_PROPERTY"} and not clean_values:
-                raise ManagedPlannerError("valeur HubSpot absente")
-            # These two values determine which customer records are read. They must
-            # come from intake, not model memory or a guessed HubSpot schema.
-            if prop.lower() not in request or any(raw.lower() not in request for raw in clean_values):
-                raise ManagedPlannerError("filtre HubSpot non confirmé par le client")
-            count += 1
-    if count > 30:
-        raise ManagedPlannerError("trop de filtres HubSpot")
 
 
 def _operation_rows(payload: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -185,17 +211,28 @@ def build_called_contacts_plan(
         raise ManagedPlannerError("verticale non demandée")
     rows = _operation_rows(payload)
     try:
-        hubspot_contract = catalog.require_operation(provider, "hubspot.search_contacts")
+        calls_contract = catalog.require_operation(provider, "hubspot.search_calls")
+        associations_contract = catalog.require_operation(
+            provider, "hubspot.read_call_contact_associations",
+        )
+        contacts_contract = catalog.require_operation(provider, "hubspot.read_contacts_batch")
         sheets_contract = catalog.require_operation(provider, "google_sheets.upsert_rows")
         gmail_contract = catalog.require_operation(provider, "gmail.send_email")
 
-        hubspot_inputs = _inputs(rows["hubspot.search_contacts"])
-        # A text query is not a reliable call-status predicate. Require explicit
-        # HubSpot filters so a generated plan cannot silently broaden the read.
-        if "filterGroups" not in hubspot_inputs or "query" in hubspot_inputs:
-            raise ManagedPlannerError("filtre HubSpot structuré requis")
-        _validate_explicit_filters(hubspot_inputs.get("filterGroups"), request_text)
-        hubspot_inputs = hubspot_contract.validate_inputs(hubspot_inputs)
+        # HubSpot call status belongs to CRM ``calls``, not contact properties.
+        # This mapping is reviewed server code and never comes from the model.
+        calls_inputs = calls_contract.validate_inputs({
+            "objectType": "calls", "limit": 100,
+            "filterGroups": [{"filters": [{
+                "propertyName": "hs_call_status", "operator": "EQ",
+                "value": "COMPLETED",
+            }]}],
+            "properties": [
+                "hs_call_status", "hs_timestamp", "hs_call_title",
+                "hs_call_body", "hs_call_disposition",
+            ],
+            "sorts": [{"propertyName": "hs_timestamp", "direction": "DESCENDING"}],
+        })
 
         sheet_values = _inputs(rows["google_sheets.upsert_rows"])
         spreadsheet_id = str(sheet_values.get("spreadsheetId") or "").strip()
@@ -231,11 +268,61 @@ def build_called_contacts_plan(
 
     steps = (
         LogicalStep(
+            step_id="read_completed_calls", kind=TaskKind.INTEGRATION_ACTION,
+            effect=Effect.READ, operation=calls_contract.operation,
+            service=calls_contract.app, inputs=calls_inputs,
+            component_key=calls_contract.component_key,
+            component_version=calls_contract.component_version,
+        ),
+        LogicalStep(
+            step_id="extract_call_ids", kind=TaskKind.CODE,
+            effect=Effect.READ, operation="compute.transform",
+            runtime="python", runtime_version=python_runtime_version,
+            source=EXTRACT_CALL_IDS_SOURCE,
+            inputs={"calls": {"$ref": {"step": "read_completed_calls", "path": []}}},
+            depends_on=("read_completed_calls",),
+        ),
+        LogicalStep(
+            step_id="read_call_contacts", kind=TaskKind.INTEGRATION_ACTION,
+            effect=Effect.READ, operation=associations_contract.operation,
+            service=associations_contract.app,
+            inputs=associations_contract.validate_inputs({
+                "fromObjectType": "calls", "toObjectType": "contacts",
+                "inputs": {"$ref": {"step": "extract_call_ids", "path": ["association_inputs"]}},
+            }),
+            depends_on=("extract_call_ids",),
+            condition={
+                "left": {"$ref": {"step": "extract_call_ids", "path": ["count"]}},
+                "op": "gt", "right": 0,
+            },
+            component_key=associations_contract.component_key,
+            component_version=associations_contract.component_version,
+        ),
+        LogicalStep(
+            step_id="extract_contact_ids", kind=TaskKind.CODE,
+            effect=Effect.READ, operation="compute.transform",
+            runtime="python", runtime_version=python_runtime_version,
+            source=EXTRACT_CONTACT_IDS_SOURCE,
+            inputs={"associations": {"$ref": {"step": "read_call_contacts", "path": []}}},
+            depends_on=("read_call_contacts",),
+        ),
+        LogicalStep(
             step_id="read_called_contacts", kind=TaskKind.INTEGRATION_ACTION,
-            effect=Effect.READ, operation=hubspot_contract.operation,
-            service=hubspot_contract.app, inputs=hubspot_inputs,
-            component_key=hubspot_contract.component_key,
-            component_version=hubspot_contract.component_version,
+            effect=Effect.READ, operation=contacts_contract.operation,
+            service=contacts_contract.app,
+            inputs=contacts_contract.validate_inputs({
+                "objectType": "contacts", "archived": False,
+                "inputs": {"$ref": {"step": "extract_contact_ids", "path": ["contact_inputs"]}},
+                "properties": ["firstname", "lastname", "email", "phone", "lastmodifieddate"],
+                "propertiesWithHistory": [],
+            }),
+            depends_on=("extract_contact_ids",),
+            condition={
+                "left": {"$ref": {"step": "extract_contact_ids", "path": ["count"]}},
+                "op": "gt", "right": 0,
+            },
+            component_key=contacts_contract.component_key,
+            component_version=contacts_contract.component_version,
         ),
         LogicalStep(
             step_id="normalize_contacts", kind=TaskKind.CODE,

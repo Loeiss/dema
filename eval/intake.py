@@ -433,14 +433,6 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
         and ("gmail" in text or "email" in text or "e-mail" in text)
         and any(token in text for token in ("appelé", "appele", "appel", "called"))
     )
-    if called_contacts and not all(token in asked for token in ("nom interne", "valeur interne")):
-        out.append({
-            "q": ("Dans HubSpot, quel est le nom interne exact de la propriété qui "
-                  "porte le statut d’appel, et quelle valeur interne exacte correspond "
-                  "à « Appelé » ? Copiez-les depuis les paramètres de la propriété."),
-            "opts": [],
-            "multi": False,
-        })
     if called_contacts and not any(token in asked for token in (
         "spreadsheet id", "spreadsheetid", "identifiant du fichier",
     )):

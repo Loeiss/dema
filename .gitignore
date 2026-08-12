@@ -2,6 +2,7 @@
 # États locaux de sécurité : sessions, tokens OAuth chiffrés, journaux SQLite.
 # Ils ne doivent jamais entrer dans Git, même chiffrés.
 data/fluxo_identity.sqlite3*
+data/identity.sqlite3*
 data/fluxo_automations.sqlite3*
 data/fluxo_oomol_connections.sqlite3*
 data/openrouter_prices.json

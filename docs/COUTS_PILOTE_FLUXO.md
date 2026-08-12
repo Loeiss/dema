@@ -22,10 +22,12 @@ tests en volume.
 
 ## Coût variable de la première verticale
 
-Un cycle exécute normalement quatre étapes: une lecture HubSpot, un calcul Modal,
-un upsert Sheets et, seulement en présence de changements, un envoi Gmail.
-À 48 cycles/jour, cela représente au maximum environ 4 320 appels d'intégration
-par entreprise et par mois (3 appels × 48 × 30), auxquels peuvent s'ajouter les
+Un cycle non vide exécute huit étapes logiques : jusqu'à trois lectures HubSpot,
+trois transformations Modal, un upsert Sheets et un envoi Gmail. Un cycle vide
+s'arrête après la première lecture HubSpot et les transformations nécessaires,
+sans aucune écriture.
+À 48 cycles/jour, cela représente au maximum environ 7 200 appels d'intégration
+par entreprise et par mois (5 appels × 48 × 30), auxquels peuvent s'ajouter les
 appels d'authentification/rafraîchissement. Le palier gratuit de 20 000 appels
 permet donc seulement quelques entreprises très actives avant optimisation.
 

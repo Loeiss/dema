@@ -17,15 +17,16 @@ from eval.managed_action_catalog import ManagedActionCatalog  # noqa: E402
 from eval.managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # noqa: E402
 from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from eval.intake import ensure_resource_questions  # noqa: E402
-from eval.vertical_called_contacts import (NORMALIZE_CONTACTS_SOURCE,  # noqa: E402
+from eval.vertical_called_contacts import (EXTRACT_CALL_IDS_SOURCE,  # noqa: E402
+                                            EXTRACT_CONTACT_IDS_SOURCE,
+                                            NORMALIZE_CONTACTS_SOURCE,
                                             build_called_contacts_plan,
                                             detects_called_contacts_vertical)
 from managed_runtime import ManagedRuntimeWorker, StoreIdempotencyLedger  # noqa: E402
 
 
 REQUEST = (
-    "Toutes les 30 minutes, dans HubSpot cherche les contacts appelés avec la "
-    "propriété interne hs_call_status et la valeur interne COMPLETED. Mets-les "
+    "Toutes les 30 minutes, dans HubSpot cherche les contacts appelés. Mets-les "
     "dans Google Sheets spreadsheetId sheet123, onglet Suivi, puis envoie le "
     "résumé Gmail à pilot@example.test."
 )
@@ -34,13 +35,7 @@ PAYLOAD = {
     "name": "valeurs extraites",
     "steps": [
         {"operation": "hubspot.search_contacts", "inputs": {
-            "limit": 100,
-            "properties": ["firstname", "lastname", "email", "phone",
-                           "hs_call_status", "lastmodifieddate"],
-            "filterGroups": [{"filters": [{
-                "propertyName": "hs_call_status", "operator": "EQ",
-                "value": "COMPLETED",
-            }]}],
+            "limit": 100, "query": "appelé",
         }},
         {"operation": "google_sheets.upsert_rows", "inputs": {
             "spreadsheetId": "sheet123", "sheetName": "Suivi",
@@ -80,13 +75,15 @@ def _compile(tmp_path: pathlib.Path, workspace: str):
 
 
 class VerticalProvider:
-    def __init__(self, owners: dict[str, str], *, fail_gmail: bool = False):
+    def __init__(self, owners: dict[str, str], *, fail_gmail: bool = False,
+                 no_calls: bool = False):
         self.owners = owners
         self.fail_gmail = fail_gmail
+        self.no_calls = no_calls
         self.calls: list[tuple[str, str, str, dict]] = []
 
     def effect_for_action(self, key, version):
-        return "read" if key == "hubspot.search_contacts" else "write"
+        return "read" if key.startswith("hubspot.") else "write"
 
     def action_is_idempotent(self, key, version):
         return key == "google_sheets.upsert_rows"
@@ -98,13 +95,24 @@ class VerticalProvider:
     def execute_action(self, workspace, key, version, account, inputs):
         assert self.owners[account] == workspace
         self.calls.append((workspace, key, account, dict(inputs)))
-        if key == "hubspot.search_contacts":
+        if key == "hubspot.search_calls":
+            if self.no_calls:
+                return {"data": {"results": []}}
+            return {"data": {"results": [{"id": f"call-{workspace}"}]}}
+        if key == "hubspot.read_call_contact_associations":
+            assert inputs["fromObjectType"] == "calls"
+            assert inputs["toObjectType"] == "contacts"
+            return {"results": [{
+                "from": {"id": f"call-{workspace}"},
+                "to": [{"id": f"contact-{workspace}"}],
+            }]}
+        if key == "hubspot.read_contacts_batch":
+            assert inputs["objectType"] == "contacts"
             return {"data": {"results": [{
                 "id": f"contact-{workspace}",
                 "properties": {
                     "firstname": "Ada", "lastname": workspace,
                     "email": f"{workspace}@example.test",
-                    "hs_call_status": "COMPLETED",
                 },
             }]}}
         if key == "gmail.send_email" and self.fail_gmail:
@@ -117,7 +125,10 @@ class CertifiedCodeProvider:
         return "read" if (runtime, version) == ("python", "3.12.8") else None
 
     def execute_code(self, workspace, runtime, version, source, inputs):
-        assert source == NORMALIZE_CONTACTS_SOURCE.strip()
+        assert source in {
+            EXTRACT_CALL_IDS_SOURCE.strip(), EXTRACT_CONTACT_IDS_SOURCE.strip(),
+            NORMALIZE_CONTACTS_SOURCE.strip(),
+        }
         result = subprocess.run(
             [sys.executable, "-I", "-c", source],
             input=json.dumps(dict(inputs)), text=True, capture_output=True,
@@ -142,27 +153,31 @@ def test_recipe_rebuilds_exact_certified_dataflow(tmp_path):
     plan = _plan(tmp_path)
     assert plan.trigger.config == {"interval_seconds": 1800, "timezone": "Europe/Paris"}
     assert [step.step_id for step in plan.logical.steps] == [
-        "read_called_contacts", "normalize_contacts", "upsert_tracking_sheet", "send_summary",
+        "read_completed_calls", "extract_call_ids", "read_call_contacts",
+        "extract_contact_ids", "read_called_contacts", "normalize_contacts",
+        "upsert_tracking_sheet", "send_summary",
     ]
-    assert plan.logical.steps[1].source == NORMALIZE_CONTACTS_SOURCE.strip()
-    assert plan.logical.steps[2].inputs["rows"]["$ref"]["step"] == "normalize_contacts"
-    assert plan.logical.steps[3].depends_on[-1] == "upsert_tracking_sheet"
+    assert plan.logical.steps[1].source == EXTRACT_CALL_IDS_SOURCE.strip()
+    assert plan.logical.steps[3].source == EXTRACT_CONTACT_IDS_SOURCE.strip()
+    assert plan.logical.steps[5].source == NORMALIZE_CONTACTS_SOURCE.strip()
+    assert plan.logical.steps[6].inputs["rows"]["$ref"]["step"] == "normalize_contacts"
+    assert plan.logical.steps[7].depends_on[-1] == "upsert_tracking_sheet"
+    assert plan.logical.steps[0].inputs["objectType"] == "calls"
+    assert plan.logical.steps[0].inputs["filterGroups"][0]["filters"][0] == {
+        "propertyName": "hs_call_status", "operator": "EQ", "value": "COMPLETED",
+    }
 
 
-def test_intake_collects_the_three_uninventable_customer_values():
+def test_intake_collects_only_the_two_customer_owned_values():
     questions = ensure_resource_questions(REQUEST, [])
     text = " ".join(row["q"].lower() for row in questions)
-    assert "nom interne" in text and "valeur interne" in text
     assert "spreadsheetid" in text and "nom exact de l’onglet" in text
     assert "adresse e-mail exacte" in text
-    assert len(questions) == 3
+    assert len(questions) == 2
 
 
 def test_recipe_rejects_model_invented_business_values(tmp_path):
-    bad = json.loads(json.dumps(PAYLOAD))
-    bad["steps"][0]["inputs"]["filterGroups"][0]["filters"][0]["value"] = "GUESSED"
     for payload, request in (
-        (bad, REQUEST),
         (PAYLOAD, REQUEST.replace("sheet123", "un identifiant inconnu")),
         (PAYLOAD, REQUEST.replace("pilot@example.test", "une adresse inconnue")),
     ):
@@ -186,8 +201,30 @@ def test_sandbox_reads_real_data_and_captures_both_writes(tmp_path):
         mode=ExecutionMode.SANDBOX,
     ).execute(automation)
     assert result.status == "succeeded"
-    assert [row.status for row in result.steps] == ["succeeded", "succeeded", "captured", "captured"]
-    assert [call[1] for call in provider.calls] == ["hubspot.search_contacts"]
+    assert [row.status for row in result.steps] == [
+        "succeeded", "succeeded", "succeeded", "succeeded",
+        "succeeded", "succeeded", "captured", "captured",
+    ]
+    assert [call[1] for call in provider.calls] == [
+        "hubspot.search_calls", "hubspot.read_call_contact_associations",
+        "hubspot.read_contacts_batch",
+    ]
+
+
+def test_zero_completed_calls_is_a_clean_success_without_writes(tmp_path):
+    automation = _compile(tmp_path, "workspace-a")
+    owners = {step.account_ref: "workspace-a" for step in automation.steps if step.account_ref}
+    provider = VerticalProvider(owners, no_calls=True)
+    result = ManagedGraphExecutor(
+        _providers(provider), workspace_id="workspace-a", automation_id="auto-a",
+        mode=ExecutionMode.SANDBOX,
+    ).execute(automation)
+    assert result.status == "succeeded"
+    assert [row.status for row in result.steps] == [
+        "succeeded", "succeeded", "skipped_condition", "succeeded",
+        "skipped_condition", "succeeded", "skipped_condition", "skipped_condition",
+    ]
+    assert [call[1] for call in provider.calls] == ["hubspot.search_calls"]
 
 
 def test_two_tenants_and_repeated_run_never_cross_or_duplicate_writes(tmp_path):
@@ -210,7 +247,7 @@ def test_two_tenants_and_repeated_run_never_cross_or_duplicate_writes(tmp_path):
                 ledger=ledger,
             ).execute(automation)
             assert outcome.status == "succeeded"
-    writes = [call for call in provider.calls if call[1] != "hubspot.search_contacts"]
+    writes = [call for call in provider.calls if not call[1].startswith("hubspot.")]
     assert [(call[0], call[1]) for call in writes] == [
         ("workspace-a", "google_sheets.upsert_rows"),
         ("workspace-a", "gmail.send_email"),

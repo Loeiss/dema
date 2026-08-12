@@ -64,7 +64,7 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
     )
     installed.chmod(0o600)
     catalog = ManagedActionCatalog.from_file(installed)
-    assert len(catalog) == 3
+    assert len(catalog) == 6
     assert catalog.require(
         "composio", "gmail.send_email", "1.0.0",
     ).write_delivery_semantics == "at_most_once"
@@ -77,6 +77,12 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
         pass
     else:  # pragma: no cover
         raise AssertionError("conditional HubSpot inputs were not enforced")
+    calls = catalog.require("composio", "hubspot.search_calls", "1.0.0")
+    assert calls.provider_action == "HUBSPOT_SEARCH_CRM_OBJECTS_BY_CRITERIA"
+    associations = catalog.require(
+        "composio", "hubspot.read_call_contact_associations", "1.0.0",
+    )
+    assert associations.effect is Effect.READ
 
 
 def test_managed_compiler_injects_server_account_and_preserves_dataflow():

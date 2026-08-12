@@ -14,6 +14,42 @@
   },
   {
     "provider": "composio",
+    "operation": "hubspot.search_calls",
+    "app": "hubspot",
+    "component_key": "hubspot.search_calls",
+    "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_SEARCH_CRM_OBJECTS_BY_CRITERIA",
+    "provider_version": "20260721_00",
+    "effect": "read",
+    "allowed_inputs": ["after", "filterGroups", "limit", "objectType", "properties", "query", "sorts"],
+    "required_inputs": ["objectType", "limit", "filterGroups", "properties"]
+  },
+  {
+    "provider": "composio",
+    "operation": "hubspot.read_call_contact_associations",
+    "app": "hubspot",
+    "component_key": "hubspot.read_call_contact_associations",
+    "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_READ_ASSOCIATIONS_BATCH",
+    "provider_version": "20260721_00",
+    "effect": "read",
+    "allowed_inputs": ["fromObjectType", "inputs", "toObjectType"],
+    "required_inputs": ["fromObjectType", "inputs", "toObjectType"]
+  },
+  {
+    "provider": "composio",
+    "operation": "hubspot.read_contacts_batch",
+    "app": "hubspot",
+    "component_key": "hubspot.read_contacts_batch",
+    "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_READ_BATCH_OF_CRM_OBJECTS_BY_ID_OR_PROPERTY_VALUES",
+    "provider_version": "20260721_00",
+    "effect": "read",
+    "allowed_inputs": ["archived", "idProperty", "inputs", "objectType", "properties", "propertiesWithHistory"],
+    "required_inputs": ["inputs", "objectType", "properties", "propertiesWithHistory"]
+  },
+  {
+    "provider": "composio",
     "operation": "google_sheets.upsert_rows",
     "app": "google_sheets",
     "component_key": "google_sheets.upsert_rows",

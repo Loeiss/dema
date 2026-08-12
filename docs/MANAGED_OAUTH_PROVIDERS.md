@@ -64,6 +64,23 @@ Cette preuve certifie les trois contrats et la barrière `at_most_once`. Le
 routeur reste volontairement progressif : il ne prétend pas encore couvrir les
 milliers d'actions du catalogue.
 
+La sémantique métier « contacts appelés » a ensuite été corrigée et vérifiée le
+même jour : HubSpot porte `hs_call_status` sur l'objet CRM `calls`, pas sur le
+contact. Le graphe certifié fait donc désormais :
+
+1. recherche des appels `COMPLETED` avec
+   `HUBSPOT_SEARCH_CRM_OBJECTS_BY_CRITERIA@20260721_00` ;
+2. lecture des associations appels → contacts ;
+3. lecture groupée des contacts associés ;
+4. trois transformations JSON pures dans le Sandbox Modal ;
+5. upsert Sheets puis résumé Gmail uniquement s'il existe au moins un contact.
+
+L'acceptance réelle a réussi avec les comptes du workspace pilote. Le compte
+HubSpot utilisé ne contenait aucun appel `COMPLETED` : la lecture et les
+transformations ont réussi, les étapes dépendantes ont été ignorées proprement,
+et **zéro écriture** Sheets/Gmail n'a été envoyée. Ce scénario vide est un succès
+métier attendu et non une livraison dégradée.
+
 La couche générique gère maintenant les horaires, DAG, références de sorties,
 conditions, boucles bornées, sandbox sans écriture, outbox idempotente, leases
 et reprise après crash. Les sorties métier ne sont pas persistées en clair et
