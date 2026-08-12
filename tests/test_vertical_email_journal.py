@@ -95,6 +95,7 @@ def test_recipe_is_a_fixed_five_step_foreach_graph(tmp_path):
         "normalize_messages", "upsert_email_journal",
     ]
     assert automation.steps[2].foreach["max_items"] == 100
+    assert automation.steps[2].inputs["format"] == "metadata"
     assert automation.steps[4].inputs["rows"]["$ref"]["path"] == ("sheet_rows",)
 
 

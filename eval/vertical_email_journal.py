@@ -196,7 +196,10 @@ def build_email_journal_plan(
         LogicalStep(
             step_id="fetch_messages", kind=TaskKind.INTEGRATION_ACTION, effect=Effect.READ,
             operation=fetch_contract.operation, service=fetch_contract.app,
-            inputs=fetch_contract.validate_inputs({"message_id": {"$item": True}, "format": "full"}),
+            # Metadata is sufficient for the journal and keeps provider payloads
+            # below the isolated-runtime input ceiling; full email bodies are
+            # neither required nor forwarded to compute.
+            inputs=fetch_contract.validate_inputs({"message_id": {"$item": True}, "format": "metadata"}),
             depends_on=("extract_message_ids",),
             condition={"left": {"$ref": {"step": "extract_message_ids", "path": ["count"]}},
                        "op": "gt", "right": 0},
