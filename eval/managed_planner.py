@@ -15,11 +15,13 @@ try:
     from .managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
     from .runtime_orchestrator import LogicalAutomation, LogicalStep
     from .runtime_selector import TaskKind
+    from .fluxo_primitives import PRIMITIVES, validate_primitive
 except ImportError:  # pragma: no cover
     from automation_ir import AutomationTrigger, Effect, TriggerKind
     from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
     from runtime_orchestrator import LogicalAutomation, LogicalStep
     from runtime_selector import TaskKind
+    from fluxo_primitives import PRIMITIVES, validate_primitive
 
 
 class ManagedPlannerError(ValueError):
@@ -69,6 +71,7 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "effet externe. Préfère Python/JS/TS; Rust/Go/C/C++/Java uniquement pour un "
         "calcul réellement intensif.\n\n"
         f"OPÉRATIONS AUTORISÉES:\n{json.dumps(operations, ensure_ascii=False)}\n\n"
+        f"PRIMITIVES FLUXO GRATUITES:\n{json.dumps(sorted(PRIMITIVES), ensure_ascii=False)}\n\n"
         f"RUNTIMES POLYGLOTTES CERTIFIÉS:\n{json.dumps(dict(polyglot_runtimes or {}), ensure_ascii=False)}\n\n"
         f"DEMANDE:\n{str(request)[:5000]}\n\nRÉPONSES CLIENT:\n{str(answers)[:5000]}"
     )
@@ -104,6 +107,21 @@ def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog
         if not isinstance(row, Mapping) or set(row) - allowed:
             raise ManagedPlannerError("étape managée invalide")
         try:
+            if str(row.get("operation") or "") in PRIMITIVES:
+                if any(row.get(field) is not None for field in (
+                    "kind", "runtime", "runtime_version", "source",
+                )):
+                    raise ManagedPlannerError("champs runtime sur une primitive")
+                steps.append(LogicalStep(
+                    step_id=row.get("step_id"), kind=TaskKind.CONTROL,
+                    effect=Effect.READ, operation=str(row.get("operation")),
+                    inputs=validate_primitive(
+                        str(row.get("operation")), row.get("inputs") or {},
+                    ),
+                    depends_on=tuple(row.get("depends_on") or ()),
+                    condition=row.get("condition"), foreach=row.get("foreach"),
+                ))
+                continue
             if row.get("operation") == "compute.transform":
                 runtimes = dict(polyglot_runtimes or {})
                 runtime = str(row.get("runtime") or "")

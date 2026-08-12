@@ -15,8 +15,11 @@ from typing import Any, Callable, Mapping, Protocol
 
 try:
     from .automation_ir import AutomationIR, AutomationStep, Effect, StepKind
+    from .fluxo_primitives import (PrimitiveError, execute_instant_primitive,
+                                   validate_primitive)
 except ImportError:  # pragma: no cover
     from automation_ir import AutomationIR, AutomationStep, Effect, StepKind
+    from fluxo_primitives import PrimitiveError, execute_instant_primitive, validate_primitive
 
 
 class ManagedExecutionError(RuntimeError):
@@ -208,6 +211,16 @@ class ManagedGraphExecutor:
                                 tuple(results))
 
     def _execute_once(self, step: AutomationStep, inputs: Mapping[str, Any]) -> Any:
+        if step.kind is StepKind.CONTROL:
+            try:
+                validated = validate_primitive(str(step.operation), inputs)
+                if step.operation in {"flow.wait", "flow.subworkflow"}:
+                    if self.mode is ExecutionMode.SANDBOX:
+                        return {"captured": True, "primitive": step.operation}
+                    raise ManagedExecutionError("durable_control_required")
+                return execute_instant_primitive(str(step.operation), validated)
+            except PrimitiveError as exc:
+                raise ManagedExecutionError("invalid_control_primitive") from exc
         provider = self.providers.get(step.provider)
         if provider is None:
             raise ManagedExecutionError("provider_unavailable")

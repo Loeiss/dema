@@ -49,6 +49,7 @@ class StepKind(str, Enum):
     INTEGRATION_ACTION = "integration_action"
     CODE = "code"
     BROWSER = "browser"
+    CONTROL = "control"
 
 
 class Effect(str, Enum):
@@ -230,6 +231,7 @@ class AutomationStep:
     source: str | None = None
     instruction: str | None = None
     session_ref: str | None = None
+    operation: str | None = None
     condition: Mapping[str, Any] | None = None
     foreach: Mapping[str, Any] | None = None
     idempotency_key: str | None = None
@@ -285,7 +287,7 @@ class AutomationStep:
                 self, "account_ref", _optional_identifier(self.account_ref, "step.account_ref")
             )
             self._reject_fields("integration_action", "runtime", "runtime_version", "source",
-                                "instruction", "session_ref")
+                                "instruction", "session_ref", "operation")
         elif self.kind is StepKind.CODE:
             object.__setattr__(self, "runtime", _identifier(self.runtime, "step.runtime"))
             object.__setattr__(
@@ -295,8 +297,8 @@ class AutomationStep:
             )
             object.__setattr__(self, "source", _non_empty_string(self.source, "step.source"))
             self._reject_fields("code", "component_key", "component_version", "account_ref",
-                                "instruction", "session_ref")
-        else:
+                                "instruction", "session_ref", "operation")
+        elif self.kind is StepKind.BROWSER:
             object.__setattr__(
                 self, "instruction", _non_empty_string(self.instruction, "step.instruction")
             )
@@ -304,7 +306,16 @@ class AutomationStep:
                 self, "session_ref", _optional_identifier(self.session_ref, "step.session_ref")
             )
             self._reject_fields("browser", "component_key", "component_version", "account_ref",
-                                "runtime", "runtime_version", "source")
+                                "runtime", "runtime_version", "source", "operation")
+        else:
+            operation = _identifier(self.operation, "step.operation")
+            if operation not in {"data.aggregate", "data.paginate", "flow.wait", "flow.subworkflow"}:
+                raise IRValidationError("control operation is not certified")
+            object.__setattr__(self, "operation", operation)
+            if self.provider != "fluxo" or self.effect is not Effect.READ:
+                raise IRValidationError("control steps must be credential-free Fluxo reads")
+            self._reject_fields("control", "component_key", "component_version", "account_ref",
+                                "runtime", "runtime_version", "source", "instruction", "session_ref")
 
     def _reject_fields(self, kind: str, *names: str) -> None:
         present = [name for name in names if getattr(self, name) is not None]
@@ -326,6 +337,7 @@ class AutomationStep:
             },
             StepKind.CODE: {"runtime", "runtime_version", "source"},
             StepKind.BROWSER: {"instruction", "session_ref"},
+            StepKind.CONTROL: {"operation"},
         }
         kind = _enum_value(StepKind, payload.get("kind"), "step.kind")
         allowed = common | specific[kind]
@@ -367,10 +379,12 @@ class AutomationStep:
                 "runtime_version": self.runtime_version,
                 "source": self.source,
             })
-        else:
+        elif self.kind is StepKind.BROWSER:
             payload["instruction"] = self.instruction
             if self.session_ref is not None:
                 payload["session_ref"] = self.session_ref
+        else:
+            payload["operation"] = self.operation
         return payload
 
 

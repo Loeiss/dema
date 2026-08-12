@@ -59,6 +59,7 @@ class TaskKind(str, Enum):
     INTEGRATION_ACTION = "integration_action"
     CODE = "code"
     BROWSER = "browser"
+    CONTROL = "control"
 
 
 class SelectionMode(str, Enum):

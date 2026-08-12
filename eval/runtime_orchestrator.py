@@ -175,6 +175,11 @@ class LogicalStep:
             self.runtime, self.runtime_version, self.source,
         )):
             raise ValueError("runtime fields are reserved for code")
+        if self.kind is TaskKind.CONTROL and (
+            self.service is not None or self.component_key is not None
+            or self.account_ref is not None or self.effect is not Effect.READ
+        ):
+            raise ValueError("control steps are credential-free Fluxo reads")
 
     def routing_request(self) -> RuntimeRequest:
         """Return the unlocked request consumed by the runtime selector."""

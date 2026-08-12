@@ -41,6 +41,13 @@ class ManagedProviderCompiler:
         return contract
 
     def compile_step(self, step: LogicalStep) -> AutomationStep:
+        if step.kind.value == "control":
+            return AutomationStep(
+                step_id=step.step_id, kind=StepKind.CONTROL, effect=Effect.READ,
+                provider="fluxo", operation=step.operation, inputs=dict(step.inputs),
+                depends_on=step.depends_on, condition=step.condition,
+                foreach=step.foreach,
+            )
         if step.kind.value == "code":
             if step.operation != "compute.transform" or step.effect is not Effect.READ:
                 raise ManagedCatalogError("code logique non certifié")
@@ -99,6 +106,10 @@ class ManagedMultiProviderCompiler:
         )))
 
     def compile_step(self, step: LogicalStep) -> AutomationStep:
+        if step.kind.value == "control":
+            return ManagedProviderCompiler(
+                self.catalog, ManagedCompileContext("composio", {}),
+            ).compile_step(step)
         if step.kind.value == "code":
             # Code remains a separate runtime and never receives OAuth accounts.
             return ManagedProviderCompiler(
