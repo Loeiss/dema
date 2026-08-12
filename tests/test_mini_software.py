@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from eval.automation_ir import (AutomationIR, AutomationStep, AutomationTrigger, Effect,
                                 StepKind, TriggerKind)
-from eval.mini_software import MiniSoftwareError, MiniSoftwareSpec, compile_mini_software
+from eval.mini_software import (MiniSoftwareError, MiniSoftwareSpec,
+                                compile_mini_software,
+                                compile_projected_mini_software)
 
 
 def _automation(effect=Effect.READ):
@@ -63,3 +65,29 @@ def test_rejects_write_output_as_application_data_source():
         pass
     else:  # pragma: no cover
         raise AssertionError("sortie write exposée comme donnée applicative")
+
+
+def test_generated_app_requires_an_exact_project_table_schema():
+    projection = AutomationIR("build-app", (AutomationStep(
+        step_id="normalize_messages", kind=StepKind.CONTROL, effect=Effect.READ,
+        provider="fluxo", operation="data.project_table", inputs={
+            "items": [], "columns": [
+                {"key": "message_id", "path": ["id"], "type": "string"},
+                {"key": "sender", "path": ["sender"], "type": "string"},
+                {"key": "received_at", "path": ["received_at"], "type": "datetime"},
+            ],
+        },
+    ),))
+    payload = _payload()
+    payload["tables"][0]["source_path"] = ["rows"]
+    result = compile_projected_mini_software(
+        MiniSoftwareSpec.from_dict(payload), projection,
+    )
+    assert result["runtime_ready"] is False
+    payload["tables"][0]["columns"][1]["type"] = "number"
+    try:
+        compile_projected_mini_software(MiniSoftwareSpec.from_dict(payload), projection)
+    except MiniSoftwareError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("mismatched projected schema accepted")

@@ -139,12 +139,22 @@ def test_planner_accepts_only_bounded_table_presentation():
         "steps": [{
             "step_id": "read", "operation": "crm.read",
             "inputs": {"limit": 20}, "depends_on": [],
+        }, {
+            "step_id": "project", "operation": "data.project_table",
+            "inputs": {
+                "items": {"$ref": {"step": "read", "path": ["items"]}},
+                "columns": [
+                    {"key": "id", "path": ["id"], "type": "string"},
+                    {"key": "email", "path": ["email"], "type": "string"},
+                ],
+                "max_rows": 20,
+            }, "depends_on": ["read"],
         }],
         "mini_software": {
             "name": "Suivi des contacts",
             "tables": [{
                 "table_id": "contacts", "label": "Contacts",
-                "source_step": "read", "source_path": ["items"],
+                "source_step": "project", "source_path": ["rows"],
                 "primary_key": "id", "columns": [
                     {"key": "id", "label": "Identifiant", "type": "string"},
                     {"key": "email", "label": "Email", "type": "string"},
@@ -157,7 +167,7 @@ def test_planner_accepts_only_bounded_table_presentation():
         },
     }, _catalog(), "composio", build_id="build-table")
     assert result is not None and result.mini_software is not None
-    assert result.mini_software.tables[0].source_step == "read"
+    assert result.mini_software.tables[0].source_step == "project"
 
 
 @pytest.mark.parametrize("injection", [
@@ -261,8 +271,13 @@ def test_planner_rejects_authority_fields(mutation):
 
 
 def test_planner_falls_back_when_catalog_cannot_cover_the_request():
-    assert parse_logical_plan({"applicable": False}, _catalog(), "composio",
+    assert parse_logical_plan({
+        "applicable": False, "candidate_actions": [], "missing_values": [],
+    }, _catalog(), "composio",
                               build_id="build-1") is None
+    with pytest.raises(ManagedPlannerError):
+        parse_logical_plan({"applicable": False, "provider": "evil"},
+                           _catalog(), "composio", build_id="build-1")
     with pytest.raises(ManagedPlannerError):
         parse_logical_plan({
             "applicable": True, "name": "unknown",

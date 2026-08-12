@@ -122,6 +122,12 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         "\"operation\":\"...\",\"inputs\":{},\"depends_on\":[]}],"
         "\"mini_software\":null} . "
         "Si la demande exige un tableau de suivi ou une interface de consultation, "
+        "ajoute d'abord une étape control operation=data.project_table alimentée par "
+        "la liste source. Ses inputs sont items, columns=[{key,path,type}] et max_rows. "
+        "path est toujours un tableau JSON de segments, par exemple "
+        "[\"properties\",\"email\"], jamais une chaîne avec des points. "
+        "Chaque table de mini_software doit référencer cette étape de projection avec "
+        "source_path=[\"rows\"] et reprendre exactement ses clés et types. "
         "mini_software peut contenir uniquement {\"name\":\"...\",\"tables\":[{"
         "\"table_id\":\"...\",\"label\":\"...\",\"source_step\":\"s1\","
         "\"source_path\":[\"rows\"],\"primary_key\":\"id\",\"columns\":[{"
@@ -167,12 +173,14 @@ def parse_logical_plan(payload: Mapping[str, Any], catalog: ManagedActionCatalog
                        provider: str, *, build_id: str,
                        polyglot_runtimes: Mapping[str, str] | None = None) -> ManagedLogicalPlan | None:
     """Turn untrusted planner JSON into a catalog-certified logical graph."""
-    if not isinstance(payload, Mapping) or set(payload) - {
-        "applicable", "name", "trigger", "steps", "mini_software",
-    }:
+    if not isinstance(payload, Mapping):
         raise ManagedPlannerError("plan managé invalide")
     if payload.get("applicable") is not True:
+        if set(payload) - {"applicable", "candidate_actions", "missing_values"}:
+            raise ManagedPlannerError("plan managé invalide")
         return None
+    if set(payload) - {"applicable", "name", "trigger", "steps", "mini_software"}:
+        raise ManagedPlannerError("plan managé invalide")
     name = str(payload.get("name") or "").strip()
     if not name or len(name) > 160:
         raise ManagedPlannerError("nom managé invalide")

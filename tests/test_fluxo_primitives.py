@@ -22,6 +22,27 @@ def test_aggregate_and_pagination_are_bounded_and_deterministic() -> None:
         raise AssertionError("unbounded pagination accepted")
 
 
+def test_table_projection_has_a_bounded_deterministic_schema() -> None:
+    projected = execute_instant_primitive("data.project_table", {
+        "items": [{"contact": {"id": "c-1", "score": "84"}}],
+        "columns": [
+            {"key": "contact_id", "path": "contact.id", "type": "string"},
+            {"key": "score", "path": ["contact", "score"], "type": "number"},
+        ],
+        "max_rows": 20,
+    })
+    assert projected == {"rows": [{"contact_id": "c-1", "score": 84.0}]}
+    try:
+        execute_instant_primitive("data.project_table", {
+            "items": [{"id": "c-1", "secret": "x"}],
+            "columns": [{"key": "id", "path": ["missing"], "type": "string"}],
+        })
+    except PrimitiveError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("missing projection path accepted")
+
+
 def test_control_step_roundtrips_and_executes_without_provider() -> None:
     step = AutomationStep(
         step_id="aggregate", kind=StepKind.CONTROL, effect=Effect.READ,
@@ -58,4 +79,3 @@ def test_durable_controls_are_proved_in_sandbox_but_never_block_a_worker() -> No
     assert sandbox.status == "succeeded"
     assert production.status == "failed"
     assert production.steps[0].error_category == "durable_control_required"
-

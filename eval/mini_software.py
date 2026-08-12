@@ -12,9 +12,9 @@ import re
 from typing import Any, Mapping
 
 try:
-    from .automation_ir import AutomationIR, Effect
+    from .automation_ir import AutomationIR, Effect, StepKind
 except ImportError:  # pragma: no cover
-    from automation_ir import AutomationIR, Effect
+    from automation_ir import AutomationIR, Effect, StepKind
 
 
 class MiniSoftwareError(ValueError):
@@ -195,3 +195,28 @@ def compile_mini_software(spec: MiniSoftwareSpec, automation: AutomationIR) -> d
         # Publication is fail-closed until a private data projection/store is wired.
         "runtime_ready": False,
     }
+
+
+def compile_projected_mini_software(
+    spec: MiniSoftwareSpec, automation: AutomationIR,
+) -> dict[str, Any]:
+    """Compile a generated app only from deterministic table projections."""
+    steps = {step.step_id: step for step in automation.steps}
+    for table in spec.tables:
+        source = steps.get(table.source_step)
+        if (source is None or source.kind is not StepKind.CONTROL
+                or source.operation != "data.project_table"
+                or table.source_path != ("rows",)):
+            raise MiniSoftwareError("projection de table non certifiée")
+        projected = source.inputs.get("columns")
+        expected = [
+            {"key": column.key, "type": column.value_type}
+            for column in table.columns
+        ]
+        actual = [
+            {"key": row.get("key"), "type": row.get("type")}
+            for row in projected
+        ] if isinstance(projected, (list, tuple)) else []
+        if actual != expected:
+            raise MiniSoftwareError("schéma de projection incohérent")
+    return compile_mini_software(spec, automation)

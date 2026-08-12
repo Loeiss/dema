@@ -318,7 +318,10 @@ class AutomationStep:
                                 "runtime", "runtime_version", "source", "operation")
         else:
             operation = _identifier(self.operation, "step.operation")
-            if operation not in {"data.aggregate", "data.paginate", "flow.wait", "flow.subworkflow"}:
+            if operation not in {
+                "data.aggregate", "data.paginate", "data.project_table",
+                "flow.wait", "flow.subworkflow",
+            }:
                 raise IRValidationError("control operation is not certified")
             object.__setattr__(self, "operation", operation)
             if self.provider != "fluxo" or self.effect is not Effect.READ:

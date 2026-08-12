@@ -208,7 +208,8 @@ from mini_software_store import (MiniSoftwareStore,  # noqa: E402
 from action_certification_store import (ActionCertificationStore,  # noqa: E402
                                         ActionCertificationStoreError)
 from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
-                           compile_mini_software)
+                           compile_mini_software,
+                           compile_projected_mini_software)
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
                                ManagedRuntimeError, PipedreamRuntimeWorker)
 from managed_runtime import (ManagedRepairWorker, ManagedRuntimeWorker,  # noqa: E402
@@ -693,11 +694,14 @@ def _compile_and_sandbox_managed_plan(
     planned_mini_spec = getattr(planned, "mini_software", None)
     if mini_spec is not None or planned_mini_spec is not None:
         try:
-            compiled_app = compile_mini_software(
-                (MiniSoftwareSpec.from_dict(mini_spec)
-                 if mini_spec is not None else planned_mini_spec),
-                automation,
-            )
+            if planned_mini_spec is not None and mini_spec is None:
+                compiled_app = compile_projected_mini_software(
+                    planned_mini_spec, automation,
+                )
+            else:
+                compiled_app = compile_mini_software(
+                    MiniSoftwareSpec.from_dict(mini_spec), automation,
+                )
             mini_app = _mini_software_store().publish(
                 workspace_id, str(created["id"]), compiled_app,
             )
