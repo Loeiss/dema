@@ -18,6 +18,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
+from eval.managed_trigger_catalog import ManagedTriggerCatalog
 
 from .managed_auth import canonical_from_provider, composio_app, provider_app
 
@@ -327,6 +328,37 @@ class ComposioProvider:
         if value not in owned:
             raise LookupError("compte introuvable dans cet espace")
         self._request("DELETE", f"/api/v3.1/connected_accounts/{quote(value, safe='')}", query={"revoke_on_delete": "true"})
+
+    def create_trigger(self, workspace_id: str, operation: str,
+                       config: Mapping[str, Any]) -> dict[str, str]:
+        """Create one reviewed event subscription for a tenant-owned account."""
+        contract = ManagedTriggerCatalog().require_operation(operation)
+        accounts = [account for account in self.list_accounts(workspace_id, contract.app)
+                    if account.get("healthy") is True]
+        if len(accounts) != 1:
+            raise ComposioAPIError("account_required" if not accounts else "ambiguous_account")
+        definition = self._request(
+            "GET", f"/api/v3/triggers_types/{quote(contract.provider_slug, safe='')}",
+            query={"toolkit_versions": contract.provider_version},
+        )
+        if not isinstance(definition, Mapping) \
+                or str(definition.get("slug") or "").upper() != contract.provider_slug \
+                or str(definition.get("version") or "") != contract.provider_version:
+            raise ComposioAPIError("trigger_contract_changed")
+        response = self._request(
+            "POST",
+            f"/api/v3/trigger_instances/{quote(contract.provider_slug, safe='')}/upsert",
+            payload={
+                "connected_account_id": str(accounts[0]["id"]),
+                "user_id": _external_user_id(workspace_id),
+                "trigger_config": contract.validate_config(config),
+                "toolkit_versions": {provider_app("composio", contract.app): contract.provider_version},
+            },
+        )
+        trigger_id = str(response.get("trigger_id") or "") if isinstance(response, Mapping) else ""
+        if not trigger_id.startswith("ti_") or len(trigger_id) > 240:
+            raise ComposioAPIError("invalid_trigger_response")
+        return {"id": trigger_id, "operation": contract.operation, "state": "active"}
 
     def effect_for_action(self, component_key: str, component_version: str) -> str | None:
         """Return only the effect certified by the private Fluxo manifest."""

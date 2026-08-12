@@ -154,5 +154,197 @@
     "provider_action": "NOTION_ARCHIVE_NOTION_PAGE", "provider_version": "20260730_00",
     "effect": "write", "allowed_inputs": ["archive", "page_id"], "required_inputs": ["page_id"],
     "idempotent": true, "delivery_semantics": "idempotent"
+  },
+  {
+    "provider": "composio", "operation": "hubspot.read_contact", "app": "hubspot",
+    "component_key": "hubspot.read_contact", "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_READ_CONTACT", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["archived", "associations", "contactId", "properties", "propertiesWithHistory"], "required_inputs": ["contactId"]
+  },
+  {
+    "provider": "composio", "operation": "hubspot.list_contacts", "app": "hubspot",
+    "component_key": "hubspot.list_contacts", "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_LIST_CONTACTS", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["after", "archived", "associations", "limit", "properties", "propertiesWithHistory"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "hubspot.read_company", "app": "hubspot",
+    "component_key": "hubspot.read_company", "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_GET_COMPANY", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["archived", "associations", "companyId", "properties", "propertiesWithHistory"], "required_inputs": ["companyId"]
+  },
+  {
+    "provider": "composio", "operation": "hubspot.list_companies", "app": "hubspot",
+    "component_key": "hubspot.list_companies", "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_LIST_COMPANIES", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["after", "archived", "associations", "limit", "properties", "propertiesWithHistory"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "hubspot.read_deal", "app": "hubspot",
+    "component_key": "hubspot.read_deal", "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_GET_DEAL", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["archived", "associations", "dealId", "properties", "propertiesWithHistory"], "required_inputs": ["dealId"]
+  },
+  {
+    "provider": "composio", "operation": "hubspot.list_deals", "app": "hubspot",
+    "component_key": "hubspot.list_deals", "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_LIST_DEALS", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["after", "archived", "associations", "limit", "properties", "propertiesWithHistory"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "hubspot.create_contact", "app": "hubspot",
+    "component_key": "hubspot.create_contact", "component_version": "1.0.0",
+    "provider_action": "HUBSPOT_CREATE_CONTACT", "provider_version": "20260721_00",
+    "effect": "write", "allowed_inputs": ["email", "firstname", "lastname", "phone", "company", "jobtitle", "website", "custom_properties"], "required_inputs": ["email"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "gmail.fetch_emails", "app": "gmail",
+    "component_key": "gmail.fetch_emails", "component_version": "1.0.0",
+    "provider_action": "GMAIL_FETCH_EMAILS", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["ids_only", "include_payload", "include_spam_trash", "label_ids", "max_results", "page_token", "query", "user_id", "verbose"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "gmail.fetch_thread", "app": "gmail",
+    "component_key": "gmail.fetch_thread", "component_version": "1.0.0",
+    "provider_action": "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["page_token", "thread_id", "user_id"], "required_inputs": ["thread_id"]
+  },
+  {
+    "provider": "composio", "operation": "gmail.list_threads", "app": "gmail",
+    "component_key": "gmail.list_threads", "component_version": "1.0.0",
+    "provider_action": "GMAIL_LIST_THREADS", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["max_results", "page_token", "query", "user_id", "verbose"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "gmail.list_labels", "app": "gmail",
+    "component_key": "gmail.list_labels", "component_version": "1.0.0",
+    "provider_action": "GMAIL_LIST_LABELS", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["include_details", "user_id"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "gmail.get_label", "app": "gmail",
+    "component_key": "gmail.get_label", "component_version": "1.0.0",
+    "provider_action": "GMAIL_GET_LABEL", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["id", "user_id"], "required_inputs": ["id"]
+  },
+  {
+    "provider": "composio", "operation": "gmail.create_draft", "app": "gmail",
+    "component_key": "gmail.create_draft", "component_version": "1.0.0",
+    "provider_action": "GMAIL_CREATE_EMAIL_DRAFT", "provider_version": "20260721_00",
+    "effect": "write", "allowed_inputs": ["attachment", "bcc", "body", "cc", "extra_recipients", "is_html", "recipient_email", "subject", "thread_id", "user_id"], "required_inputs": ["body", "recipient_email", "subject"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "gmail.reply_thread", "app": "gmail",
+    "component_key": "gmail.reply_thread", "component_version": "1.0.0",
+    "provider_action": "GMAIL_REPLY_TO_THREAD", "provider_version": "20260721_00",
+    "effect": "write", "allowed_inputs": ["attachment", "bcc", "cc", "extra_recipients", "is_html", "message_body", "recipient_email", "thread_id", "user_id"], "required_inputs": ["message_body", "thread_id"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.batch_get", "app": "google_sheets",
+    "component_key": "google_sheets.batch_get", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_BATCH_GET", "provider_version": "20260812_00",
+    "effect": "read", "allowed_inputs": ["dateTimeRenderOption", "empty_strings_filtered", "majorDimension", "ranges", "spreadsheet_id", "valueRenderOption"], "required_inputs": ["spreadsheet_id"]
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.list_sheets", "app": "google_sheets",
+    "component_key": "google_sheets.list_sheets", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_GET_SHEET_NAMES", "provider_version": "20260812_00",
+    "effect": "read", "allowed_inputs": ["exclude_hidden", "spreadsheet_id"], "required_inputs": ["spreadsheet_id"]
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.get_spreadsheet", "app": "google_sheets",
+    "component_key": "google_sheets.get_spreadsheet", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_GET_SPREADSHEET_INFO", "provider_version": "20260812_00",
+    "effect": "read", "allowed_inputs": ["exclude_tables_in_banded_ranges", "fields", "include_grid_data", "ranges", "spreadsheet_id"], "required_inputs": ["spreadsheet_id"]
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.append_values", "app": "google_sheets",
+    "component_key": "google_sheets.append_values", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_SPREADSHEETS_VALUES_APPEND", "provider_version": "20260812_00",
+    "effect": "write", "allowed_inputs": ["includeValuesInResponse", "insertDataOption", "majorDimension", "range", "responseDateTimeRenderOption", "responseValueRenderOption", "spreadsheetId", "valueInputOption", "values"], "required_inputs": ["range", "spreadsheetId", "valueInputOption", "values"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.update_values", "app": "google_sheets",
+    "component_key": "google_sheets.update_values", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_VALUES_UPDATE", "provider_version": "20260812_00",
+    "effect": "write", "allowed_inputs": ["auto_expand_sheet", "include_values_in_response", "major_dimension", "range", "response_datetime_render_option", "response_value_render_option", "spreadsheet_id", "value_input_option", "values"], "required_inputs": ["range", "spreadsheet_id", "value_input_option", "values"], "idempotent": true, "delivery_semantics": "idempotent"
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.insert_row", "app": "google_sheets",
+    "component_key": "google_sheets.insert_row", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_CREATE_SPREADSHEET_ROW", "provider_version": "20260812_00",
+    "effect": "write", "allowed_inputs": ["include_spreadsheet_in_response", "inherit_from_before", "insert_index", "response_include_grid_data", "response_ranges", "sheet_id", "sheet_name", "spreadsheet_id"], "required_inputs": ["spreadsheet_id"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "google_sheets.add_sheet", "app": "google_sheets",
+    "component_key": "google_sheets.add_sheet", "component_version": "1.0.0",
+    "provider_action": "GOOGLESHEETS_ADD_SHEET", "provider_version": "20260812_00",
+    "effect": "write", "allowed_inputs": ["data_source_config", "force_unique", "object_sheet_config", "properties", "spreadsheet_id", "title"], "required_inputs": ["spreadsheet_id", "title"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "slack.conversation_history", "app": "slack",
+    "component_key": "slack.conversation_history", "component_version": "1.0.0",
+    "provider_action": "SLACK_FETCH_CONVERSATION_HISTORY", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["channel", "cursor", "include_all_metadata", "inclusive", "latest", "limit", "oldest"], "required_inputs": ["channel"]
+  },
+  {
+    "provider": "composio", "operation": "slack.fetch_thread", "app": "slack",
+    "component_key": "slack.fetch_thread", "component_version": "1.0.0",
+    "provider_action": "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["channel", "cursor", "include_all_metadata", "inclusive", "latest", "limit", "oldest", "ts"], "required_inputs": ["channel", "ts"]
+  },
+  {
+    "provider": "composio", "operation": "slack.list_users", "app": "slack",
+    "component_key": "slack.list_users", "component_version": "1.0.0",
+    "provider_action": "SLACK_LIST_ALL_USERS", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["cursor", "include_locale", "limit", "team_id"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "slack.get_user", "app": "slack",
+    "component_key": "slack.get_user", "component_version": "1.0.0",
+    "provider_action": "SLACK_RETRIEVE_DETAILED_USER_INFORMATION", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["include_locale", "user"], "required_inputs": ["user"]
+  },
+  {
+    "provider": "composio", "operation": "slack.search_messages", "app": "slack",
+    "component_key": "slack.search_messages", "component_version": "1.0.0",
+    "provider_action": "SLACK_SEARCH_MESSAGES", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["auto_paginate", "count", "cursor", "highlight", "page", "query", "sort", "sort_dir", "team_id"], "required_inputs": ["query"]
+  },
+  {
+    "provider": "composio", "operation": "slack.add_reaction", "app": "slack",
+    "component_key": "slack.add_reaction", "component_version": "1.0.0",
+    "provider_action": "SLACK_ADD_REACTION_TO_AN_ITEM", "provider_version": "20260721_00",
+    "effect": "write", "allowed_inputs": ["channel", "name", "timestamp"], "required_inputs": ["channel", "name", "timestamp"], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "notion.fetch_database", "app": "notion",
+    "component_key": "notion.fetch_database", "component_version": "1.0.0",
+    "provider_action": "NOTION_FETCH_DATABASE", "provider_version": "20260730_00",
+    "effect": "read", "allowed_inputs": ["database_id"], "required_inputs": ["database_id"]
+  },
+  {
+    "provider": "composio", "operation": "notion.query_database", "app": "notion",
+    "component_key": "notion.query_database", "component_version": "1.0.0",
+    "provider_action": "NOTION_QUERY_DATABASE", "provider_version": "20260730_00",
+    "effect": "read", "allowed_inputs": ["database_id", "page_size", "sorts", "start_cursor"], "required_inputs": ["database_id"]
+  },
+  {
+    "provider": "composio", "operation": "notion.fetch_row", "app": "notion",
+    "component_key": "notion.fetch_row", "component_version": "1.0.0",
+    "provider_action": "NOTION_FETCH_ROW", "provider_version": "20260730_00",
+    "effect": "read", "allowed_inputs": ["page_id"], "required_inputs": ["page_id"]
+  },
+  {
+    "provider": "composio", "operation": "notion.list_users", "app": "notion",
+    "component_key": "notion.list_users", "component_version": "1.0.0",
+    "provider_action": "NOTION_LIST_USERS", "provider_version": "20260730_00",
+    "effect": "read", "allowed_inputs": ["page_size", "start_cursor"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "notion.create_comment", "app": "notion",
+    "component_key": "notion.create_comment", "component_version": "1.0.0",
+    "provider_action": "NOTION_CREATE_COMMENT", "provider_version": "20260730_00",
+    "effect": "write", "allowed_inputs": ["comment", "discussion_id", "parent_page_id"], "required_inputs": ["comment"], "required_any_of": [["comment", "discussion_id"], ["comment", "parent_page_id"]], "delivery_semantics": "at_most_once"
   }
 ]

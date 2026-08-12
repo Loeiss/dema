@@ -66,7 +66,7 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
     )
     installed.chmod(0o600)
     catalog = ManagedActionCatalog.from_file(installed)
-    assert len(catalog) == 18
+    assert len(catalog) == 50
     assert catalog.require(
         "composio", "gmail.send_email", "1.0.0",
     ).write_delivery_semantics == "at_most_once"
@@ -88,6 +88,15 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
     create_page = catalog.require("composio", "notion.create_page", "1.0.0")
     assert create_page.write_delivery_semantics == "at_most_once"
     assert create_page.validate_inputs({"parent_id": "page", "title": "Fluxo test"})
+    assert catalog.require(
+        "composio", "slack.search_messages", "1.0.0",
+    ).provider_version == "20260721_00"
+    assert catalog.require(
+        "composio", "google_sheets.update_values", "1.0.0",
+    ).write_delivery_semantics == "idempotent"
+    assert catalog.require(
+        "composio", "notion.query_database", "1.0.0",
+    ).effect is Effect.READ
     archive_page = catalog.require("composio", "notion.archive_page", "1.0.0")
     assert archive_page.idempotent is True
     assert archive_page.write_delivery_semantics == "idempotent"

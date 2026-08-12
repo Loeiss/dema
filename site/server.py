@@ -493,13 +493,31 @@ def _compile_and_sandbox_managed_plan(
 def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
     """Return explicit certified and unsupported service names in a request."""
     normalized = re.sub(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", "", str(text).lower())
-    aliases = {"google sheets": "google_sheets", "gmail": "gmail", "hubspot": "hubspot"}
+    aliases = {
+        "google sheets": "google_sheets",
+        "gmail": "gmail",
+        "hubspot": "hubspot",
+        "slack": "slack",
+        "notion": "notion",
+    }
     certified = {app for label, app in aliases.items()
                  if re.search(r"\b" + re.escape(label) + r"\b", normalized)}
     unsupported = {label for label in _SERVICE_HINTS
                    if label not in aliases
                    and re.search(r"\b" + re.escape(label) + r"\b", normalized)}
     return certified, unsupported
+
+
+def _legacy_n8n_fallback_enabled() -> bool:
+    """Keep legacy n8n builds behind an explicit, removable migration switch.
+
+    Existing installations retain their historical behaviour for now. New Fluxo
+    deployments can set ``FLUXO_LEGACY_N8N_FALLBACK=false`` and fail honestly when
+    the direct runtime cannot yet compile a request, instead of silently creating
+    a different n8n product.
+    """
+    return str(os.environ.get("FLUXO_LEGACY_N8N_FALLBACK", "true")).strip().lower() \
+        in {"1", "true", "yes", "on"}
 
 
 def _managed_preview_workflow(name: str, operations: list[str]) -> dict[str, Any]:
@@ -8227,7 +8245,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["done"] = True
                     _finish_job_trace(job, j, "build")
                     return
-                log("Catalogue managé insuffisant pour cette demande : fallback n8n explicite.")
+                if _legacy_n8n_fallback_enabled():
+                    log("Catalogue managé insuffisant : moteur n8n historique explicitement autorisé.")
             except Exception:  # noqa: BLE001 - never expose provider/customer payloads
                 if detects_called_contacts_vertical(_managed_request_text):
                     log("Verticale certifiée non prouvée : aucune activation ni fallback opaque.")
@@ -8243,7 +8262,23 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["done"] = True
                     _finish_job_trace(job, j, "build")
                     return
-                log("Voie managée non certifiable pour cette demande : fallback n8n explicite.")
+                if _legacy_n8n_fallback_enabled():
+                    log("Voie managée non certifiable : moteur n8n historique explicitement autorisé.")
+        if not _legacy_n8n_fallback_enabled():
+            log("Cette demande sort encore du catalogue direct Fluxo ; aucun fallback n8n silencieux.")
+            j["runtime_kind"] = "managed"
+            j["deliverable"] = False
+            j["draft_available"] = False
+            j["quality_status"] = "direct_runtime_unsupported"
+            j["guide"] = (
+                "Une opération, une application ou un compte requis n’est pas encore "
+                "certifié dans le runtime direct Fluxo. Le build n’a pas été remplacé "
+                "silencieusement par un workflow n8n."
+            )
+            meter.mark("gen"); meter.mark("verif"); meter.mark("fix")
+            j["done"] = True
+            _finish_job_trace(job, j, "build")
+            return
         log("Recherche d'exemples vérifiés (RAG)...")
         try:
             from recipe_library import as_prompt, retrieve  # noqa: E402
@@ -10372,7 +10407,12 @@ class H(BaseHTTPRequestHandler):
                         f"{body.get('ask') or ''}\n{body.get('answers') or ''}"
                     )
                     if not required_apps or unsupported:
-                        return {"ok": False, "applicable": False, "fallback": "n8n"}
+                        return {
+                            "ok": False,
+                            "applicable": False,
+                            "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
+                                         else "unsupported"),
+                        }
                     prompt = planner_prompt(
                         str(body.get("ask") or ""), str(body.get("answers") or ""),
                         _managed_action_catalog(), provider_id,
@@ -10396,7 +10436,8 @@ class H(BaseHTTPRequestHandler):
                     )
                     if result is None:
                         return {"ok": False, "applicable": False,
-                                "fallback": "n8n"}
+                                "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
+                                             else "unsupported")}
                     return {"ok": True, "applicable": True, **result}
 
                 try:
@@ -10405,12 +10446,14 @@ class H(BaseHTTPRequestHandler):
                     )
                 except (ManagedPlannerError, ManagedCatalogError, AutomationStoreError):
                     self._send({"ok": False, "error": "plan managé non certifiable",
-                                "fallback": "n8n"}, code=409,
+                                "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
+                                             else "unsupported")}, code=409,
                                headers={"Cache-Control": "no-store"})
                     return
                 except Exception:
                     self._send({"ok": False, "error": "test managé indisponible",
-                                "fallback": "n8n"}, code=502,
+                                "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
+                                             else "unsupported")}, code=502,
                                headers={"Cache-Control": "no-store"})
                     return
                 if ok:
