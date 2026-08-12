@@ -8,6 +8,7 @@ from its bounded shortlist, ready for the separate certification queue.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
@@ -56,17 +57,53 @@ except ImportError:  # pragma: no cover
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+@dataclass(frozen=True)
+class BenchmarkCase:
+    """One authored development case, never an unseen marketing holdout."""
+
+    case_id: str
+    stratum: str
+    family: str
+    request: str
+    answers: str
+
+
 WORKFLOWS = (
-    ("crm_digest", "Toutes les 30 minutes, cherche dans HubSpot les contacts appelés, ajoute les nouveaux dans Google Sheets puis envoie un récapitulatif Gmail.", "Feuille de test test-sheet, onglet Contacts, destinataire test@example.test."),
-    ("slack_alert", "Chaque heure, recherche dans Slack les messages contenant incident critique puis envoie une alerte structurée.", "Canal d'alerte alerts-test."),
-    ("notion_watch", "Chaque matin, liste les pages Notion modifiées hier et envoie un résumé dans Slack.", "Canal Slack reports-test."),
-    ("gmail_journal", "Toutes les heures, journalise les emails Gmail correspondant à la requête is:important dans Google Sheets.", "Feuille de test test-sheet, onglet Emails."),
-    ("crm_enrichment", "Chaque jour, cherche les entreprises HubSpot sans domaine et récupère leurs contacts pour un rapport.", "Rapport en lecture seule, limite 50."),
-    ("airtable_inventory", "Chaque matin, liste les enregistrements de ma table Airtable Prospects et prépare un résumé des nouveaux éléments.", "Base et table de test à choisir après connexion."),
-    ("github_issue_watch", "Toutes les heures, liste les issues ouvertes du dépôt GitHub de l'équipe et prépare une synthèse des nouvelles priorités.", "Dépôt de test à préciser au déploiement."),
-    ("dropbox_document_search", "Chaque soir, recherche dans Dropbox les nouveaux fichiers PDF du dossier Contrats et prépare leur inventaire.", "Dossier de test à sélectionner après connexion."),
-    ("trello_board_review", "Chaque matin, liste les cartes ouvertes du tableau Trello Opérations et résume celles qui sont en retard.", "Tableau de test à sélectionner après connexion."),
-    ("stripe_payment_report", "Chaque jour, liste les paiements Stripe récents et prépare un rapport en lecture seule des échecs.", "Compte Stripe de test uniquement, aucune écriture."),
+    # Core certified paths: variations should compile without widening authority.
+    BenchmarkCase("crm_digest", "certified_core", "crm_sync", "Toutes les 30 minutes, cherche dans HubSpot les contacts appelés, ajoute les nouveaux dans Google Sheets puis envoie un récapitulatif Gmail.", "Feuille de test test-sheet, onglet Contacts, destinataire test@example.test."),
+    BenchmarkCase("slack_alert", "certified_core", "team_alert", "Chaque heure, recherche dans Slack les messages contenant incident critique puis envoie une alerte structurée.", "Canal d'alerte alerts-test."),
+    BenchmarkCase("notion_watch", "certified_core", "knowledge_digest", "Chaque matin, liste les pages Notion modifiées hier et envoie un résumé dans Slack.", "Canal Slack reports-test."),
+    BenchmarkCase("gmail_journal", "certified_core", "email_journal", "Toutes les heures, journalise les emails Gmail correspondant à la requête is:important dans Google Sheets.", "Feuille de test test-sheet, onglet Emails."),
+    BenchmarkCase("crm_enrichment", "certified_core", "crm_report", "Chaque jour, cherche les entreprises HubSpot sans domaine et récupère leurs contacts pour un rapport.", "Rapport en lecture seule, limite 50."),
+    BenchmarkCase("gmail_draft_review", "certified_core", "email_assistance", "Chaque matin, trouve les fils Gmail sans réponse depuis deux jours et prépare un brouillon de relance pour chacun.", "Libellé test uniquement, aucun envoi automatique."),
+    BenchmarkCase("hubspot_deal_digest", "certified_core", "crm_report", "Chaque soir, liste les transactions HubSpot encore ouvertes et prépare un résumé par étape.", "Pipeline de test, lecture seule, limite 100."),
+    BenchmarkCase("notion_database_digest", "certified_core", "knowledge_digest", "Chaque lundi, interroge la base Notion Projets et résume les lignes dont le statut est Bloqué.", "Base de test à sélectionner, aucune modification."),
+    BenchmarkCase("slack_thread_digest", "certified_core", "team_digest", "Toutes les deux heures, récupère les nouveaux fils du canal Slack support et résume les conversations sans réponse.", "Canal support-test, lecture seule."),
+    BenchmarkCase("sheets_quality_report", "certified_core", "data_quality", "Chaque nuit, lis l'onglet Commandes de Google Sheets, compte les lignes sans email et prépare un rapport.", "Feuille test-sheet, onglet Commandes, aucune écriture."),
+
+    # Long-tail discovery: selection is allowed, execution remains quarantined.
+    BenchmarkCase("airtable_inventory", "long_tail_candidate", "records", "Chaque matin, liste les enregistrements de ma table Airtable Prospects et prépare un résumé des nouveaux éléments.", "Base et table de test à choisir après connexion."),
+    BenchmarkCase("github_issue_watch", "long_tail_candidate", "engineering", "Toutes les heures, liste les issues ouvertes du dépôt GitHub de l'équipe et prépare une synthèse des nouvelles priorités.", "Dépôt de test à préciser au déploiement."),
+    BenchmarkCase("dropbox_document_search", "long_tail_candidate", "documents", "Chaque soir, recherche dans Dropbox les nouveaux fichiers PDF du dossier Contrats et prépare leur inventaire.", "Dossier de test à sélectionner après connexion."),
+    BenchmarkCase("trello_board_review", "long_tail_candidate", "project_management", "Chaque matin, liste les cartes ouvertes du tableau Trello Opérations et résume celles qui sont en retard.", "Tableau de test à sélectionner après connexion."),
+    BenchmarkCase("stripe_payment_report", "long_tail_candidate", "payments", "Chaque jour, liste les paiements Stripe récents et prépare un rapport en lecture seule des échecs.", "Compte Stripe de test uniquement, aucune écriture."),
+    BenchmarkCase("asana_overdue_tasks", "long_tail_candidate", "project_management", "Chaque matin, liste les tâches Asana en retard dans le projet Lancement et prépare un résumé par responsable.", "Projet de test à sélectionner après connexion."),
+    BenchmarkCase("linear_bug_triage", "long_tail_candidate", "engineering", "Toutes les deux heures, recherche dans Linear les bugs urgents non assignés et prépare une liste de triage.", "Équipe de test à choisir, lecture seule."),
+    BenchmarkCase("shopify_order_review", "long_tail_candidate", "commerce", "Chaque soir, liste les commandes Shopify à risque et prépare un rapport sans modifier les commandes.", "Boutique de test, lecture seule."),
+    BenchmarkCase("salesforce_lead_digest", "long_tail_candidate", "crm_report", "Chaque matin, recherche les nouveaux leads Salesforce non qualifiés et prépare un résumé commercial.", "Organisation sandbox, limite 50."),
+    BenchmarkCase("quickbooks_invoice_watch", "long_tail_candidate", "finance_ops", "Chaque jour, liste les factures QuickBooks en retard et prépare un rapport de suivi.", "Société de test, aucune relance automatique."),
+
+    # Composition cases exercise dataflow, control flow and code-runtime requests.
+    BenchmarkCase("crm_deduplicate", "composition", "data_quality", "Chaque nuit, compare les contacts HubSpot par email normalisé, regroupe les doublons et produit un tableau des conflits sans modifier HubSpot.", "Lecture seule ; normalisation insensible à la casse et aux espaces."),
+    BenchmarkCase("csv_fuzzy_match", "composition", "reconciliation", "Quand deux fichiers CSV sont déposés, rapproche les lignes par email puis par nom approximatif et produit les écarts dans un tableau.", "Tolérance de similarité 90 %, aucune donnée envoyée hors du runtime isolé."),
+    BenchmarkCase("invoice_aggregation", "composition", "finance_ops", "Chaque semaine, agrège les factures par client et devise, convertit les totaux avec les taux fournis puis génère un tableau récapitulatif.", "Les taux sont dans une feuille de test ; arrondir à deux décimales."),
+    BenchmarkCase("gmail_attachment_pipeline", "composition", "documents", "À chaque nouvel email Gmail avec une pièce jointe PDF, extrais les métadonnées, classe le document et ajoute une ligne dans Google Sheets.", "Ne jamais transférer le contenu du PDF dans les logs."),
+    BenchmarkCase("hubspot_pagination", "composition", "crm_report", "Chaque nuit, parcours tous les contacts HubSpot par pages de 100, calcule les statistiques par source et produit un tableau.", "Lecture seule, au maximum 10 000 contacts."),
+    BenchmarkCase("slack_foreach_summary", "composition", "team_digest", "Chaque vendredi, parcours les canaux Slack du projet, résume chaque canal actif puis produit un résumé global.", "Maximum 20 canaux, ignorer les canaux privés non autorisés."),
+    BenchmarkCase("notion_subworkflow", "composition", "knowledge_digest", "Chaque matin, pour chaque projet actif dans Notion, exécute la même vérification des tâches en retard puis agrège les résultats.", "Maximum 50 projets, lecture seule."),
+    BenchmarkCase("webhook_lead_score", "composition", "lead_scoring", "À la réception d'un webhook de nouveau lead, calcule un score déterministe, crée le contact HubSpot puis journalise le résultat.", "Clé d'idempotence lead_id ; score borné de 0 à 100."),
+    BenchmarkCase("delayed_followup", "composition", "email_assistance", "Quand un contact HubSpot devient qualifié, attends 48 heures, vérifie qu'il n'a pas répondu puis prépare un email de suivi.", "Aucun envoi si le statut a changé ; brouillon seulement."),
+    BenchmarkCase("mini_dashboard", "composition", "reporting", "Chaque jour, combine les nouveaux contacts HubSpot, les emails Gmail traités et les alertes Slack dans un tableau de bord consultable.", "Tableau par jour et par source, conservation 90 jours."),
 )
 
 
@@ -128,7 +165,9 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
     managed = ManagedActionCatalog.from_file(managed_path) if managed_path else ManagedActionCatalog()
     provider = "composio"
     results = []
-    for case_id, request, answers in WORKFLOWS:
+    for case in WORKFLOWS:
+        case_id, request, answers = case.case_id, case.request, case.answers
+        case_metadata = {"stratum": case.stratum, "family": case.family}
         shortlist = candidates.shortlist(request, answers, limit=60)
         capability_prompt = capability_selection_prompt(
             request, answers, managed, provider, shortlist,
@@ -166,7 +205,8 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 except ValueError:
                     continue
         if capability is None:
-            results.append({"case_id": case_id, "status": "capability_selection_invalid", "attempts": 1,
+            results.append({"case_id": case_id, **case_metadata,
+                            "status": "capability_selection_invalid", "attempts": 1,
                             "latency_seconds": round(latency, 3), "selected_actions": []})
             continue
         if capability["candidate_actions"]:
@@ -181,7 +221,7 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 ),
             } for row in capability["candidate_actions"]]
             results.append({
-                "case_id": case_id,
+                "case_id": case_id, **case_metadata,
                 "status": capability_review_status(capability),
                 "attempts": 1,
                 "latency_seconds": round(latency, 3), "selected_actions": selected,
@@ -191,7 +231,8 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
             continue
         if capability["covered"] is not True:
             results.append({
-                "case_id": case_id, "status": "no_exact_candidate", "attempts": 1,
+                "case_id": case_id, **case_metadata,
+                "status": "no_exact_candidate", "attempts": 1,
                 "latency_seconds": round(latency, 3), "selected_actions": [],
                 "certified_operations": capability["certified_operations"],
                 "missing_capabilities": capability["missing_capabilities"],
@@ -216,7 +257,7 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
             except ValueError:
                 status, selected, plan_latency, attempts = "capabilities_certified_plan_invalid", [], 0.0, 0
             results.append({
-                "case_id": case_id, "status": status,
+                "case_id": case_id, **case_metadata, "status": status,
                 "latency_seconds": round(latency, 3), "attempts": attempts,
                 "selected_actions": selected,
                 "certified_operations": capability["certified_operations"],
@@ -249,15 +290,28 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
         if status == "invalid":
             status = "capabilities_certified_plan_invalid"
         results.append({
-            "case_id": case_id, "status": status,
+            "case_id": case_id, **case_metadata, "status": status,
             "latency_seconds": round(latency + plan_latency, 3), "attempts": attempts,
             "selected_actions": selected,
             "certified_operations": capability["certified_operations"],
             "missing_capabilities": capability["missing_capabilities"],
         })
+    status_counts: dict[str, int] = {}
+    stratum_counts: dict[str, dict[str, Any]] = {}
+    for row in results:
+        status = str(row["status"])
+        status_counts[status] = status_counts.get(status, 0) + 1
+        bucket = stratum_counts.setdefault(str(row["stratum"]), {
+            "cases": 0, "status_counts": {}, "selected_actions": 0,
+        })
+        bucket["cases"] += 1
+        bucket["selected_actions"] += len(row["selected_actions"])
+        bucket["status_counts"][status] = bucket["status_counts"].get(status, 0) + 1
     return {
-        "schema_version": 1, "generated_at": datetime.now(timezone.utc).isoformat(),
+        "schema_version": 2, "generated_at": datetime.now(timezone.utc).isoformat(),
         "models": list(models),
+        "evaluation_role": "authored_development_benchmark",
+        "eligible_as_holdout": False,
         "execution_authority": "none_candidate_selection_only",
         "summary": {
             "cases": len(results),
@@ -284,6 +338,8 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 row["status"] == "certification_and_capability_gap" for row in results
             ),
             "selected_actions": sum(len(row["selected_actions"]) for row in results),
+            "status_counts": status_counts,
+            "by_stratum": stratum_counts,
         },
         "results": results,
     }
