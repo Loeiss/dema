@@ -211,7 +211,9 @@ from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
                            compile_mini_software)
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
                                ManagedRuntimeError, PipedreamRuntimeWorker)
-from managed_runtime import ManagedRuntimeWorker  # noqa: E402
+from managed_runtime import (ManagedRepairWorker, ManagedRuntimeWorker,  # noqa: E402
+                             StoreMeteredProvider)
+from managed_repairs import repair_missing_reference_dependency  # noqa: E402
 from managed_webhooks import ManagedWebhookError, verify_composio_event  # noqa: E402
 from polyglot_runtime import (Language, ModalSandboxBackend,  # noqa: E402
                               PolyglotExecutionProvider, PolyglotRuntime,
@@ -225,6 +227,7 @@ _AUTOMATION_STORE: AutomationStore | None = None
 _MINI_SOFTWARE_STORE: MiniSoftwareStore | None = None
 _PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
 _MANAGED_RUNTIME_WORKER: ManagedRuntimeWorker | None = None
+_MANAGED_REPAIR_WORKER: ManagedRepairWorker | None = None
 _MANAGED_DEPLOY_LOCK = threading.Lock()
 _MANAGED_ACTION_CATALOG: ManagedActionCatalog | None = None
 _ACTION_CANDIDATE_CATALOG: CandidateActionCatalog | None = None
@@ -495,6 +498,35 @@ def _start_managed_runtime_worker() -> ManagedRuntimeWorker | None:
     )
     worker.start()
     _MANAGED_RUNTIME_WORKER = worker
+    return worker
+
+
+def _start_managed_repair_worker() -> ManagedRepairWorker | None:
+    """Start only the deterministic repair surface behind the managed worker gate."""
+    global _MANAGED_REPAIR_WORKER
+    if str(os.environ.get("FLUXO_MANAGED_RUNTIME_WORKER") or "").lower() not in {
+        "1", "true", "yes",
+    }:
+        return None
+
+    def validate(workspace_id: str, automation: AutomationIR) -> bool:
+        _validate_managed_graph(workspace_id, automation)
+        metered = {
+            name: StoreMeteredProvider(_automation_store(), provider)
+            for name, provider in _managed_runtime_providers().items()
+        }
+        result = ManagedGraphExecutor(
+            metered, workspace_id=workspace_id,
+            automation_id=automation.build_id, mode=ExecutionMode.SANDBOX,
+        ).execute(automation)
+        return result.status == "succeeded"
+
+    worker = ManagedRepairWorker(
+        _automation_store(), repair_missing_reference_dependency, validate,
+        poll_seconds=float(os.environ.get("FLUXO_MANAGED_REPAIR_POLL_SECONDS") or "5"),
+    )
+    worker.start()
+    _MANAGED_REPAIR_WORKER = worker
     return worker
 
 
@@ -11672,6 +11704,7 @@ if __name__ == "__main__":
     host = os.environ.get("FLUXO_HOST", "127.0.0.1")
     worker = _start_pipedream_runtime_worker()
     managed_worker = _start_managed_runtime_worker()
+    managed_repair_worker = _start_managed_repair_worker()
     print(f"Fluxo sur http://{host}:{port}", flush=True)
     try:
         ThreadingHTTPServer((host, port), H).serve_forever()
@@ -11680,3 +11713,5 @@ if __name__ == "__main__":
             worker.stop()
         if managed_worker is not None:
             managed_worker.stop()
+        if managed_repair_worker is not None:
+            managed_repair_worker.stop()

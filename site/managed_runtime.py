@@ -230,7 +230,11 @@ class ManagedRepairWorker:
         if claimed is None:
             return False
         try:
-            repaired = self.repairer(claimed["automation"], claimed["repair_class"])
+            repaired = self.repairer(claimed["automation"], {
+                "repair_class": claimed["repair_class"],
+                "step_id": claimed.get("step_id"),
+                "error_category": claimed.get("error_category"),
+            })
             if (
                 repaired is None
                 or repaired.to_dict() == claimed["automation"].to_dict()
