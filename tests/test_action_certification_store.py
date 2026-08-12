@@ -40,3 +40,39 @@ def test_write_and_destructive_actions_never_enter_read_certification(tmp_path):
     assert {row["state"] for row in rows} == {
         "needs_write_review", "blocked_destructive",
     }
+
+
+def test_real_read_outcome_closes_the_tenant_queue_without_values(tmp_path):
+    path = tmp_path / "queue.sqlite3"
+    store = ActionCertificationStore({
+        "FLUXO_ACTION_CERTIFICATION_DB": str(path),
+    }, clock=lambda: 42)
+    candidate = _row()
+    store.enqueue("workspace-a", [candidate])
+    result = store.finish(
+        "workspace-a", candidate.key, certified=True,
+        operation="hubspot.read_contacts", output_shape="object",
+    )
+    assert result["state"] == "certified_read"
+    assert result["certified_operation"] == "hubspot.read_contacts"
+    assert result["output_shape"] == "object"
+    assert result["certified_at"] == 42
+    raw = path.read_bytes()
+    assert b"contact@example" not in raw and b"provider_output" not in raw
+
+
+def test_write_cannot_be_closed_by_read_certification(tmp_path):
+    store = ActionCertificationStore({
+        "FLUXO_ACTION_CERTIFICATION_DB": str(tmp_path / "queue.sqlite3"),
+    })
+    candidate = _row("write", False)
+    store.enqueue("workspace-a", [candidate])
+    try:
+        store.finish(
+            "workspace-a", candidate.key, certified=True,
+            operation="hubspot.update_contact", output_shape="object",
+        )
+    except Exception as exc:
+        assert "non certifiable" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("écriture promue par la voie read")

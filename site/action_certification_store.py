@@ -12,7 +12,7 @@ from eval.action_candidate_planner import CandidateAction
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-_OPAQUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,240}$")
+_OPAQUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,240}$")
 
 
 class ActionCertificationStoreError(RuntimeError):
@@ -64,11 +64,31 @@ class ActionCertificationStore:
                   version TEXT NOT NULL, effect TEXT NOT NULL, state TEXT NOT NULL,
                   request_count INTEGER NOT NULL, first_requested_at INTEGER NOT NULL,
                   last_requested_at INTEGER NOT NULL,
+                  certified_operation TEXT,
+                  output_shape TEXT,
+                  certified_at INTEGER,
+                  failure_category TEXT,
                   PRIMARY KEY(workspace_id,candidate_id)
                 );
                 CREATE INDEX IF NOT EXISTS certification_state
                   ON action_certification_requests(state,last_requested_at DESC);
             """)
+            columns = {
+                str(row[1]) for row in db.execute(
+                    "PRAGMA table_info(action_certification_requests)"
+                ).fetchall()
+            }
+            for name, declaration in (
+                ("certified_operation", "TEXT"),
+                ("output_shape", "TEXT"),
+                ("certified_at", "INTEGER"),
+                ("failure_category", "TEXT"),
+            ):
+                if name not in columns:
+                    db.execute(
+                        f"ALTER TABLE action_certification_requests "
+                        f"ADD COLUMN {name} {declaration}"
+                    )
         finally:
             db.close()
 
@@ -116,7 +136,8 @@ class ActionCertificationStore:
         try:
             rows = db.execute("""
                 SELECT candidate_id,app,action,effect,state,request_count,
-                       first_requested_at,last_requested_at
+                       first_requested_at,last_requested_at,
+                       certified_operation,output_shape,certified_at,failure_category
                 FROM action_certification_requests WHERE workspace_id=?
                 ORDER BY last_requested_at DESC,candidate_id
             """, (workspace,)).fetchall()
@@ -124,3 +145,54 @@ class ActionCertificationStore:
             db.close()
         return [dict(row) for row in rows
                 if candidate_ids is None or str(row["candidate_id"]) in candidate_ids]
+
+    def finish(
+        self, workspace_id: str, candidate_id: str, *, certified: bool,
+        operation: str | None = None, output_shape: str | None = None,
+        failure_category: str | None = None,
+    ) -> dict[str, Any]:
+        """Close one queued review using metadata-only certification evidence."""
+        workspace = _safe(workspace_id, "workspace_id")
+        candidate = _safe(candidate_id, "candidate_id")
+        now = int(self._clock())
+        if certified:
+            operation_value = _safe(operation, "operation")
+            shape = str(output_shape or "")
+            if shape not in {"object", "array", "string", "number", "boolean", "null"}:
+                raise ActionCertificationStoreError("forme de sortie invalide")
+            state, failure = "certified_read", None
+        else:
+            operation_value, shape = None, None
+            failure = _safe(failure_category or "certification_failed", "failure_category")
+            state = "certification_failed"
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""
+                SELECT effect,state FROM action_certification_requests
+                WHERE workspace_id=? AND candidate_id=?
+            """, (workspace, candidate)).fetchone()
+            if row is None:
+                raise LookupError("demande de certification introuvable")
+            if certified and (
+                str(row["effect"]) != "read"
+                or str(row["state"]) not in {"needs_read_fixture", "certification_failed"}
+            ):
+                raise ActionCertificationStoreError("lecture non certifiable")
+            db.execute("""
+                UPDATE action_certification_requests
+                SET state=?,certified_operation=?,output_shape=?,certified_at=?,
+                    failure_category=?,last_requested_at=?
+                WHERE workspace_id=? AND candidate_id=?
+            """, (state, operation_value, shape, now if certified else None,
+                  failure, now, workspace, candidate))
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+        finally:
+            db.close()
+        rows = self.list(workspace, candidate_ids={candidate})
+        if len(rows) != 1:  # pragma: no cover - protected by transaction
+            raise ActionCertificationStoreError("résultat de certification absent")
+        return rows[0]

@@ -60,7 +60,12 @@ _EXTERNAL_CATEGORIES = {
 _ENGINE_CATEGORIES = {
     "engine", "provider_contract", "unverified_effect", "invalid_ir",
     "configuration", "runtime_error", "dependency_failed", "provider_auth",
-    "platform_auth",
+    "platform_auth", "invalid_output_reference", "missing_step_output",
+    "missing_output_path", "invalid_condition", "invalid_foreach",
+    "foreach_limit", "invalid_dependency_graph", "invalid_control_primitive",
+    "code_side_effect_blocked", "effect_not_certified",
+    "destructive_action_blocked", "durable_control_required",
+    "write_delivery_not_certified", "idempotency_ledger_required",
 }
 _WRITE_LOCK = threading.Lock()
 

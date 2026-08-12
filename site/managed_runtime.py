@@ -112,6 +112,7 @@ class ManagedRuntimeWorker:
                     step_id=row.step_id, provider="managed_runtime",
                     status=ExecutionStatus.FAILED, effect=effects[row.step_id],
                     error_category=row.error_category, attempt=2, max_attempts=2,
+                    repair_class=row.error_category,
                     idempotency_key=idempotency[row.step_id],
                 )
                 decision = monitor.observe(observation)
@@ -187,7 +188,11 @@ class ManagedRepairWorker:
             return False
         try:
             repaired = self.repairer(claimed["automation"], claimed["repair_class"])
-            if repaired is None or self.validator(claimed["workspace_id"], repaired) is not True:
+            if (
+                repaired is None
+                or repaired.to_dict() == claimed["automation"].to_dict()
+                or self.validator(claimed["workspace_id"], repaired) is not True
+            ):
                 raise ValueError("réparation non certifiée")
             self.store.finish_graph_repair(
                 claimed["repair_id"], resolved=True, automation=repaired,
