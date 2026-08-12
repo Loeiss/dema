@@ -403,6 +403,21 @@ def test_repair_worker_fails_closed_when_validator_rejects(tmp_path):
     assert state == "failed"
 
 
+def test_provider_errors_are_normalized_without_leaking_messages():
+    class SafeProvider(FakeProvider):
+        def execute_action(self, workspace, key, version, account, inputs):
+            error = RuntimeError("private upstream response")
+            error.category = "rate_limit"
+            raise error
+
+    result = ManagedGraphExecutor(
+        {"composio": SafeProvider()}, workspace_id="workspace-a",
+        automation_id="normalization", mode=ExecutionMode.SANDBOX,
+    ).execute(_read_graph())
+    assert result.steps[0].error_category == "provider_rate_limit"
+    assert "private upstream response" not in str(result.to_dict())
+
+
 class ExecuteComposioTransport:
     def __init__(self): self.user = ""
     def __call__(self, method, url, headers, body, timeout):

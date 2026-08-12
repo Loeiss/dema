@@ -30,6 +30,31 @@ class ManagedExecutionError(RuntimeError):
         super().__init__(self.category)
 
 
+_PROVIDER_ERROR_CATEGORIES = {
+    "account_required": "missing_credential",
+    "account_not_owned": "client_permission_denied",
+    "ambiguous_account": "client_resource",
+    "auth": "provider_auth",
+    "execution_failed": "external_dependency",
+    "network": "network",
+    "provider_unavailable": "provider_unavailable",
+    "rate_limit": "provider_rate_limit",
+    "runtime_not_certified": "configuration",
+    "sandbox_provider_error": "runtime_error",
+    "tool_contract_changed": "provider_contract",
+    "trigger_contract_changed": "provider_contract",
+}
+
+
+def provider_error_category(error: Exception) -> str:
+    """Map provider exceptions to a closed lifecycle taxonomy."""
+    raw = str(getattr(error, "category", "") or "").strip().lower()
+    if not raw:
+        message = str(error).strip().lower()
+        raw = message if message in _PROVIDER_ERROR_CATEGORIES else ""
+    return _PROVIDER_ERROR_CATEGORIES.get(raw, "provider_error")
+
+
 class ExecutionMode(str, Enum):
     SANDBOX = "sandbox"
     PRODUCTION = "production"
@@ -203,9 +228,11 @@ class ManagedGraphExecutor:
             except ManagedExecutionError as exc:
                 states[step.step_id] = "failed"
                 results.append(ManagedStepResult(step.step_id, "failed", exc.category))
-            except Exception:  # noqa: BLE001 - provider text must never cross boundary
+            except Exception as exc:  # noqa: BLE001 - provider text never crosses boundary
                 states[step.step_id] = "failed"
-                results.append(ManagedStepResult(step.step_id, "failed", "provider_error"))
+                results.append(ManagedStepResult(
+                    step.step_id, "failed", provider_error_category(exc),
+                ))
         return ManagedRunResult(automation.build_id,
                                 "succeeded" if all(state in {"succeeded", "captured", "skipped_condition"} for state in states.values()) else "failed",
                                 tuple(results))
