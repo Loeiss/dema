@@ -179,6 +179,8 @@ class AutomationStore:
                   workspace_id TEXT NOT NULL,
                   name TEXT NOT NULL,
                   state TEXT NOT NULL CHECK(state IN ('draft','active','paused')),
+                  trigger_kind TEXT NOT NULL DEFAULT 'schedule'
+                    CHECK(trigger_kind IN ('schedule','event')),
                   interval_seconds INTEGER NOT NULL CHECK(interval_seconds >= 60),
                   ir_ciphertext TEXT NOT NULL,
                   next_run_at INTEGER NOT NULL,
@@ -226,8 +228,41 @@ class AutomationStore:
                 );
                 CREATE INDEX IF NOT EXISTS managed_graph_repairs_pending
                   ON managed_graph_repairs(state,created_at);
+                CREATE TABLE IF NOT EXISTS managed_graph_triggers (
+                  trigger_id TEXT PRIMARY KEY,
+                  graph_id TEXT NOT NULL UNIQUE REFERENCES managed_graphs(id) ON DELETE CASCADE,
+                  workspace_id TEXT NOT NULL,
+                  provider TEXT NOT NULL,
+                  operation TEXT NOT NULL,
+                  trigger_slug TEXT NOT NULL,
+                  created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS managed_graph_triggers_workspace
+                  ON managed_graph_triggers(workspace_id,created_at);
+                CREATE TABLE IF NOT EXISTS managed_graph_events (
+                  id TEXT PRIMARY KEY,
+                  message_id TEXT NOT NULL UNIQUE,
+                  trigger_id TEXT NOT NULL REFERENCES managed_graph_triggers(trigger_id) ON DELETE CASCADE,
+                  graph_id TEXT NOT NULL REFERENCES managed_graphs(id) ON DELETE CASCADE,
+                  workspace_id TEXT NOT NULL,
+                  payload_ciphertext TEXT NOT NULL,
+                  state TEXT NOT NULL CHECK(state IN ('queued','running','succeeded','failed')),
+                  lease_until INTEGER,
+                  run_id TEXT,
+                  received_at INTEGER NOT NULL,
+                  finished_at INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS managed_graph_events_pending
+                  ON managed_graph_events(state,lease_until,received_at);
                 """
             )
+            graph_columns = {
+                str(row[1]) for row in database.execute("PRAGMA table_info(managed_graphs)")
+            }
+            if "trigger_kind" not in graph_columns:
+                database.execute(
+                    "ALTER TABLE managed_graphs ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'schedule'"
+                )
         finally:
             database.close()
 
@@ -676,9 +711,13 @@ class AutomationStore:
         title = str(name or "").strip()
         if not title or len(title) > 160:
             raise AutomationStoreError("nom invalide")
-        if automation.trigger.kind is not TriggerKind.SCHEDULE:
-            raise AutomationStoreError("seul le déclencheur planifié est durable")
-        interval = int(automation.trigger.config["interval_seconds"])
+        if automation.trigger.kind not in {TriggerKind.SCHEDULE, TriggerKind.EVENT}:
+            raise AutomationStoreError("déclencheur durable requis")
+        interval = (
+            int(automation.trigger.config["interval_seconds"])
+            if automation.trigger.kind is TriggerKind.SCHEDULE else 60
+        )
+        trigger_kind = automation.trigger.kind.value
         now = int(self._clock())
         identifier = str(uuid.uuid4())
         state = "active" if activate else "draft"
@@ -686,12 +725,14 @@ class AutomationStore:
         database = self._connect()
         try:
             database.execute(
-                """INSERT INTO managed_graphs(id,workspace_id,name,state,interval_seconds,
+                """INSERT INTO managed_graphs(id,workspace_id,name,state,trigger_kind,interval_seconds,
                        ir_ciphertext,next_run_at,created_at,updated_at)
-                   VALUES(?,?,?,?,?,?,?,?,?)""",
-                (identifier, workspace, title, state, interval, ciphertext, now, now, now),
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (identifier, workspace, title, state, trigger_kind, interval,
+                 ciphertext, now, now, now),
             )
             return {"id": identifier, "name": title, "state": state,
+                    "trigger_kind": trigger_kind,
                     "interval_seconds": interval, "next_run_at": now}
         finally:
             database.close()
@@ -701,11 +742,98 @@ class AutomationStore:
         workspace = _opaque(workspace_id, "workspace_id")
         with self._connect() as database:
             rows = database.execute(
-                """SELECT id,name,state,interval_seconds,next_run_at,created_at,updated_at
+                """SELECT id,name,state,trigger_kind,interval_seconds,next_run_at,created_at,updated_at
                    FROM managed_graphs WHERE workspace_id=? ORDER BY created_at DESC""",
                 (workspace,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def bind_graph_trigger(
+        self, workspace_id: str, graph_id: str, *, trigger_id: str,
+        provider: str, operation: str, trigger_slug: str,
+    ) -> None:
+        """Bind one provider trigger instance to exactly one tenant graph."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(graph_id, "graph_id")
+        trigger = _opaque(trigger_id, "trigger_id")
+        provider_id = _opaque(provider, "provider")
+        operation_id = _opaque(operation, "operation")
+        slug = _opaque(trigger_slug, "trigger_slug")
+        now = int(self._clock())
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            owner = database.execute(
+                "SELECT trigger_kind FROM managed_graphs WHERE id=? AND workspace_id=?",
+                (graph, workspace),
+            ).fetchone()
+            if owner is None:
+                raise LookupError("automatisation introuvable")
+            if str(owner["trigger_kind"]) != "event":
+                raise AutomationStoreError("automatisation non événementielle")
+            database.execute(
+                """INSERT INTO managed_graph_triggers(
+                       trigger_id,graph_id,workspace_id,provider,operation,trigger_slug,created_at
+                   ) VALUES(?,?,?,?,?,?,?)""",
+                (trigger, graph, workspace, provider_id, operation_id, slug, now),
+            )
+            database.execute("COMMIT")
+        except Exception:
+            try:
+                database.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            raise
+        finally:
+            database.close()
+
+    def enqueue_graph_event(
+        self, *, message_id: str, trigger_id: str, trigger_slug: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Persist one authenticated event once, scoped by its trigger binding."""
+        message = _opaque(message_id, "message_id")
+        trigger = _opaque(trigger_id, "trigger_id")
+        slug = _opaque(trigger_slug, "trigger_slug")
+        now = int(self._clock())
+        encrypted = self._encrypt({"data": dict(payload)})
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            binding = database.execute(
+                """SELECT t.graph_id,t.workspace_id,t.trigger_slug,g.state
+                   FROM managed_graph_triggers t JOIN managed_graphs g ON g.id=t.graph_id
+                   WHERE t.trigger_id=?""", (trigger,),
+            ).fetchone()
+            if binding is None or str(binding["trigger_slug"]) != slug:
+                raise LookupError("déclencheur inconnu")
+            existing = database.execute(
+                "SELECT id,state FROM managed_graph_events WHERE message_id=?", (message,),
+            ).fetchone()
+            if existing is not None:
+                database.execute("COMMIT")
+                return {"accepted": True, "duplicate": True}
+            if str(binding["state"]) != "active":
+                database.execute("COMMIT")
+                return {"accepted": False, "duplicate": False}
+            database.execute(
+                """INSERT INTO managed_graph_events(
+                       id,message_id,trigger_id,graph_id,workspace_id,payload_ciphertext,
+                       state,received_at
+                   ) VALUES(?,?,?,?,?,?, 'queued',?)""",
+                (str(uuid.uuid4()), message, trigger, binding["graph_id"],
+                 binding["workspace_id"], encrypted, now),
+            )
+            database.execute("COMMIT")
+            return {"accepted": True, "duplicate": False}
+        except Exception:
+            try:
+                database.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            raise
+        finally:
+            database.close()
 
     def delete_draft_graph(self, workspace_id: str, graph_id: str) -> bool:
         """Delete only an owned draft graph during an incomplete publication.
@@ -837,7 +965,8 @@ class AutomationStore:
         try:
             database.execute("BEGIN IMMEDIATE")
             row = database.execute(
-                """SELECT * FROM managed_graphs WHERE state='active' AND next_run_at<=?
+                """SELECT * FROM managed_graphs WHERE state='active'
+                   AND trigger_kind='schedule' AND next_run_at<=?
                    AND (lease_until IS NULL OR lease_until<=?)
                    ORDER BY next_run_at,id LIMIT 1""", (now, now),
             ).fetchone()
@@ -867,6 +996,120 @@ class AutomationStore:
         except Exception:
             try: database.execute("ROLLBACK")
             except sqlite3.OperationalError: pass
+            raise
+        finally:
+            database.close()
+
+    def claim_graph_event(self, *, lease_seconds: int = 300) -> dict[str, Any] | None:
+        """Lease one authenticated event and create its durable run record."""
+        if not 30 <= lease_seconds <= 3600:
+            raise AutomationStoreError("durée de lease invalide")
+        try:
+            from eval.automation_ir import AutomationIR
+        except ImportError:  # pragma: no cover
+            from automation_ir import AutomationIR
+        now = int(self._clock())
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                """SELECT e.*,g.ir_ciphertext FROM managed_graph_events e
+                   JOIN managed_graphs g ON g.id=e.graph_id
+                   WHERE g.state='active' AND e.state IN ('queued','running')
+                     AND (e.state='queued' OR e.lease_until<=?)
+                   ORDER BY e.received_at,e.id LIMIT 1""", (now,),
+            ).fetchone()
+            if row is None:
+                database.execute("COMMIT")
+                return None
+            run_id = str(row["run_id"] or "")
+            running = database.execute(
+                "SELECT id FROM managed_graph_runs WHERE id=? AND state='running'",
+                (run_id,),
+            ).fetchone() if run_id else None
+            if running is None:
+                run_id = str(uuid.uuid4())
+                scheduled_for = int(row["received_at"])
+                while database.execute(
+                    "SELECT 1 FROM managed_graph_runs WHERE graph_id=? AND scheduled_for=?",
+                    (row["graph_id"], scheduled_for),
+                ).fetchone() is not None:
+                    scheduled_for += 1
+                database.execute(
+                    """INSERT INTO managed_graph_runs(
+                           id,graph_id,workspace_id,scheduled_for,state,started_at
+                       ) VALUES(?,?,?,?, 'running',?)""",
+                    (run_id, row["graph_id"], row["workspace_id"], scheduled_for, now),
+                )
+            database.execute(
+                """UPDATE managed_graph_events SET state='running',lease_until=?,run_id=?
+                   WHERE id=?""", (now + lease_seconds, run_id, row["id"]),
+            )
+            database.execute("COMMIT")
+            ir_payload = self._decrypt(str(row["ir_ciphertext"]))
+            event_payload = self._decrypt(str(row["payload_ciphertext"]))
+            return {
+                "event_id": str(row["id"]), "graph_id": str(row["graph_id"]),
+                "workspace_id": str(row["workspace_id"]), "run_id": run_id,
+                "automation": AutomationIR.from_dict(ir_payload["ir"]),
+                "trigger_payload": event_payload["data"],
+            }
+        except Exception:
+            try:
+                database.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            raise
+        finally:
+            database.close()
+
+    def finish_graph_event(
+        self, workspace_id: str, graph_id: str, event_id: str, run_id: str,
+        *, state: str, result: Mapping[str, Any],
+    ) -> None:
+        """Atomically settle an event and its public-safe run telemetry."""
+        workspace = _opaque(workspace_id, "workspace_id")
+        graph = _opaque(graph_id, "graph_id")
+        event = _opaque(event_id, "event_id")
+        run = _opaque(run_id, "run_id")
+        normalized = str(state)
+        if normalized not in {"succeeded", "failed"}:
+            raise AutomationStoreError("état final invalide")
+        now = int(self._clock())
+        safe_steps = [{
+            "step_id": str(item.get("step_id") or "")[:128],
+            "status": str(item.get("status") or "")[:40],
+            "error_category": str(item.get("error_category") or "")[:80] or None,
+            "output_type": str(item.get("output_type") or "")[:40] or None,
+        } for item in list(result.get("steps") or [])[:500] if isinstance(item, Mapping)]
+        safe_result = {"status": str(result.get("status") or "failed")[:40],
+                       "steps": safe_steps}
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            cursor = database.execute(
+                """UPDATE managed_graph_events SET state=?,finished_at=?,lease_until=NULL
+                   WHERE id=? AND graph_id=? AND workspace_id=? AND run_id=?
+                     AND state='running'""",
+                (normalized, now, event, graph, workspace, run),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError("événement actif introuvable")
+            database.execute(
+                """UPDATE managed_graph_runs SET state=?,finished_at=?,error_category=?,
+                       result_ciphertext=? WHERE id=? AND graph_id=? AND workspace_id=?
+                       AND state='running'""",
+                (normalized, now,
+                 next((row["error_category"] for row in safe_steps
+                       if row["error_category"]), None),
+                 self._encrypt(safe_result), run, graph, workspace),
+            )
+            database.execute("COMMIT")
+        except Exception:
+            try:
+                database.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
             raise
         finally:
             database.close()

@@ -59,6 +59,8 @@ def test_composio_trigger_revalidates_definition_and_tenant_account() -> None:
 
     provider._transport = complete_transport
     result = provider.create_trigger("workspace-a", "gmail.new_message", {"interval": 2})
-    assert result == {"id": "ti_reviewed", "operation": "gmail.new_message", "state": "active"}
+    assert result == {
+        "id": "ti_reviewed", "operation": "gmail.new_message",
+        "slug": "GMAIL_NEW_GMAIL_MESSAGE", "state": "active",
+    }
     assert b'"connected_account_id":"ca_owned"' in calls[-1][2]
-

@@ -176,8 +176,17 @@ class ManagedGraphExecutor:
         self.ledger = ledger
         self.output_sink = output_sink
 
-    def execute(self, automation: AutomationIR) -> ManagedRunResult:
-        outputs: dict[str, Any] = {}
+    def execute(
+        self, automation: AutomationIR, *, trigger_payload: Mapping[str, Any] | None = None,
+    ) -> ManagedRunResult:
+        if trigger_payload is not None and not isinstance(trigger_payload, Mapping):
+            raise ManagedExecutionError("invalid_trigger_payload")
+        # ``$trigger`` is an in-memory pseudo-output. It is never serialized in
+        # public run telemetry and remains available to typed ``$ref`` mappings.
+        outputs: dict[str, Any] = (
+            {"$trigger": json.loads(json.dumps(dict(trigger_payload), allow_nan=False))}
+            if trigger_payload is not None else {}
+        )
         states: dict[str, str] = {}
         results: list[ManagedStepResult] = []
         pending = {step.step_id: step for step in automation.steps}

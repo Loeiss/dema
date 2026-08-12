@@ -88,6 +88,15 @@ class AutomationTrigger:
                 raise IRValidationError("scheduled trigger requires interval_seconds between 60 and 31536000")
             if set(config) - {"interval_seconds", "timezone"}:
                 raise IRValidationError("scheduled trigger contains unknown fields")
+        elif self.kind is TriggerKind.EVENT:
+            if set(config) != {"provider", "operation", "config"}:
+                raise IRValidationError(
+                    "event trigger requires provider, operation and config"
+                )
+            _identifier(config.get("provider"), "trigger.config.provider")
+            _identifier(config.get("operation"), "trigger.config.operation")
+            if not isinstance(config.get("config"), Mapping):
+                raise IRValidationError("event trigger config must be an object")
         elif self.kind is TriggerKind.MANUAL and config:
             raise IRValidationError("manual trigger does not accept config")
         object.__setattr__(self, "config", _deep_freeze(config))

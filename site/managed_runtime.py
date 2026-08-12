@@ -53,7 +53,10 @@ class ManagedRuntimeWorker:
 
     def run_once(self) -> bool:
         """Claim and settle at most one due graph."""
-        claimed = self.store.claim_due_graph(lease_seconds=self.lease_seconds)
+        claimed = self.store.claim_graph_event(lease_seconds=self.lease_seconds)
+        is_event = claimed is not None
+        if claimed is None:
+            claimed = self.store.claim_due_graph(lease_seconds=self.lease_seconds)
         if claimed is None:
             return False
         executor = ManagedGraphExecutor(
@@ -71,7 +74,9 @@ class ManagedRuntimeWorker:
         effects = {step.step_id: step.effect for step in automation.steps}
         idempotency = {step.step_id: step.idempotency_key for step in automation.steps}
         try:
-            outcome = executor.execute(automation)
+            outcome = executor.execute(
+                automation, trigger_payload=claimed.get("trigger_payload"),
+            )
             # One same-run retry at most.  Successful/ambiguous writes are
             # protected by the durable outbox, so replay never resends them.
             retry_delays: list[int] = []
@@ -92,7 +97,9 @@ class ManagedRuntimeWorker:
             if retry_delays:
                 self._stop.wait(min(max(retry_delays), 30))
                 if not self._stop.is_set():
-                    outcome = executor.execute(automation)
+                    outcome = executor.execute(
+                        automation, trigger_payload=claimed.get("trigger_payload"),
+                    )
 
             dispatches = {}
             monitor = LifecycleMonitor()
@@ -129,10 +136,16 @@ class ManagedRuntimeWorker:
                 "step_id": "worker", "status": "failed",
                 "error_category": "worker_error", "output_type": None,
             }]}
-        self.store.finish_graph_run(
-            claimed["workspace_id"], claimed["graph_id"], claimed["run_id"],
-            state=state, result=result,
-        )
+        if is_event:
+            self.store.finish_graph_event(
+                claimed["workspace_id"], claimed["graph_id"], claimed["event_id"],
+                claimed["run_id"], state=state, result=result,
+            )
+        else:
+            self.store.finish_graph_run(
+                claimed["workspace_id"], claimed["graph_id"], claimed["run_id"],
+                state=state, result=result,
+            )
         return True
 
     def _loop(self) -> None:

@@ -229,6 +229,60 @@ def _read_graph(*, trigger=True):
     )
 
 
+def _event_graph():
+    return AutomationIR(
+        build_id="build-event", trigger=AutomationTrigger(
+            TriggerKind.EVENT, {
+                "provider": "composio", "operation": "gmail.new_message",
+                "config": {"interval": 2},
+            },
+        ),
+        steps=(AutomationStep(
+            step_id="read", kind=StepKind.INTEGRATION_ACTION, effect=Effect.READ,
+            provider="composio", component_key="gmail.profile",
+            component_version="1.0.0", account_ref="ca_owned",
+            inputs={"value": {"$ref": {"step": "$trigger", "path": ["message_id"]}}},
+        ),),
+    )
+
+
+def test_event_payload_flows_through_typed_trigger_reference():
+    provider = FakeProvider("read")
+    result = ManagedGraphExecutor(
+        {"composio": provider}, workspace_id="workspace-a",
+        automation_id="event-a", mode=ExecutionMode.PRODUCTION,
+    ).execute(_event_graph(), trigger_payload={"message_id": "mail-42"})
+    assert result.status == "succeeded"
+    assert provider.calls[0][2] == {"value": "mail-42"}
+
+
+def test_event_is_durable_deduplicated_and_resumed_by_worker(tmp_path):
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "events.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    })
+    created = store.create_graph("workspace-a", "Nouveau mail", _event_graph(), activate=True)
+    store.bind_graph_trigger(
+        "workspace-a", created["id"], trigger_id="ti_event", provider="composio",
+        operation="gmail.new_message", trigger_slug="GMAIL_NEW_GMAIL_MESSAGE",
+    )
+    first = store.enqueue_graph_event(
+        message_id="msg-1", trigger_id="ti_event",
+        trigger_slug="GMAIL_NEW_GMAIL_MESSAGE", payload={"message_id": "mail-42"},
+    )
+    duplicate = store.enqueue_graph_event(
+        message_id="msg-1", trigger_id="ti_event",
+        trigger_slug="GMAIL_NEW_GMAIL_MESSAGE", payload={"message_id": "changed"},
+    )
+    assert first == {"accepted": True, "duplicate": False}
+    assert duplicate == {"accepted": True, "duplicate": True}
+    provider = FakeProvider("read")
+    assert ManagedRuntimeWorker(store, {"composio": provider}).run_once() is True
+    assert provider.calls[0][2] == {"value": "mail-42"}
+    runs = store.list_graph_runs("workspace-a", created["id"])
+    assert len(runs) == 1 and runs[0]["state"] == "succeeded"
+
+
 def test_dataflow_condition_foreach_and_production_idempotence():
     read = FakeProvider("read")
     automation = AutomationIR(build_id="graph", steps=(

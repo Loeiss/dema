@@ -28,6 +28,7 @@ La préférence `FLUXO_MANAGED_AUTH_DEFAULT` choisit seulement l'option affiché
 ```env
 COMPOSIO_API_KEY=
 COMPOSIO_ENVIRONMENT=development
+COMPOSIO_WEBHOOK_SECRET=
 OOMOL_PROJECT_API_KEY=oo_proj_...
 OOMOL_ENVIRONMENT=development
 FLUXO_OOMOL_CONNECTION_DB=
@@ -64,7 +65,7 @@ Cette preuve certifie les trois contrats et la barrière `at_most_once`. Le
 routeur reste volontairement progressif : il ne prétend pas encore couvrir les
 milliers d'actions du catalogue.
 
-Le manifeste pilote contient désormais 15 contrats dont les slugs, versions et
+Le manifeste pilote contient désormais plus de 50 contrats dont les slugs, versions et
 schémas d'entrée ont été revérifiés en direct auprès de Composio : recherches et
 lecture groupée HubSpot, mise à jour de contact, profil/liste/envoi Gmail,
 lecture/recherche/upsert Sheets, liste/envoi Slack et recherche/lecture Notion.
@@ -120,8 +121,9 @@ produit seulement des opérations métier dans une `LogicalAutomation`. Il ne vo
 ni action fournisseur, ni version, ni référence de compte. Le serveur résout ces
 autorités, injecte les comptes du workspace, compile l'IR, exécute les lectures,
 capture les écritures puis conserve le graphe chiffré en brouillon. Toute
-couverture ou preuve manquante entraîne un fallback n8n explicite, sans
-exécution partielle.
+couverture ou preuve manquante bloque honnêtement la voie directe, sans
+exécution partielle. Le fallback n8n historique est désactivé par défaut et ne
+peut être réactivé que par une option serveur explicite pendant une migration.
 
 Depuis le routeur `managed-v2`, ce choix est effectué **par étape**. Le serveur
 cherche, dans un ordre opérateur déterministe, un couple contrat exact + compte
@@ -141,6 +143,26 @@ contrats OOMOL exacts.
 API : `/api/automations/managed/create`, `/list` et `/state`. L'activation exige
 le worker, un provider prêt et le manifeste privé ; sinon le brouillon reste
 visible mais inexécutable.
+
+## Déclencheurs événementiels durables
+
+L'IR directe accepte désormais des événements Composio revus (Gmail, Slack,
+Notion et Google Sheets). Un trigger fournisseur est lié à un seul graphe et un
+seul workspace. Les livraisons arrivent sur `/api/webhooks/composio` et sont :
+
+- vérifiées en HMAC-SHA256 sur le corps brut, avec une tolérance de 300 secondes ;
+- refusées si le slug ou l'instance de trigger ne correspond pas au catalogue ;
+- dédupliquées par l'identifiant de message fournisseur ;
+- chiffrées au repos, louées atomiquement par le worker et reprises après crash ;
+- injectées dans le DAG uniquement via une référence typée `$trigger` ;
+- absentes des réponses publiques, des journaux et des métriques de run.
+
+En production, créer une fois l'abonnement webhook Composio vers
+`https://<domaine-fluxo>/api/webhooks/composio`, conserver le secret retourné
+dans `COMPOSIO_WEBHOOK_SECRET`, puis seulement activer les graphes événementiels.
+Une URL locale n'est volontairement pas acceptée par Composio. HubSpot reste
+hors de cette première surface événementielle : ses triggers disponibles exigent
+actuellement un `app_id` et une `developer_api_key` propres au client développeur.
 
 En production, `FLUXO_PUBLIC_BASE_URL` doit être une origine HTTPS exacte. Les clés restent uniquement dans `.env`/le gestionnaire de secrets serveur.
 

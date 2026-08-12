@@ -13,9 +13,11 @@ sys.path.insert(0, str(ROOT / "eval"))
 from automation_ir import (  # noqa: E402
     AutomationIR,
     AutomationStep,
+    AutomationTrigger,
     Effect,
     IRValidationError,
     StepKind,
+    TriggerKind,
 )
 from execution_router import ExecutionRouter  # noqa: E402
 
@@ -129,6 +131,16 @@ def test_ir_rejects_credentials_and_cannot_be_mutated_after_validation():
         automation.steps[0].inputs["rows"].append({"company": "Changed"})
     with pytest.raises(TypeError, match="immutable"):
         automation.metadata["family"] = "changed"
+
+
+def test_event_trigger_has_a_strict_provider_neutral_contract():
+    trigger = AutomationTrigger(TriggerKind.EVENT, {
+        "provider": "composio", "operation": "gmail.new_message",
+        "config": {"interval": 2},
+    })
+    assert trigger.to_dict()["config"]["operation"] == "gmail.new_message"
+    with pytest.raises(IRValidationError, match="requires provider"):
+        AutomationTrigger(TriggerKind.EVENT, {"operation": "gmail.new_message"})
 
 
 class _FakeProvider:

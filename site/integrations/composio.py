@@ -358,7 +358,10 @@ class ComposioProvider:
         trigger_id = str(response.get("trigger_id") or "") if isinstance(response, Mapping) else ""
         if not trigger_id.startswith("ti_") or len(trigger_id) > 240:
             raise ComposioAPIError("invalid_trigger_response")
-        return {"id": trigger_id, "operation": contract.operation, "state": "active"}
+        return {
+            "id": trigger_id, "operation": contract.operation,
+            "slug": contract.provider_slug, "state": "active",
+        }
 
     def effect_for_action(self, component_key: str, component_version: str) -> str | None:
         """Return only the effect certified by the private Fluxo manifest."""

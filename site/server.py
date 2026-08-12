@@ -144,8 +144,10 @@ from model_routing import assess_workflow_difficulty  # noqa: E402
 from runtime_selector import (default_runtime_profiles, parse_action_contracts,  # noqa: E402
                               planning_payload as runtime_planning_payload)
 from action_catalog import action_contracts_by_effect  # noqa: E402
-from automation_ir import AutomationIR, Effect  # noqa: E402
+from automation_ir import AutomationIR, Effect, TriggerKind  # noqa: E402
 from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError  # noqa: E402
+from managed_trigger_catalog import (ManagedTriggerCatalog,  # noqa: E402
+                                     ManagedTriggerError)
 from managed_compiler import (ManagedCompileContext, ManagedMultiProviderCompiler,  # noqa: E402
                               ManagedProviderCompiler)
 from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
@@ -207,6 +209,7 @@ from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
 from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # noqa: E402
                                ManagedRuntimeError, PipedreamRuntimeWorker)
 from managed_runtime import ManagedRuntimeWorker  # noqa: E402
+from managed_webhooks import ManagedWebhookError, verify_composio_event  # noqa: E402
 from polyglot_runtime import (Language, ModalSandboxBackend,  # noqa: E402
                               PolyglotExecutionProvider, PolyglotRuntime,
                               REVIEWED_RUNTIMES)
@@ -384,6 +387,17 @@ def _certified_polyglot_runtimes() -> dict[str, str]:
 def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None:
     """Preflight exact contracts and tenant account ownership before activation."""
     providers = _managed_runtime_providers()
+    if automation.trigger.kind is TriggerKind.EVENT:
+        trigger_config = automation.trigger.config
+        if trigger_config.get("provider") != "composio" or "composio" not in providers:
+            raise ManagedCatalogError("provider de déclencheur non certifié")
+        try:
+            trigger_contract = ManagedTriggerCatalog().require_operation(
+                str(trigger_config.get("operation") or "")
+            )
+            trigger_contract.validate_config(trigger_config.get("config") or {})
+        except ManagedTriggerError as exc:
+            raise ManagedCatalogError("déclencheur non certifié") from exc
     for step in automation.steps:
         if step.provider not in providers:
             raise ManagedCatalogError("runtime non certifié")
@@ -10181,7 +10195,33 @@ class H(BaseHTTPRequestHandler):
         if self.path.split("?")[0] == "/api/transcribe":
             self._handle_transcribe(n)
             return
-        body = json.loads(self.rfile.read(n) or "{}")
+        raw_body = self.rfile.read(n) or b"{}"
+        if self.path.split("?")[0] == "/api/webhooks/composio":
+            try:
+                event = verify_composio_event(
+                    raw_body, dict(self.headers.items()),
+                    str(os.environ.get("COMPOSIO_WEBHOOK_SECRET") or ""),
+                )
+                ManagedTriggerCatalog().require_slug(event["trigger_slug"])
+                accepted = _automation_store().enqueue_graph_event(
+                    message_id=event["message_id"], trigger_id=event["trigger_id"],
+                    trigger_slug=event["trigger_slug"], payload=event["data"],
+                )
+            except ManagedWebhookError:
+                self._send({"ok": False, "error": "webhook refusé"}, code=401,
+                           headers={"Cache-Control": "no-store"})
+                return
+            except (ManagedTriggerError, LookupError, AutomationStoreError):
+                # A valid project webhook can refer to a removed/paused Fluxo graph.
+                # Acknowledge it without leaking whether a tenant binding exists.
+                self._send({"ok": True, "accepted": False},
+                           headers={"Cache-Control": "no-store"})
+                return
+            self._send({"ok": True, "accepted": bool(accepted.get("accepted")),
+                        "duplicate": bool(accepted.get("duplicate"))},
+                       headers={"Cache-Control": "no-store"})
+            return
+        body = json.loads(raw_body)
         p = self.path
         # Toutes les routes métier sont privées.  Avant cette garde, un simple
         # appel HTTP public pouvait dépenser des modèles ou piloter n8n.
@@ -10516,6 +10556,7 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": True, "runs": runs},
                            headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/create":
+                created = None
                 try:
                     automation = AutomationIR.from_dict(body.get("automation") or {})
                     _validate_managed_graph(session["workspace_id"], automation)
@@ -10523,11 +10564,32 @@ class H(BaseHTTPRequestHandler):
                         session["workspace_id"], str(body.get("name") or "Automatisation Fluxo"),
                         automation, activate=False,
                     )
+                    if automation.trigger.kind is TriggerKind.EVENT:
+                        trigger_config = automation.trigger.config
+                        registered = _composio_provider().create_trigger(
+                            session["workspace_id"],
+                            str(trigger_config["operation"]),
+                            trigger_config["config"],
+                        )
+                        _automation_store().bind_graph_trigger(
+                            session["workspace_id"], str(created["id"]),
+                            trigger_id=str(registered["id"]), provider="composio",
+                            operation=str(registered["operation"]),
+                            trigger_slug=str(registered["slug"]),
+                        )
                 except (ValueError, ManagedCatalogError, AutomationStoreError):
+                    if created is not None:
+                        _automation_store().delete_draft_graph(
+                            session["workspace_id"], str(created["id"]),
+                        )
                     self._send({"ok": False, "error": "automatisation managée non certifiée"},
                                code=400, headers={"Cache-Control": "no-store"})
                     return
                 except Exception:  # noqa: BLE001 - provider data stays private
+                    if created is not None:
+                        _automation_store().delete_draft_graph(
+                            session["workspace_id"], str(created["id"]),
+                        )
                     self._send({"ok": False, "error": "comptes requis indisponibles"},
                                code=409, headers={"Cache-Control": "no-store"})
                     return
@@ -10772,6 +10834,17 @@ class H(BaseHTTPRequestHandler):
                         self._send({"ok": False, "error": "runtime managé non activé"}, code=409,
                                    headers={"Cache-Control": "no-store"})
                         return
+                    if state == "active":
+                        graph_ir = _automation_store().graph_automation(
+                            session["workspace_id"], graph_id,
+                        )
+                        if graph_ir.trigger.kind is TriggerKind.EVENT \
+                                and len(str(os.environ.get("COMPOSIO_WEBHOOK_SECRET") or "")) < 16:
+                            self._send({
+                                "ok": False,
+                                "error": "réception des événements Composio non configurée",
+                            }, code=409, headers={"Cache-Control": "no-store"})
+                            return
                     # Re-read/decrypt through a lease is deliberately avoided;
                     # creation already certifies the immutable encrypted IR and
                     # provider adapters re-check ownership at every execution.
