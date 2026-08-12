@@ -15,6 +15,9 @@ data/managed_google_n8n_credentials.json
 data/managed_actions.local.json
 data/composio_certification_fixture.json
 data/vertical_acceptance_fixture.json
+data/managed_hidden_holdout.jsonl
+data/managed_hidden_holdout_results.jsonl
+data/managed_hidden_holdout_report.json
 # Privacy-safe operational telemetry is local runtime state, not training data.
 data/client_build_telemetry.jsonl
 data/repair_pairs.jsonl
