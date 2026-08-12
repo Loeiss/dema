@@ -24,3 +24,10 @@ def test_development_benchmark_never_contains_real_client_values() -> None:
     assert "api_key" not in joined
     assert "bearer " not in joined
     assert all(case.family and case.request and case.answers for case in WORKFLOWS)
+
+
+def test_each_stratum_is_an_independent_ten_case_slice() -> None:
+    for stratum in ("certified_core", "long_tail_candidate", "composition"):
+        selected = tuple(case for case in WORKFLOWS if case.stratum == stratum)
+        assert len(selected) == 10
+        assert all(case.stratum == stratum for case in selected)

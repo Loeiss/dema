@@ -157,6 +157,7 @@ from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       CandidateCatalogError,
                                       capability_review_status,
                                       capability_selection_prompt,
+                                      detects_pure_compute_request,
                                       parse_capability_selection,
                                       parse_candidate_selection)
 from vertical_called_contacts import (build_called_contacts_plan,  # noqa: E402
@@ -8377,7 +8378,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             "oomol" if "oomol" in _managed_runtime_providers() else ""
         )
         _managed_apps, _managed_unsupported = _managed_request_apps(f"{ask}\n{answers}")
-        if (_managed_provider and _managed_apps and not _managed_unsupported
+        _managed_runtimes = _certified_polyglot_runtimes()
+        _pure_compute_request = detects_pure_compute_request(
+            ask, answers, external_apps_present=bool(_managed_apps),
+        )
+        if (_managed_provider and (_managed_apps or (_managed_runtimes and _pure_compute_request))
+                and not _managed_unsupported
                 and _managed_action_catalog().contracts(_managed_provider)):
             try:
                 _managed_request_text = f"{ask}\n{answers}"
@@ -8401,8 +8407,12 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         )
                 _managed_prompt = planner_prompt(
                     ask, answers, _managed_action_catalog(), _managed_provider,
-                    polyglot_runtimes=_certified_polyglot_runtimes(),
+                    polyglot_runtimes=_managed_runtimes,
                     validated_operations=_known_operations,
+                    validated_internal_capabilities=(
+                        ["compute.transform"]
+                        if _managed_runtimes and _pure_compute_request else []
+                    ),
                 )
                 if detects_called_contacts_vertical(_managed_request_text):
                     _managed_prompt += "\n\n" + called_contacts_planner_instruction()
@@ -10703,36 +10713,58 @@ class H(BaseHTTPRequestHandler):
                         )
                     except CandidateCatalogError:
                         candidate_shortlist = ()
-                    if not required_apps and not candidate_shortlist:
+                    certified_runtimes = _certified_polyglot_runtimes()
+                    pure_compute_request = detects_pure_compute_request(
+                        str(body.get("ask") or ""), str(body.get("answers") or ""),
+                        external_apps_present=bool(required_apps),
+                    )
+                    if (not required_apps and not candidate_shortlist
+                            and not (certified_runtimes and pure_compute_request)):
                         return {"ok": False, "applicable": False,
                                 "candidate_actions": [],
                                 "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
                                              else "unsupported")}
-                    if detects_called_contacts_vertical(request_text):
+                    if certified_runtimes and pure_compute_request:
+                        capabilities = {"covered": True,
+                                        "certified_operations": [],
+                                        "candidate_actions": (),
+                                        "internal_capabilities": ["compute.transform"],
+                                        "missing_capabilities": []}
+                    elif detects_called_contacts_vertical(request_text):
                         required = called_contacts_required_operations()
                         for operation in required:
                             _managed_action_catalog().require_operation(provider_id, operation)
                         capabilities = {"covered": True,
                                         "certified_operations": list(required),
-                                        "candidate_actions": (), "missing_capabilities": []}
+                                        "candidate_actions": (),
+                                        "internal_capabilities": [],
+                                        "missing_capabilities": []}
                     elif detects_email_journal_vertical(request_text):
                         required = email_journal_required_operations()
                         for operation in required:
                             _managed_action_catalog().require_operation(provider_id, operation)
                         capabilities = {"covered": True,
                                         "certified_operations": list(required),
-                                        "candidate_actions": (), "missing_capabilities": []}
+                                        "candidate_actions": (),
+                                        "internal_capabilities": [],
+                                        "missing_capabilities": []}
                     elif common_vertical_required_operations(request_text):
                         required = common_vertical_required_operations(request_text) or ()
                         for operation in required:
                             _managed_action_catalog().require_operation(provider_id, operation)
                         capabilities = {"covered": True,
                                         "certified_operations": list(required),
-                                        "candidate_actions": (), "missing_capabilities": []}
+                                        "candidate_actions": (),
+                                        "internal_capabilities": [],
+                                        "missing_capabilities": []}
                     else:
+                        internal_capabilities = (
+                            ("compute.transform",) if certified_runtimes else ()
+                        )
                         capability_prompt = capability_selection_prompt(
                             str(body.get("ask") or ""), str(body.get("answers") or ""),
                             _managed_action_catalog(), provider_id, candidate_shortlist,
+                            internal_capabilities=internal_capabilities,
                         )
                         capabilities = None
                         for capability_payload in _managed_json_attempts(
@@ -10742,6 +10774,7 @@ class H(BaseHTTPRequestHandler):
                                 capabilities = parse_capability_selection(
                                     capability_payload, _managed_action_catalog(), provider_id,
                                     candidate_shortlist,
+                                    internal_capabilities=internal_capabilities,
                                 )
                                 break
                             except CandidateCatalogError:
@@ -10771,9 +10804,12 @@ class H(BaseHTTPRequestHandler):
                     prompt = planner_prompt(
                         str(body.get("ask") or ""), str(body.get("answers") or ""),
                         _managed_action_catalog(), provider_id,
-                        polyglot_runtimes=_certified_polyglot_runtimes(),
+                        polyglot_runtimes=certified_runtimes,
                         candidate_actions=[],
                         validated_operations=capabilities["certified_operations"],
+                        validated_internal_capabilities=capabilities[
+                            "internal_capabilities"
+                        ],
                     )
                     if detects_called_contacts_vertical(request_text):
                         prompt += "\n\n" + called_contacts_planner_instruction()

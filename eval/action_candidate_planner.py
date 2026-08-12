@@ -29,6 +29,30 @@ class CandidateCatalogError(ValueError):
     """Raised when discovery metadata crosses its non-executable contract."""
 
 
+def detects_pure_compute_request(
+    request: str, answers: str = "", *, external_apps_present: bool = False,
+) -> bool:
+    """Recognize bounded local-data transformations with no external integration.
+
+    This detector can only unlock the already certified, networkless JSON runtime.
+    It never grants an integration, browser, credential or write authority.
+    """
+    if external_apps_present:
+        return False
+    tokens = _tokens(f"{request} {answers}")
+    local_data = {
+        "csv", "json", "xml", "fichier", "fichiers", "file", "files",
+        "tableau", "tableaux", "dataset", "datasets",
+    }
+    transformations = {
+        "rapproche", "rapprocher", "matching", "similarite", "approximatif",
+        "approximate", "fuzzy", "normalise", "normaliser", "deduplique",
+        "dedupliquer", "agrege", "agreger", "calcule", "calculer", "convertit",
+        "convertir", "transforme", "transformer", "trie", "trier",
+    }
+    return bool(tokens & local_data) and bool(tokens & transformations)
+
+
 def _tokens(value: Any) -> frozenset[str]:
     normalized = unicodedata.normalize("NFKD", str(value or "").lower())
     normalized = "".join(char for char in normalized if not unicodedata.combining(char))
@@ -226,28 +250,36 @@ def parse_candidate_selection(
 
 def capability_selection_prompt(
     request: str, answers: str, managed: ManagedActionCatalog, provider: str,
-    shortlist: Iterable[CandidateAction],
+    shortlist: Iterable[CandidateAction], *,
+    internal_capabilities: Iterable[str] = (),
 ) -> str:
     """Ask only which capabilities are needed, independently of client values."""
     certified = [{
         "operation": row.operation, "application": row.app, "effect": row.effect.value,
     } for row in managed.contracts(provider)]
     candidates = [row.prompt_dict() for row in shortlist]
+    internal = tuple(dict.fromkeys(str(value) for value in internal_capabilities))
+    if any(value != "compute.transform" for value in internal):
+        raise CandidateCatalogError("capacité interne invalide")
     return (
         "Tu sélectionnes les capacités nécessaires à une automatisation, sans encore "
         "configurer leurs valeurs. Retourne uniquement un JSON brut exact: "
         "{\"covered\":true|false,\"certified_operations\":[\"operation exacte\"],"
-        "\"candidate_actions\":[\"candidate_id exact\"],\"missing_capabilities\":[\"description courte\"]}. "
+        "\"candidate_actions\":[\"candidate_id exact\"],"
+        "\"internal_capabilities\":[\"capacité interne exacte\"],"
+        "\"missing_capabilities\":[\"description courte\"]}. "
         "Utilise d'abord les opérations certifiées. Ajoute une action candidate seulement "
         "si aucune opération certifiée n'accomplit cette capacité. Ne sélectionne jamais "
         "une action approximative. covered=true si l'union des deux listes couvre toutes "
         "les étapes EXTERNES. La planification horaire, les conditions, filtres, boucles, "
-        "agrégations, déduplications, résumés IA et transformations de données sont des "
-        "primitives Fluxo déjà disponibles : ne les marque jamais comme absentes et ne "
-        "cherche pas de candidate pour elles. Les identifiants, destinataires et filtres "
+        "agrégations, déduplications et résumés IA sont des primitives Fluxo déjà "
+        "disponibles. Pour une transformation pure réellement personnalisée, sélectionne "
+        "compute.transform uniquement si elle figure dans CAPACITÉS INTERNES. Ne cherche "
+        "jamais une action SaaS candidate pour une transformation pure. Les identifiants, destinataires et filtres "
         "client manquants ne rendent pas la capacité absente. N'invente aucun identifiant. Maximum 20 "
         "opérations certifiées, 12 candidates et 8 capacités absentes.\n\n"
         f"CERTIFIÉES:\n{json.dumps(certified, ensure_ascii=False)}\n\n"
+        f"CAPACITÉS INTERNES CERTIFIÉES:\n{json.dumps(list(internal), ensure_ascii=False)}\n\n"
         f"CANDIDATES NON EXÉCUTABLES:\n{json.dumps(candidates, ensure_ascii=False)}\n\n"
         f"DEMANDE:\n{str(request)[:5000]}\n\nRÉPONSES CLIENT:\n{str(answers)[:5000]}"
     )
@@ -255,19 +287,25 @@ def capability_selection_prompt(
 
 def parse_capability_selection(
     payload: Mapping[str, Any], managed: ManagedActionCatalog, provider: str,
-    shortlist: Iterable[CandidateAction],
+    shortlist: Iterable[CandidateAction], *,
+    internal_capabilities: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Validate model capability choices against both exact supplied catalogs."""
-    allowed = {"covered", "certified_operations", "candidate_actions", "missing_capabilities"}
-    if not isinstance(payload, Mapping) or set(payload) != allowed \
+    required_fields = {"covered", "certified_operations", "candidate_actions",
+                       "missing_capabilities"}
+    allowed = required_fields | {"internal_capabilities"}
+    if not isinstance(payload, Mapping) or not required_fields <= set(payload) \
+            or set(payload) - allowed \
             or not isinstance(payload.get("covered"), bool):
         raise CandidateCatalogError("sélection de capacités invalide")
-    certified_raw, candidates_raw, missing = (
+    certified_raw, candidates_raw, internal_raw, missing = (
         payload["certified_operations"], payload["candidate_actions"],
+        payload.get("internal_capabilities", []),
         payload["missing_capabilities"],
     )
     if (not isinstance(certified_raw, list) or len(certified_raw) > 20
             or not isinstance(candidates_raw, list) or len(candidates_raw) > 12
+            or not isinstance(internal_raw, list) or len(internal_raw) > 4
             or not isinstance(missing, list) or len(missing) > 8
             or any(not isinstance(value, str) or not value.strip() or len(value) > 160
                    for value in missing)):
@@ -280,12 +318,19 @@ def parse_capability_selection(
     candidate_ids = tuple(str(value) for value in candidates_raw)
     if len(set(candidate_ids)) != len(candidate_ids) or not set(candidate_ids) <= set(available):
         raise CandidateCatalogError("action candidate inventée")
-    covered = bool(certified or candidate_ids) and not missing
+    internal_available = set(str(value) for value in internal_capabilities)
+    if internal_available - {"compute.transform"}:
+        raise CandidateCatalogError("capacité interne invalide")
+    internal = tuple(str(value) for value in internal_raw)
+    if len(set(internal)) != len(internal) or not set(internal) <= internal_available:
+        raise CandidateCatalogError("capacité interne inventée")
+    covered = bool(certified or candidate_ids or internal) and not missing
     return {
         # The model's boolean is advisory and often contradicts its own exact
         # lists. Coverage is derived deterministically from validated evidence.
         "covered": covered, "certified_operations": list(certified),
         "candidate_actions": tuple(available[key] for key in candidate_ids),
+        "internal_capabilities": list(internal),
         "missing_capabilities": [str(value).strip() for value in missing],
     }
 

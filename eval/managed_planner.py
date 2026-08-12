@@ -62,18 +62,26 @@ class ManagedLogicalPlan:
 def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
                    provider: str, *, polyglot_runtimes: Mapping[str, str] | None = None,
                    candidate_actions: list[Mapping[str, Any]] | None = None,
-                   validated_operations: list[str] | None = None) -> str:
+                   validated_operations: list[str] | None = None,
+                   validated_internal_capabilities: list[str] | None = None) -> str:
     """Describe only the reviewed portable operations to the planning model."""
     validated = tuple(dict.fromkeys(str(value) for value in (validated_operations or ())))
     available = {contract.operation for contract in catalog.contracts(provider)}
     if validated and not set(validated) <= available:
         raise ManagedPlannerError("capacité validée absente du catalogue")
+    runtimes = dict(polyglot_runtimes or {})
+    validated_internal = tuple(dict.fromkeys(
+        str(value) for value in (validated_internal_capabilities or ())
+    ))
+    if (set(validated_internal) - {"compute.transform"}
+            or (validated_internal and not runtimes)):
+        raise ManagedPlannerError("capacité interne validée indisponible")
     operations = []
     for contract in catalog.contracts(provider):
         # The capability stage has already selected the exact external tools.
         # Re-sending the whole manifest makes the graph model reconsider that
         # decision and measurably increases invented or substituted operations.
-        if validated and contract.operation not in validated:
+        if (validated or validated_internal) and contract.operation not in validated:
             continue
         operations.append({
             "operation": contract.operation,
@@ -128,12 +136,14 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
         f"OPÉRATIONS AUTORISÉES:\n{json.dumps(operations, ensure_ascii=False)}\n\n"
         f"DÉCLENCHEURS AUTORISÉS:\n{json.dumps(triggers, ensure_ascii=False)}\n\n"
         f"CAPACITÉS REQUISES DÉJÀ VALIDÉES:\n{json.dumps(list(validated), ensure_ascii=False)}\n"
-        "Si cette liste n'est pas vide, les capacités externes de la demande sont "
+        f"CAPACITÉS INTERNES REQUISES DÉJÀ VALIDÉES:\n"
+        f"{json.dumps(list(validated_internal), ensure_ascii=False)}\n"
+        "Si l'une de ces listes n'est pas vide, les capacités correspondantes de la demande sont "
         "déjà couvertes: construis le plan avec ces opérations et ne retourne "
         "applicable=false que si une valeur métier indispensable manque réellement.\n\n"
         f"ACTIONS CANDIDATES NON EXÉCUTABLES:\n{json.dumps(list(candidate_actions or ()), ensure_ascii=False)}\n\n"
         f"PRIMITIVES FLUXO GRATUITES:\n{json.dumps(sorted(PRIMITIVES), ensure_ascii=False)}\n\n"
-        f"RUNTIMES POLYGLOTTES CERTIFIÉS:\n{json.dumps(dict(polyglot_runtimes or {}), ensure_ascii=False)}\n\n"
+        f"RUNTIMES POLYGLOTTES CERTIFIÉS:\n{json.dumps(runtimes, ensure_ascii=False)}\n\n"
         f"DEMANDE:\n{str(request)[:5000]}\n\nRÉPONSES CLIENT:\n{str(answers)[:5000]}"
     )
 

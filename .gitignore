@@ -20,6 +20,7 @@ data/managed_actions.local.json
 data/managed_action_candidates.json
 data/managed_action_catalog_sync_report.json
 data/planner_candidate_benchmark_report.json
+data/planner_composition_benchmark_report.json
 data/composio_certification_fixture.json
 data/action_certification_fixture.json
 data/vertical_acceptance_fixture.json

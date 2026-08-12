@@ -8,7 +8,7 @@ import pytest
 from eval.action_candidate_planner import (
     AUTHORITY, CandidateAction, CandidateActionCatalog, CandidateCatalogError,
     capability_review_status, capability_selection_prompt, parse_candidate_selection,
-    parse_capability_selection,
+    detects_pure_compute_request, parse_capability_selection,
 )
 from eval.automation_ir import Effect
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedActionContract
@@ -114,3 +114,41 @@ def test_capability_selection_separates_certified_and_candidate_authority():
             "covered": True, "certified_operations": ["slack.delete_everything"],
             "candidate_actions": [], "missing_capabilities": [],
         }, managed, "composio", [candidate])
+
+
+def test_pure_compute_can_be_covered_only_by_certified_internal_runtime():
+    managed = ManagedActionCatalog()
+    prompt = capability_selection_prompt(
+        "Rapproche deux CSV par similarité", "",
+        managed, "composio", [],
+        internal_capabilities=("compute.transform",),
+    )
+    assert "CAPACITÉS INTERNES CERTIFIÉES" in prompt
+    result = parse_capability_selection({
+        "covered": True,
+        "certified_operations": [],
+        "candidate_actions": [],
+        "internal_capabilities": ["compute.transform"],
+        "missing_capabilities": [],
+    }, managed, "composio", [], internal_capabilities=("compute.transform",))
+    assert result["covered"] is True
+    assert result["internal_capabilities"] == ["compute.transform"]
+    with pytest.raises(CandidateCatalogError, match="interne inventée"):
+        parse_capability_selection({
+            "covered": True,
+            "certified_operations": [],
+            "candidate_actions": [],
+            "internal_capabilities": ["compute.transform"],
+            "missing_capabilities": [],
+        }, managed, "composio", [], internal_capabilities=())
+
+
+def test_pure_compute_detector_unlocks_only_local_transformations():
+    assert detects_pure_compute_request(
+        "Rapproche deux fichiers CSV par similarité approximative"
+    ) is True
+    assert detects_pure_compute_request(
+        "Rapproche deux fichiers CSV", external_apps_present=True,
+    ) is False
+    assert detects_pure_compute_request("Trouve des restaurants sur le web") is False
+    assert detects_pure_compute_request("Lis mes contacts HubSpot") is False

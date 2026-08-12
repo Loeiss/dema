@@ -73,6 +73,24 @@ def test_prompt_rejects_validated_capability_missing_from_catalog():
         )
 
 
+def test_prompt_can_lock_a_pure_transform_to_certified_internal_runtime():
+    runtimes = {"python": REVIEWED_RUNTIMES[Language.PYTHON]}
+    prompt = planner_prompt(
+        "Rapproche deux fichiers CSV", "tolérance 90 %", _catalog(), "composio",
+        polyglot_runtimes=runtimes,
+        validated_internal_capabilities=["compute.transform"],
+    )
+    assert "compute.transform" in prompt
+    assert "CAPACITÉS INTERNES REQUISES DÉJÀ VALIDÉES" in prompt
+    assert "crm.read" not in prompt
+    assert "mail.send" not in prompt
+    with pytest.raises(ManagedPlannerError, match="interne validée indisponible"):
+        planner_prompt(
+            "Rapproche deux fichiers CSV", "", _catalog(), "composio",
+            validated_internal_capabilities=["compute.transform"],
+        )
+
+
 def test_missing_client_values_are_strict_open_questions():
     rows = parse_missing_values({
         "applicable": False, "candidate_actions": [],

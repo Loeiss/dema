@@ -20,6 +20,7 @@ try:
     from .action_candidate_planner import (CandidateActionCatalog,
                                             capability_review_status,
                                             capability_selection_prompt,
+                                            detects_pure_compute_request,
                                             parse_capability_selection)
     from .harness import extract_json, gen_openrouter
     from .managed_action_catalog import ManagedActionCatalog
@@ -39,6 +40,7 @@ except ImportError:  # pragma: no cover
     from action_candidate_planner import (CandidateActionCatalog,
                                            capability_review_status,
                                            capability_selection_prompt,
+                                           detects_pure_compute_request,
                                            parse_capability_selection)
     from harness import extract_json, gen_openrouter
     from managed_action_catalog import ManagedActionCatalog
@@ -154,38 +156,54 @@ def _validate_plan(payload: dict[str, Any], managed: ManagedActionCatalog,
             python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
         )
         return
-    parse_logical_plan(payload, managed, provider, build_id=f"bench-{case_id}")
+    parse_logical_plan(
+        payload, managed, provider, build_id=f"bench-{case_id}",
+        polyglot_runtimes={key.value: value for key, value in REVIEWED_RUNTIMES.items()},
+    )
 
 
 def run(models: tuple[str, ...], candidates_path: pathlib.Path,
-        managed_path: pathlib.Path | None) -> dict[str, Any]:
+        managed_path: pathlib.Path | None, *,
+        workflows: tuple[BenchmarkCase, ...] = WORKFLOWS) -> dict[str, Any]:
     if not models or len(models) > 3 or any(not str(model).strip() for model in models):
         raise ValueError("ladder planner invalide")
     candidates = CandidateActionCatalog.from_file(candidates_path)
     managed = ManagedActionCatalog.from_file(managed_path) if managed_path else ManagedActionCatalog()
     provider = "composio"
     results = []
-    for case in WORKFLOWS:
+    if not workflows or len({case.case_id for case in workflows}) != len(workflows):
+        raise ValueError("lot benchmark invalide")
+    for case in workflows:
         case_id, request, answers = case.case_id, case.request, case.answers
         case_metadata = {"stratum": case.stratum, "family": case.family}
         shortlist = candidates.shortlist(request, answers, limit=60)
         capability_prompt = capability_selection_prompt(
             request, answers, managed, provider, shortlist,
+            internal_capabilities=("compute.transform",),
         )
-        if detects_called_contacts_vertical(request):
+        if detects_pure_compute_request(request, answers):
+            capability = {"covered": True, "certified_operations": [],
+                          "candidate_actions": (),
+                          "internal_capabilities": ["compute.transform"],
+                          "missing_capabilities": []}
+            latency = 0.0
+        elif detects_called_contacts_vertical(request):
             required = called_contacts_required_operations()
             capability = {"covered": True, "certified_operations": list(required),
-                          "candidate_actions": (), "missing_capabilities": []}
+                          "candidate_actions": (), "internal_capabilities": [],
+                          "missing_capabilities": []}
             latency = 0.0
         elif detects_email_journal_vertical(request):
             required = email_journal_required_operations()
             capability = {"covered": True, "certified_operations": list(required),
-                          "candidate_actions": (), "missing_capabilities": []}
+                          "candidate_actions": (), "internal_capabilities": [],
+                          "missing_capabilities": []}
             latency = 0.0
         elif common_vertical_required_operations(f"{request}\n{answers}"):
             required = common_vertical_required_operations(f"{request}\n{answers}") or ()
             capability = {"covered": True, "certified_operations": list(required),
-                          "candidate_actions": (), "missing_capabilities": []}
+                          "candidate_actions": (), "internal_capabilities": [],
+                          "missing_capabilities": []}
             latency = 0.0
         else:
             capability, latency = None, 0.0
@@ -200,6 +218,7 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                     if isinstance(capability_payload, dict):
                         capability = parse_capability_selection(
                             capability_payload, managed, provider, shortlist,
+                            internal_capabilities=("compute.transform",),
                         )
                         break
                 except ValueError:
@@ -240,8 +259,12 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
             continue
         prompt = planner_prompt(
             request, answers, managed, provider,
+            polyglot_runtimes={
+                key.value: value for key, value in REVIEWED_RUNTIMES.items()
+            },
             candidate_actions=[],
             validated_operations=capability["certified_operations"],
+            validated_internal_capabilities=capability["internal_capabilities"],
         )
         if detects_called_contacts_vertical(request):
             prompt += "\n\n" + called_contacts_planner_instruction()
@@ -354,6 +377,10 @@ def main() -> int:
     parser.add_argument("--managed", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path,
                         default=ROOT / "data/planner_candidate_benchmark_report.json")
+    parser.add_argument(
+        "--stratum", choices=("all", "certified_core", "long_tail_candidate", "composition"),
+        default="all",
+    )
     args = parser.parse_args()
     _load_dotenv(ROOT / ".env")
     managed = args.managed
@@ -362,7 +389,11 @@ def main() -> int:
     fallbacks = tuple(value.strip() for value in args.fallback_models.split(",")
                       if value.strip())
     models = tuple(dict.fromkeys((args.model, *fallbacks)))
-    report = run(models, args.candidates, managed)
+    workflows = tuple(
+        case for case in WORKFLOWS
+        if args.stratum == "all" or case.stratum == args.stratum
+    )
+    report = run(models, args.candidates, managed, workflows=workflows)
     _write_private(args.output, report)
     print(json.dumps(report["summary"], ensure_ascii=False))
     return 0 if report["summary"]["capabilities_valid"] == report["summary"]["cases"] else 1
