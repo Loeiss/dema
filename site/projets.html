@@ -231,8 +231,8 @@ function renderMain(){
   loadManagedAutomations();
 }
 
-async function managedApi(path, body={}){
-  const response=await fetch('/api/automations/pipedream/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+async function managedApi(path, body={}, family='managed'){
+  const response=await fetch('/api/automations/'+family+'/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data=await response.json().catch(()=>({error:'Réponse serveur invalide'}));
   if(response.status===401){ if(window.FluxoSession) await window.FluxoSession.expire(); throw new Error('Connexion Fluxo requise'); }
   if(!response.ok) throw new Error(data.error||'Opération indisponible');
@@ -241,14 +241,23 @@ async function managedApi(path, body={}){
 async function loadManagedAutomations(){
   const host=document.getElementById('managedAutomations'); if(!host) return;
   try{
-    const data=await managedApi('list'); const items=data.automations||[];
+    const loaded=await Promise.allSettled([
+      managedApi('list'), managedApi('list',{},'pipedream')
+    ]);
+    const items=[];
+    if(loaded[0].status==='fulfilled') (loaded[0].value.automations||[]).forEach(a=>items.push({...a,_family:'managed'}));
+    if(loaded[1].status==='fulfilled') (loaded[1].value.automations||[]).forEach(a=>items.push({...a,_family:'pipedream'}));
+    if(loaded.every(row=>row.status==='rejected')) throw loaded[0].reason;
     host.innerHTML=(items.length?items.map(a=>{
       const active=a.state==='active'; const status=active?'Active':(a.state==='paused'?'En pause':'Brouillon');
+      const cadence=a.trigger_kind==='event'?'À chaque nouvel événement':(
+        a.interval_seconds?('Toutes les '+Math.max(1,Math.round(Number(a.interval_seconds)/60))+' min'):'Toutes les 30 minutes'
+      );
       return '<div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)">'
         +'<div class="ic">↻</div><div style="flex:1"><b>'+esc(a.name||'Automatisation gérée')+'</b>'
-        +'<div class="small">Toutes les 30 minutes · '+esc(status)+'</div></div>'
-        +'<button class="secondary" style="padding:7px 12px" onclick="setManagedState(\''+esc(a.id)+'\',\''+(active?'paused':'active')+'\')">'+(active?'Mettre en pause':'Activer')+'</button>'
-        +'<button class="ghost" style="padding:7px 12px" onclick="showManagedRuns(\''+esc(a.id)+'\')">Historique</button></div>';
+        +'<div class="small">'+esc(cadence)+' · '+esc(status)+'</div></div>'
+        +'<button class="secondary" style="padding:7px 12px" onclick="setManagedState(\''+esc(a.id)+'\',\''+(active?'paused':'active')+'\',\''+a._family+'\')">'+(active?'Mettre en pause':'Activer')+'</button>'
+        +'<button class="ghost" style="padding:7px 12px" onclick="showManagedRuns(\''+esc(a.id)+'\',\''+a._family+'\')">État</button></div>';
     }).join(''):'<p class="small">Aucune automatisation gérée pour l’instant.</p>')
       +'<details style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Créer le suivi HubSpot → Google Sheets → Gmail</summary>'
       +'<p class="small">Fluxo cherche les contacts « Appelé », met à jour la feuille sans doublon et envoie un récapitulatif seulement si quelque chose a changé.</p>'
@@ -272,23 +281,28 @@ async function createManagedAutomation(){
       sheet_id:document.getElementById('managedSheet').value,
       worksheet_id:Number(document.getElementById('managedWorksheet').value),
       recipient:document.getElementById('managedRecipient').value
-    }});
+    }},'pipedream');
     if(message) message.textContent='Brouillon créé. Connectez HubSpot, Google Sheets et Gmail, puis cliquez sur Activer.';
     await loadManagedAutomations();
   }catch(error){ if(message) message.textContent=error.message; else toast(error.message); }
 }
-async function setManagedState(id,state){
-  try{ await managedApi('state',{automation_id:id,state}); await loadManagedAutomations(); }
+async function setManagedState(id,state,family='managed'){
+  try{ await managedApi('state',{automation_id:id,state},family); await loadManagedAutomations(); }
   catch(error){ toast(error.message); }
 }
-async function showManagedRuns(id){
+async function showManagedRuns(id,family='managed'){
   try{
-    const data=await managedApi('runs',{automation_id:id}); const items=data.runs||[];
+    const data=await managedApi('runs',{automation_id:id},family); const items=data.runs||[];
     const summary=items.length?items.slice(0,8).map(r=>{
       const when=new Date(Number(r.started_at||0)*1000).toLocaleString('fr-FR');
-      return when+' · '+(r.state==='succeeded'?'réussie':'échouée')+' · '+Number(r.rows_upserted||0)+' mise(s) à jour';
+      const count=family==='pipedream'?' · '+Number(r.rows_upserted||0)+' mise(s) à jour':'';
+      return when+' · '+(r.state==='succeeded'?'réussie':'échouée')+count;
     }).join('\n'):'Aucune exécution pour l’instant.';
-    alert(summary);
+    const d=data.dashboard||{}; const repairs=d.repairs||{};
+    const health=family==='managed'?'\n\nSanté : '+Number(d.succeeded||0)+' réussie(s), '+Number(d.failed||0)+' échouée(s)'
+      +'\nRéparations : '+Number(repairs.queued||0)+' en attente, '+Number(repairs.processing||0)+' en cours, '
+      +Number(repairs.resolved||0)+' résolue(s), '+Number(repairs.failed||0)+' non résolue(s)':'';
+    alert(summary+health);
   }catch(error){ toast(error.message); }
 }
 

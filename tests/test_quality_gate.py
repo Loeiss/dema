@@ -450,6 +450,15 @@ def test_draft_is_downloadable_but_not_auto_deployable():
     assert "draft_available" in server and '"quality_status"' in server
 
 
+def test_projects_page_uses_generic_managed_runtime_and_shows_repair_health():
+    projects = (ROOT / "site" / "projets.html").read_text(encoding="utf-8")
+
+    assert "'/api/automations/'+family+'/'+path" in projects
+    assert "managedApi('list')" in projects
+    assert "repairs.resolved" in projects and "repairs.failed" in projects
+    assert "Réparations :" in projects
+
+
 def test_voice_has_keyless_native_recognition_and_server_fallback():
     source = (ROOT / "site" / "layout.js").read_text(encoding="utf-8")
     app = (ROOT / "site" / "app.html").read_text(encoding="utf-8")
