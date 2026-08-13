@@ -67,7 +67,7 @@ def _cases() -> tuple[AcceptanceCase, ...]:
     python = REVIEWED_RUNTIMES[Language.PYTHON]
     called_request = (
         "Toutes les 30 minutes, dans HubSpot cherche les contacts appelés. Mets-les dans "
-        "le fichier Google Sheets fluxo-acceptance-sheet, onglet Contacts, puis envoie "
+        "le classeur Google Sheets fluxo-acceptance-sheet, onglet Contacts, puis envoie "
         "le résumé Gmail à acceptance@example.test."
     )
     called_payload = {"steps": [
