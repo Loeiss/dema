@@ -1,0 +1,327 @@
+{
+  "eligible_as_holdout": false,
+  "evaluation_role": "authored_development_benchmark",
+  "execution_authority": "none_candidate_selection_only",
+  "generated_at": "2026-08-13T19:51:35.014125+00:00",
+  "models": [
+    "deepseek/deepseek-v4-flash-0731",
+    "openai/gpt-5.6-luna",
+    "openai/gpt-5.6-terra"
+  ],
+  "results": [
+    {
+      "attempts": 1,
+      "case_id": "airtable_inventory",
+      "certified_operations": [
+        "airtable.list_bases"
+      ],
+      "cost_source": "provider_usage",
+      "family": "records",
+      "input_tokens": 6241,
+      "latency_seconds": 2.372,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 67,
+      "provider_usd": 0.000892,
+      "selected_actions": [
+        {
+          "action": "AIRTABLE_LIST_RECORDS",
+          "app": "airtable",
+          "candidate_id": "composio:airtable:AIRTABLE_LIST_RECORDS@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "github_issue_watch",
+      "certified_operations": [
+        "github.list_repositories"
+      ],
+      "cost_source": "provider_usage",
+      "family": "engineering",
+      "input_tokens": 6462,
+      "latency_seconds": 1.432,
+      "llm_calls": 1,
+      "missing_capabilities": [
+        "déclenchement planifié toutes les heures"
+      ],
+      "output_tokens": 79,
+      "provider_usd": 0.000862,
+      "selected_actions": [
+        {
+          "action": "GITHUB_LIST_REPOSITORY_ISSUES",
+          "app": "github",
+          "candidate_id": "composio:github:GITHUB_LIST_REPOSITORY_ISSUES@20260728_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_and_capability_gap",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "dropbox_document_search",
+      "certified_operations": [
+        "google_drive.find_files"
+      ],
+      "cost_source": "provider_usage",
+      "family": "documents",
+      "input_tokens": 6266,
+      "latency_seconds": 8.579,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 70,
+      "provider_usd": 0.000519,
+      "selected_actions": [
+        {
+          "action": "DROPBOX_FILES_SEARCH",
+          "app": "dropbox",
+          "candidate_id": "composio:dropbox:DROPBOX_FILES_SEARCH@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "trello_board_review",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "project_management",
+      "input_tokens": 6766,
+      "latency_seconds": 4.336,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 88,
+      "provider_usd": 0.00027,
+      "selected_actions": [
+        {
+          "action": "TRELLO_GET_BOARDS_CARDS_BY_ID_BOARD",
+          "app": "trello",
+          "candidate_id": "composio:trello:TRELLO_GET_BOARDS_CARDS_BY_ID_BOARD@20260812_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        },
+        {
+          "action": "TRELLO_GET_MEMBERS_ME",
+          "app": "trello",
+          "candidate_id": "composio:trello:TRELLO_GET_MEMBERS_ME@20260812_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        },
+        {
+          "action": "TRELLO_GET_MEMBERS_BOARDS_BY_ID_MEMBER",
+          "app": "trello",
+          "candidate_id": "composio:trello:TRELLO_GET_MEMBERS_BOARDS_BY_ID_MEMBER@20260812_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "stripe_payment_report",
+      "certified_operations": [
+        "stripe.list_payment_intents"
+      ],
+      "cost_source": "provider_usage",
+      "family": "payments",
+      "input_tokens": 8058,
+      "latency_seconds": 23.738,
+      "llm_calls": 2,
+      "missing_capabilities": [],
+      "output_tokens": 826,
+      "provider_usd": 0.000412,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "asana_overdue_tasks",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "project_management",
+      "input_tokens": 6333,
+      "latency_seconds": 4.592,
+      "llm_calls": 1,
+      "missing_capabilities": [
+        "Lister les tâches en retard d'un projet Asana",
+        "Préparer un résumé par responsable"
+      ],
+      "output_tokens": 104,
+      "provider_usd": 0.000242,
+      "selected_actions": [
+        {
+          "action": "ASANA_GET_TASKS_FROM_A_PROJECT",
+          "app": "asana",
+          "candidate_id": "composio:asana:ASANA_GET_TASKS_FROM_A_PROJECT@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        },
+        {
+          "action": "ASANA_GET_A_PROJECT",
+          "app": "asana",
+          "candidate_id": "composio:asana:ASANA_GET_A_PROJECT@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        },
+        {
+          "action": "ASANA_GET_MULTIPLE_PROJECTS",
+          "app": "asana",
+          "candidate_id": "composio:asana:ASANA_GET_MULTIPLE_PROJECTS@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        },
+        {
+          "action": "ASANA_GET_MULTIPLE_PROJECTS",
+          "app": "asana",
+          "candidate_id": "composio:asana:ASANA_GET_MULTIPLE_PROJECTS@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_and_capability_gap",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 3,
+      "case_id": "linear_bug_triage",
+      "certified_operations": [
+        "linear.list_issues",
+        "linear.list_teams"
+      ],
+      "cost_source": "provider_usage",
+      "family": "engineering",
+      "input_tokens": 11517,
+      "latency_seconds": 27.782,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 1182,
+      "provider_usd": 0.005345,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "shopify_order_review",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "commerce",
+      "input_tokens": 6397,
+      "latency_seconds": 1.838,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 77,
+      "provider_usd": 0.000242,
+      "selected_actions": [
+        {
+          "action": "SHOPIFY_GET_ORDERS_WITH_FILTERS",
+          "app": "shopify",
+          "candidate_id": "composio:shopify:SHOPIFY_GET_ORDERS_WITH_FILTERS@20260807_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "salesforce_lead_digest",
+      "certified_operations": [
+        "hubspot.list_contacts",
+        "gmail.fetch_emails"
+      ],
+      "cost_source": "provider_usage",
+      "family": "crm_report",
+      "input_tokens": 6485,
+      "latency_seconds": 3.759,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 97,
+      "provider_usd": 0.000252,
+      "selected_actions": [
+        {
+          "action": "SALESFORCE_SEARCH_LEADS",
+          "app": "salesforce",
+          "candidate_id": "composio:salesforce:SALESFORCE_SEARCH_LEADS@20260804_00",
+          "certification_state": "needs_effect_review",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "quickbooks_invoice_watch",
+      "certified_operations": [
+        "slack.send_message"
+      ],
+      "cost_source": "provider_usage",
+      "family": "finance_ops",
+      "input_tokens": 6119,
+      "latency_seconds": 4.132,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 63,
+      "provider_usd": 0.00022,
+      "selected_actions": [
+        {
+          "action": "QUICKBOOKS_QUERY_INVOICES",
+          "app": "quickbooks",
+          "candidate_id": "composio:quickbooks:QUICKBOOKS_QUERY_INVOICES@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    }
+  ],
+  "schema_version": 2,
+  "summary": {
+    "by_stratum": {
+      "long_tail_candidate": {
+        "cases": 10,
+        "selected_actions": 13,
+        "status_counts": {
+          "capabilities_certified_needs_input": 1,
+          "certification_and_capability_gap": 2,
+          "certification_required": 6,
+          "certified_plan": 1
+        }
+      }
+    },
+    "capabilities_valid": 10,
+    "cases": 10,
+    "certification_required": 8,
+    "certification_with_gaps": 2,
+    "input_tokens": 70644,
+    "llm_calls": 14,
+    "output_tokens": 2653,
+    "plans_compiled": 1,
+    "plans_invalid": 0,
+    "plans_needing_client_input": 1,
+    "plans_pending_values_or_compilation": 1,
+    "provider_usd": 0.009256,
+    "selected_actions": 13,
+    "status_counts": {
+      "capabilities_certified_needs_input": 1,
+      "certification_and_capability_gap": 2,
+      "certification_required": 6,
+      "certified_plan": 1
+    }
+  }
+}
