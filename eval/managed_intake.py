@@ -153,10 +153,39 @@ def resource_prompt_context(resources: Iterable[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def intake_default_context(request_text: str) -> str:
+    """Expose deterministic product defaults so clarification does not ask trivia."""
+    text = str(request_text or "").casefold()
+    lines: list[str] = []
+    if "email" in text or "e-mail" in text or "gmail" in text:
+        lines.append(
+            "- Email valide: valeur nettoyée, un seul @, partie locale non vide, "
+            "domaine non vide contenant un point, aucun espace, longueur maximale 254."
+        )
+    if "score" in text and any(word in text for word in (
+        "hubspot", "statut", "récence", "recence", "réponse", "reponse",
+    )):
+        lines.append(
+            "- Score de priorité recommandé sur 100: lifecycle HubSpot "
+            "opportunity=40, salesqualifiedlead=30, marketingqualifiedlead=20, "
+            "lead=10, autre/inconnu=0; "
+            "dernier échange <=7 jours: 35, 8–14 jours: 25, 15–30 jours: 10, "
+            ">30 jours: 0; absence de réponse récente: 25, réponse récente: 0. "
+            "La justification conserve séparément les trois contributions."
+        )
+    if not lines:
+        return ""
+    return (
+        "RÈGLES MOTEUR DÉJÀ RÉSOLUES (ne pose aucune question à leur sujet):\n"
+        + "\n".join(lines)
+    )
+
+
 def contextualize_questions(
     questions: Iterable[Mapping[str, Any]], resources: Iterable[Mapping[str, Any]],
+    *, request_text: str = "",
 ) -> list[dict[str, Any]]:
-    """Replace technical open questions with real resource-name choices when safe."""
+    """Remove resolved questions and use real resource names for the remainder."""
     rows = [dict(row) for row in questions if isinstance(row, Mapping)]
     choices: dict[str, list[str]] = {}
     for resource in resources:
@@ -173,17 +202,50 @@ def contextualize_questions(
         "airtable": ("airtable", "base"),
         "github": ("github", "dépôt", "depot", "repository"),
     }
+    request = str(request_text or "").casefold()
+    resolved_apps: set[str] = set()
+    result: list[dict[str, Any]] = []
     for row in rows:
         question = str(row.get("q") or "").casefold()
+        if (
+            ("email" in question or "e-mail" in question)
+            and "valid" in question
+            and any(word in question for word in ("critère", "critere", "@", "domaine"))
+        ):
+            continue
+        if (
+            "score" in question
+            and any(word in question for word in ("formule", "règle", "regle", "attribu"))
+            and "score" in request
+            and any(word in request for word in (
+                "hubspot", "statut", "récence", "recence", "réponse", "reponse",
+            ))
+        ):
+            continue
         matched = [
             app for app, words in aliases.items()
             if app in choices and any(word in question for word in words)
         ]
         if len(matched) != 1:
+            result.append(row)
             continue
-        labels = choices[matched[0]][:12]
+        app = matched[0]
+        labels = choices[app][:12]
+        exact = [
+            label for label in labels
+            if label.casefold().lstrip("#") in question
+            or label.casefold().lstrip("#") in request
+        ]
+        if len(labels) == 1 or len(exact) == 1:
+            resolved_apps.add(app)
+            continue
+        if app in resolved_apps and any(word in question for word in (
+            "même", "meme", "également", "egalement", "aussi",
+        )):
+            continue
         if len(labels) > 1:
             row["opts"] = labels
             row["multi"] = False
             row["source"] = "connected_resources"
-    return rows
+        result.append(row)
+    return result

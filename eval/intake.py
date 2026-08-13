@@ -2,7 +2,7 @@
 """INTAKE — the admission step: turn a VAGUE client ask into buildable specs.
 
 Given an imperfect request, produce:
-  1. 3-5 clarifying QUESTIONS a novice can answer (multiple choice when possible,
+  1. Only the unresolved clarifying QUESTIONS a novice can answer,
      zero jargon — same C1-C4 contract as reformulate.py).
   2. Once answered: the PLAN in plain French (one paragraph, validated ONCE).
 
@@ -31,13 +31,12 @@ NON techniques. Un client vient d'écrire sa demande. Elle est incomplète/floue
 Ta mission: poser TOUTES les questions nécessaires pour construire exactement ce
 qu'il veut, sans jargon (interdits: workflow, API, node, webhook, JSON, trigger).
 
-NOMBRE DE QUESTIONS — ADAPTATIF, NE SOUS-QUESTIONNE JAMAIS UN SYSTÈME COMPLEXE:
-- Demande simple: 3-4 questions. Demande moyenne: 5-6. Système vraiment complexe
-  (plusieurs outils, plusieurs sources, plusieurs étapes, plusieurs sorties, plusieurs
-  cas): 6-8, voire jusqu'à 10-12, GROUPÉES par thème avec un petit titre
-  (📌 Tes outils / 📌 Le déclenchement / 📌 Le résultat).
-- Recense CHAQUE outil, CHAQUE source, CHAQUE sortie, CHAQUE seuil : fais le compte des
-  valeurs métier propres au client à capter, il te faut une question par valeur.
+NOMBRE DE QUESTIONS — ZÉRO À HUIT, SELON LES AMBIGUÏTÉS RÉELLES RESTANTES:
+- La complexité n'est jamais un quota. Si tout est déjà déterminé, ne pose aucune question.
+- Recense chaque outil, source, sortie et seuil, puis retire ce que les comptes connectés,
+  les ressources accessibles, la demande et les règles moteur ont déjà résolu.
+- Ne demande pas de définir une règle d'implémentation sûre : validation d'email,
+  pagination, déduplication, date dynamique et reprise sont choisies par le moteur.
 - Jamais de question de remplissage: une question = une ambiguïté réelle qui
   changerait ce qu'on construit.
 
@@ -160,15 +159,17 @@ MÉTIER peut y répondre (quoi, où, quand, quelle adresse, quel canal) — jama
 COMMENT techniquement. En cas de doute TECHNIQUE : ZÉRO question, réglage sûr par
 défaut — MAIS une valeur MÉTIER manquante, elle, se demande TOUJOURS.
 
-NOMBRE DE QUESTIONS — CALIBRE SUR LA COMPLEXITÉ, NE SOUS-QUESTIONNE PAS (rapport 23/07):
-- Demande SIMPLE (une source, une sortie, un déclencheur) : 3-4 questions.
-- Demande MOYENNE : 5-6 questions.
-- Demande COMPLEXE (plusieurs outils, OU plusieurs sources, OU plusieurs étapes, OU
-  plusieurs sorties, OU plusieurs cas de figure) : 6-8 questions. Passe en revue CHAQUE
-  outil, CHAQUE source, CHAQUE sortie, CHAQUE seuil, et pose UNE question par valeur
-  métier réellement propre au client. Livrer un système complexe avec 3 questions =
-  livrer des champs vides : c'est LE défaut à éviter. Fais le compte avant de répondre —
-  s'il y a N valeurs métier distinctes à capter, il te faut ~N questions.
+NOMBRE DE QUESTIONS — ZÉRO À HUIT, UNIQUEMENT SELON LES AMBIGUÏTÉS RESTANTES :
+- La complexité du système n'est JAMAIS un quota de questions.
+- Si les comptes connectés, les ressources listées, la demande et les règles moteur
+  donnent déjà toutes les valeurs nécessaires, renvoie exactement [].
+- Pour une demande complexe, passe bien en revue chaque entrée, sortie, seuil et branche,
+  mais ne pose que les questions dont la réponse modifierait réellement le comportement.
+- Ne demande jamais à l'utilisateur de définir une règle d'implémentation sûre que le
+  moteur sait appliquer (validation syntaxique d'un email, pagination, déduplication,
+  reprise, format d'une date, calcul dynamique de l'année).
+- Quand une formule métier manque mais qu'une RÈGLE MOTEUR DÉJÀ RÉSOLUE est fournie dans
+  le contexte, utilise-la et ne repose pas la question. Elle sera rendue visible au plan.
 Les garde-fous ci-dessous suppriment les DOUBLONS et les questions TECHNIQUES ; ils ne
 doivent JAMAIS te faire descendre sous le nombre réel d'ambiguïtés MÉTIER. Chaque
 question attaque UNE vraie ambiguïté de SA demande (jamais générique). Pour un vrai
@@ -402,8 +403,8 @@ def wants_deep_questions(ask: str) -> bool:
     """La demande est-elle COMPLEXE (plusieurs outils / sources / étapes / sorties) ?
 
     Renvoie True quand l'appelant doit interroger un modèle plus solide pour la
-    clarification : Flash sous-questionne les systèmes complexes (rapport Léo 23/07),
-    un modèle plus costaud respecte le calibre 6-8 et pose de meilleures questions.
+    clarification : un modèle plus solide distingue mieux une vraie décision métier
+    d'un détail que le moteur ou les comptes connectés savent déjà résoudre.
     Heuristique sans coût, volontairement généreuse (mieux vaut un modèle trop bon).
     """
     t = (ask or "").lower()

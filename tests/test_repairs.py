@@ -1784,18 +1784,16 @@ def test_append_data_source():
 
 
 def test_question_calibration_and_free_text():
-    """Étape « Préciser » (Léo 23/07) : le COMPLEXE doit déclencher 6-8 questions sans
-    rouvrir les doublons, un modèle plus solide sert le complexe, et le champ libre
-    « Détails supplémentaires » est honoré par le plan ET le build."""
+    """Complexity improves reasoning but never creates a question quota."""
     import intake
 
-    # 1) calibrage 6-8 injecté SANS supprimer les garde-fous anti-doublon / anti-technique
+    # 1) zéro à huit ambiguïtés réelles, garde-fous anti-doublon / anti-technique
     q = intake.Q_JSON_PROMPT
-    assert "6-8" in q and "NE SOUS-QUESTIONNE PAS" in q
+    assert "ZÉRO À HUIT" in q and "n'est JAMAIS un quota" in q
     assert "UNE SEULE QUESTION PAR DESTINATION" in q          # doublon 21/07 préservé
     assert "d'authentification" in q                          # garde-fou technique 18/07
     assert "ZÉRO question" in q                               # défaut sûr conservé
-    assert "NE SOUS-QUESTIONNE JAMAIS" in intake.Q_PROMPT     # repli texte aligné
+    assert "ZÉRO À HUIT" in intake.Q_PROMPT                   # repli texte aligné
 
     # 2) heuristique de complexité (biais rappel) : simple -> Flash, complexe -> costaud
     simple = "Envoie-moi un email chaque matin avec la météo de Paris."

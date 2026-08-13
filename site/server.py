@@ -155,7 +155,8 @@ from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E402
                              parse_missing_values, planner_prompt)
 from managed_intake import (contextualize_questions, discovery_operations,  # noqa: E402
-                            resource_options, resource_prompt_context)
+                            intake_default_context, resource_options,
+                            resource_prompt_context)
 from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       CandidateCatalogError,
                                       capability_review_status,
@@ -2450,6 +2451,9 @@ def _ctx(body: dict) -> str:
     resource_context = resource_prompt_context(body.get("resources") or ())
     if resource_context:
         parts.append(resource_context)
+    defaults = intake_default_context(body.get("ask") or "")
+    if defaults:
+        parts.append(defaults)
     return "\n".join(parts)
 
 
@@ -11819,7 +11823,10 @@ class H(BaseHTTPRequestHandler):
                     arr = extract_json_array(raw)
                     arr = ensure_resource_questions(_ctx(body), arr)
                     arr = normalize_question_options(arr)
-                    arr = contextualize_questions(arr, body.get("resources") or ())
+                    arr = contextualize_questions(
+                        arr, body.get("resources") or (),
+                        request_text=str(body.get("ask") or ""),
+                    )
                     if arr:
                         return {"questions": arr}
                     # Repli texte si le JSON casse, dans la même réservation bornée.
