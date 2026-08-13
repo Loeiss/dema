@@ -50,6 +50,21 @@ def test_email_value_does_not_invent_a_gmail_integration() -> None:
     assert apps == {"stripe"}
 
 
+def test_cached_sheets_preflight_restores_drive_discovery_companion(monkeypatch) -> None:
+    captured = {}
+
+    def snapshot(_workspace, _provider, apps):
+        captured["apps"] = set(apps)
+        return []
+
+    monkeypatch.setattr(server, "_managed_connection_snapshot", snapshot)
+    server._managed_intake_preflight(
+        "workspace-test", "Utilise Google Sheets", "", "composio",
+        required_apps={"google_sheets"},
+    )
+    assert captured["apps"] == {"google_sheets", "googledrive"}
+
+
 def test_narrow_recipe_is_not_selected_for_a_larger_multi_app_request() -> None:
     request = (
         "Lis les contacts HubSpot, cherche leurs échanges Gmail sans réponse, "

@@ -775,7 +775,7 @@ function renderQuestions(savedAnswers){
 }
 
 // ---- Étape 2 -> questions ----
-const INTAKE_SCHEMA_VERSION=4;
+const INTAKE_SCHEMA_VERSION=5;
 let qDefs=[];
 async function askQuestions(){
   const ask=$('ask').value.trim();
@@ -785,7 +785,9 @@ async function askQuestions(){
   $('intakeQuestions').hidden=true;
   $('intakeConnections').innerHTML='<div class="notice"><span class="spin"></span>Identification des applications nécessaires...</div>';
   const previous=loadWizard();
-  const cachedApps=(previous&&previous.ask===ask&&Array.isArray(previous.requiredApps))?previous.requiredApps:null;
+  const cachedApps=(previous&&previous.ask===ask
+    &&previous.intakeSchemaVersion===INTAKE_SCHEMA_VERSION
+    &&Array.isArray(previous.requiredApps))?previous.requiredApps:null;
   let intake;
   try{
     intake=await api('intake/preflight',{ask,profile,required_apps:cachedApps||undefined});

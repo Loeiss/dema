@@ -336,6 +336,22 @@ def contextualize_questions(
             continue
         app, kinds = target
         labels = labels_for(app, kinds)
+        all_app_labels = labels_for(
+            app, frozenset({
+                "resource", "notion_resource", "page", "database", "spreadsheet",
+                "folder", "file", "channel", "team", "base", "repository", "label",
+            }),
+        )
+        request_matches = [
+            label for label in all_app_labels
+            if label.casefold().lstrip("#") in request
+        ]
+        if len(request_matches) == 1:
+            # The customer already named one verified resource.  A model may call
+            # a Notion page a "base" or a spreadsheet a "tableau"; the verified
+            # resource wins and no contradictory clarification is shown.
+            resolved_apps.add(app)
+            continue
         exact = [
             label for label in labels
             if label.casefold().lstrip("#") in question

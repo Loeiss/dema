@@ -1226,6 +1226,14 @@ def _managed_intake_preflight(
         apps = {str(app) for app in required_apps if str(app) in known}
         if apps != set(required_apps):
             raise ManagedPlannerError("application de prévol inconnue")
+        # A cached intake may predate discovery companions.  Sheets cannot list
+        # spreadsheet roots itself, so Drive must be restored on every preflight,
+        # not only during the first capability-selection pass.
+        if "google_sheets" in apps and any(
+            row.operation == "google_drive.find_files"
+            for row in _managed_action_catalog().contracts(provider_id)
+        ):
+            apps.add("googledrive")
         capabilities = None
     connections = _managed_connection_snapshot(workspace_id, provider_id, apps)
     ready = all(row["connected"] is True for row in connections)

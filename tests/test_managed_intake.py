@@ -180,6 +180,18 @@ def test_notion_pages_are_not_offered_as_databases() -> None:
     assert result[0]["source"] == "resource_unresolved"
 
 
+def test_named_verified_notion_page_removes_model_database_question() -> None:
+    result = contextualize_questions(
+        [{"q": "Quel est le nom de la base Notion à utiliser ?", "opts": []}],
+        [
+            {"app": "notion", "type": "page", "label": "Your first doc"},
+            {"app": "notion", "type": "page", "label": "Another page"},
+        ],
+        request_text="Crée les entrées Notion dans la page Your first doc.",
+    )
+    assert result == []
+
+
 def test_notion_database_and_drive_spreadsheet_are_typed_choices() -> None:
     questions = [
         {"q": "Quelle base Notion utiliser ?", "opts": []},
