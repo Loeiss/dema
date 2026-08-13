@@ -98,7 +98,7 @@ def test_unified_routes_require_explicit_provider_and_use_session_workspace(monk
             "provider": "composio", "search": "git",
         })
         assert status == 200 and result["apps"][0]["app"] == "github"
-        assert providers["composio"].calls == [("apps", "git", 50)]
+        assert providers["composio"].calls == [("apps", "git", 100)]
 
         status, _headers, result = _post(base, "/api/integrations/connect", {
             "provider": "composio", "app": "gmail", "workspace_id": "workspace-attacker",
@@ -117,6 +117,47 @@ def test_unified_routes_require_explicit_provider_and_use_session_workspace(monk
         assert status == 400 and "connect_link_url" not in result
         status, _headers, _result = _post(base, "/api/integrations/status", cookie="")
         assert status == 401
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_composio_catalog_adds_exact_featured_apps_missing_from_ranked_page(monkeypatch):
+    srv = _server()
+
+    class FeaturedProvider(FakeProvider):
+        def list_apps(self, search="", *, limit=50):
+            self.calls.append(("apps", search, limit))
+            return [{
+                "app": "asana", "native_app": "asana",
+                "label": "Asana", "auth_mode": "oauth",
+            }]
+
+        def get_app(self, app):
+            self.calls.append(("exact", app))
+            return {
+                "app": app, "native_app": app,
+                "label": app.title(), "auth_mode": "oauth",
+            }
+
+    provider = FeaturedProvider("composio")
+    monkeypatch.setattr(
+        srv, "current_session",
+        lambda token: {"workspace_id": "workspace-a"} if token == "session-a" else None,
+    )
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda name: provider)
+    httpd, base = _serve(srv)
+    try:
+        status, _headers, result = _post(
+            base, "/api/integrations/apps", {"provider": "composio"},
+        )
+        assert status == 200
+        apps = {row["app"] for row in result["apps"]}
+        assert apps.issuperset({
+            "stripe", "trello", "asana", "dropbox", "quickbooks", "salesforce",
+        })
+        assert ("apps", "", 100) in provider.calls
+        assert ("exact", "trello") in provider.calls
     finally:
         httpd.shutdown()
         httpd.server_close()

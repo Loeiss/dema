@@ -254,6 +254,12 @@ _PIPEDREAM_PILOT_APPS = (
     "slack",
 )
 _PIPEDREAM_PILOT_APP_SET = frozenset(_PIPEDREAM_PILOT_APPS)
+
+# Connection discovery only: this does not grant execution rights.  Exact
+# action contracts remain the sole authority for running an integration.
+_FEATURED_COMPOSIO_CONNECT_APPS = (
+    "stripe", "trello", "asana", "dropbox", "quickbooks", "salesforce",
+)
 _INTEGRATION_RATE_LOG: dict[tuple[str, str], list[float]] = {}
 _INTEGRATION_RATE_LOCK = threading.Lock()
 _INTEGRATION_LIMITS = {
@@ -10735,7 +10741,34 @@ class H(BaseHTTPRequestHandler):
                 try:
                     provider = _managed_auth_provider(provider_id)
                     search = str(body.get("search") or "")
-                    apps = provider.list_apps(search, limit=50)
+                    apps = provider.list_apps(search, limit=100)
+                    # The provider search is usage-ranked and occasionally
+                    # fuzzy (for example "Trello" used to return Docnify).
+                    # Add exact reviewed connection targets without turning
+                    # them into execution permissions.
+                    normalized_search = re.sub(
+                        r"[^a-z0-9]+", "_", search.strip().lower(),
+                    ).strip("_")
+                    exact_apps = list(_FEATURED_COMPOSIO_CONNECT_APPS) \
+                        if not normalized_search else [
+                            app for app in _FEATURED_COMPOSIO_CONNECT_APPS
+                            if app in normalized_search or normalized_search in app
+                        ]
+                    if normalized_search and normalized_search not in exact_apps:
+                        exact_apps.append(normalized_search)
+                    native_apps = {
+                        str(item.get("native_app") or "")
+                        for item in apps if isinstance(item, dict)
+                    }
+                    for exact_app in exact_apps:
+                        if exact_app in native_apps:
+                            continue
+                        try:
+                            item = provider.get_app(exact_app)
+                        except (AttributeError, ComposioAPIError, ValueError):
+                            continue
+                        apps.append(item)
+                        native_apps.add(str(item.get("native_app") or ""))
                     # Telegram uses a BotFather token rather than OAuth and is
                     # not always present in Composio's usage-ranked first page.
                     # Keep it visible without making the customer guess its name.

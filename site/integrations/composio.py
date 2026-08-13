@@ -334,6 +334,60 @@ class ComposioProvider:
                 return "hosted_credentials", mode, name or mode
         return "setup_required", None, None
 
+    @staticmethod
+    def _public_app(row: Mapping[str, Any]) -> dict[str, str] | None:
+        """Reduce one toolkit definition to secret-free connection metadata."""
+        try:
+            slug = composio_app(row.get("slug"))
+        except ValueError:
+            return None
+        schemes = {str(value).lower() for value in (row.get("auth_schemes") or [])}
+        managed_schemes = {
+            str(value).lower()
+            for value in (row.get("composio_managed_auth_schemes") or [])
+        }
+        if schemes and not schemes.intersection({"oauth2", "oauth_2", "api_key", "bearer_token", "basic"}):
+            return None
+        auth_mode = (
+            "token" if slug == "telegram"
+            else "oauth" if managed_schemes
+            else "hosted_credentials" if schemes.intersection({"api_key", "bearer_token", "basic"})
+            else "setup_required"
+        )
+        item = {
+            "app": canonical_from_provider("composio", slug) or slug,
+            "native_app": slug,
+            "label": str(row.get("name") or slug.replace("_", " ").title())[:160],
+            "auth_mode": auth_mode,
+        }
+        if auth_mode == "token":
+            item.update({
+                "credential_label": "Jeton du bot Telegram",
+                "credential_help": "Créez ou copiez ce jeton auprès de @BotFather.",
+            })
+        elif auth_mode == "hosted_credentials":
+            item["connection_help"] = (
+                "Les informations demandées seront saisies sur la page sécurisée du fournisseur."
+            )
+        elif auth_mode == "setup_required":
+            item["connection_help"] = (
+                "Cette application exige encore une configuration OAuth propre à Fluxo."
+            )
+        return item
+
+    def get_app(self, app: str) -> dict[str, str]:
+        """Resolve one exact toolkit instead of trusting fuzzy search ranking."""
+        native = composio_app(app)
+        response = self._request(
+            "GET", f"/api/v3.1/toolkits/{quote(native, safe='')}",
+        )
+        if not isinstance(response, Mapping) or composio_app(response.get("slug")) != native:
+            raise ComposioAPIError("toolkit_not_found", 404)
+        item = self._public_app(response)
+        if item is None:
+            raise ComposioAPIError("unsupported_auth", 422)
+        return item
+
     def list_apps(self, search: str = "", *, limit: int = 50) -> list[dict[str, str]]:
         """Return a small secret-free page with the correct connection method."""
         query = str(search or "").strip()[:120]
@@ -349,43 +403,9 @@ class ComposioProvider:
         for row in rows:
             if not isinstance(row, Mapping):
                 continue
-            try:
-                slug = composio_app(row.get("slug"))
-            except ValueError:
-                continue
-            schemes = {str(value).lower() for value in (row.get("auth_schemes") or [])}
-            managed_schemes = {
-                str(value).lower()
-                for value in (row.get("composio_managed_auth_schemes") or [])
-            }
-            if schemes and not schemes.intersection({"oauth2", "oauth_2", "api_key", "bearer_token", "basic"}):
-                continue
-            auth_mode = (
-                "token" if slug == "telegram"
-                else "oauth" if managed_schemes
-                else "hosted_credentials" if schemes.intersection({"api_key", "bearer_token", "basic"})
-                else "setup_required"
-            )
-            item = {
-                "app": canonical_from_provider("composio", slug) or slug,
-                "native_app": slug,
-                "label": str(row.get("name") or slug.replace("_", " ").title())[:160],
-                "auth_mode": auth_mode,
-            }
-            if auth_mode == "token":
-                item.update({
-                    "credential_label": "Jeton du bot Telegram",
-                    "credential_help": "Créez ou copiez ce jeton auprès de @BotFather.",
-                })
-            elif auth_mode == "hosted_credentials":
-                item["connection_help"] = (
-                    "Les informations demandées seront saisies sur la page sécurisée du fournisseur."
-                )
-            elif auth_mode == "setup_required":
-                item["connection_help"] = (
-                    "Cette application exige encore une configuration OAuth propre à Fluxo."
-                )
-            result.append(item)
+            item = self._public_app(row)
+            if item is not None:
+                result.append(item)
         return result
 
     def require_app(self, app: str) -> str:

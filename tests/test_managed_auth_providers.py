@@ -126,6 +126,32 @@ def test_composio_long_tail_apps_are_discoverable_but_only_exact_toolkit_connect
     assert any("/toolkits/github" in call[1] for call in transport.calls)
 
 
+def test_composio_exact_app_bypasses_fuzzy_search_results():
+    class FuzzyTransport:
+        def __call__(self, method, url, headers, body, timeout):
+            if method == "GET" and "/toolkits?" in url:
+                return 200, {"items": [{
+                    "slug": "docnify", "name": "Docnify",
+                    "auth_schemes": ["api_key"],
+                }]}
+            if method == "GET" and url.endswith("/toolkits/trello"):
+                return 200, {
+                    "slug": "trello", "name": "Trello",
+                    "auth_schemes": ["oauth2"],
+                    "composio_managed_auth_schemes": ["OAUTH2"],
+                }
+            raise AssertionError(f"unexpected call {method} {url}")
+
+    provider = ComposioProvider.from_env(
+        _composio_env(), transport=FuzzyTransport(),
+    )
+    assert provider.list_apps("trello")[0]["app"] == "docnify"
+    assert provider.get_app("trello") == {
+        "app": "trello", "native_app": "trello",
+        "label": "Trello", "auth_mode": "oauth",
+    }
+
+
 def test_composio_telegram_uses_validated_bot_token_without_returning_it():
     token = "123456789:" + "A" * 35
 
