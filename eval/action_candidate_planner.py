@@ -225,8 +225,43 @@ class CandidateActionCatalog:
         return tuple(result[:limit])
 
 
+def _candidate_contract_identity(candidate: CandidateAction) -> tuple[str, str, str, str]:
+    """Return the exact provider identity used when a candidate is promoted."""
+    aliases = {"google_drive": "googledrive", "google_sheets": "googlesheets"}
+    return (
+        candidate.provider.lower(), aliases.get(candidate.app.lower(), candidate.app.lower()),
+        candidate.action.upper(), candidate.version,
+    )
+
+
+def _promoted_candidate_identities(
+    managed: ManagedActionCatalog,
+) -> frozenset[tuple[str, str, str, str]]:
+    """Return candidate identities already granted managed execution authority."""
+    aliases = {"google_drive": "googledrive", "google_sheets": "googlesheets"}
+    return frozenset(
+        (
+            contract.provider.lower(), aliases.get(contract.app.lower(), contract.app.lower()),
+            contract.provider_action.upper(), contract.provider_version,
+        )
+        for contract in managed.contracts()
+    )
+
+
+def _unpromoted_candidates(
+    shortlist: Iterable[CandidateAction], managed: ManagedActionCatalog,
+) -> tuple[CandidateAction, ...]:
+    """Hide actions already represented by the exact reviewed provider contract."""
+    promoted = _promoted_candidate_identities(managed)
+    return tuple(
+        candidate for candidate in shortlist
+        if _candidate_contract_identity(candidate) not in promoted
+    )
+
+
 def parse_candidate_selection(
     payload: Mapping[str, Any], shortlist: Iterable[CandidateAction], *, maximum: int = 12,
+    managed: ManagedActionCatalog | None = None,
 ) -> tuple[CandidateAction, ...]:
     """Validate untrusted planner selection against the exact supplied shortlist."""
     if not isinstance(payload, Mapping) or payload.get("applicable") is not False:
@@ -238,11 +273,19 @@ def parse_candidate_selection(
     selected = payload.get("candidate_actions")
     if not isinstance(selected, list) or not 1 <= len(selected) <= maximum:
         raise CandidateCatalogError("sélection candidate vide ou trop large")
-    available = {row.key: row for row in shortlist}
+    supplied = tuple(shortlist)
+    available = {
+        row.key: row for row in (
+            _unpromoted_candidates(supplied, managed)
+            if managed is not None else supplied
+        )
+    }
     result = []
     for value in selected:
         key = str(value)
         if key not in available or key in {row.key for row in result}:
+            if managed is not None and key in {row.key for row in supplied}:
+                raise CandidateCatalogError("action candidate déjà certifiée")
             raise CandidateCatalogError("action candidate hors shortlist")
         result.append(available[key])
     return tuple(result)
@@ -256,8 +299,13 @@ def capability_selection_prompt(
     """Ask only which capabilities are needed, independently of client values."""
     certified = [{
         "operation": row.operation, "application": row.app, "effect": row.effect.value,
+        "allowed_inputs": sorted(row.allowed_inputs),
+        "required_inputs": sorted(row.required_inputs),
+        "required_any_of": [sorted(group) for group in row.required_any_of],
     } for row in managed.contracts(provider)]
-    candidates = [row.prompt_dict() for row in shortlist]
+    candidates = [
+        row.prompt_dict() for row in _unpromoted_candidates(shortlist, managed)
+    ]
     internal = tuple(dict.fromkeys(str(value) for value in internal_capabilities))
     if any(value != "compute.transform" for value in internal):
         raise CandidateCatalogError("capacité interne invalide")
@@ -270,7 +318,15 @@ def capability_selection_prompt(
         "\"missing_capabilities\":[\"description courte\"]}. "
         "Utilise d'abord les opérations certifiées. Ajoute une action candidate seulement "
         "si aucune opération certifiée n'accomplit cette capacité. Ne sélectionne jamais "
-        "une action approximative. covered=true si l'union des deux listes couvre toutes "
+        "une action approximative. Préfère une opération certifiée sans identifiant client "
+        "lorsqu'elle couvre la demande. Si une action dépend d'un identifiant découvrable, "
+        "sélectionne aussi l'opération certifiée ou l'action candidate de liste/recherche "
+        "qui permet de le découvrir, plutôt que de poser une question évitable. "
+        "Les allowed_inputs décrivent aussi les filtres réellement disponibles : une "
+        "opération find/search n'est pas incomplète lorsqu'un filtre demandé peut être "
+        "porté par l'un de ces champs. Les filtres et transformations après lecture sont "
+        "des primitives Fluxo et ne constituent pas une capacité externe manquante. "
+        "covered=true si l'union des deux listes couvre toutes "
         "les étapes EXTERNES. La planification horaire, les conditions, filtres, boucles, "
         "agrégations, déduplications et résumés IA sont des primitives Fluxo déjà "
         "disponibles. Pour une transformation pure réellement personnalisée, sélectionne "
@@ -314,10 +370,15 @@ def parse_capability_selection(
     certified = tuple(str(value) for value in certified_raw)
     if len(set(certified)) != len(certified) or not set(certified) <= certified_available:
         raise CandidateCatalogError("opération certifiée inventée")
-    available = {row.key: row for row in shortlist}
+    supplied = {row.key: row for row in shortlist}
+    available = {
+        row.key: row for row in _unpromoted_candidates(supplied.values(), managed)
+    }
     candidate_ids = tuple(str(value) for value in candidates_raw)
-    if len(set(candidate_ids)) != len(candidate_ids) or not set(candidate_ids) <= set(available):
+    if len(set(candidate_ids)) != len(candidate_ids) or not set(candidate_ids) <= set(supplied):
         raise CandidateCatalogError("action candidate inventée")
+    if not set(candidate_ids) <= set(available):
+        raise CandidateCatalogError("action candidate déjà certifiée")
     internal_available = set(str(value) for value in internal_capabilities)
     if internal_available - {"compute.transform"}:
         raise CandidateCatalogError("capacité interne invalide")

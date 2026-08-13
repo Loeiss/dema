@@ -75,6 +75,20 @@ def test_upsert_is_idempotent_by_private_primary_digest(tmp_path):
     assert len(rows) == 1 and rows[0]["score"] == 42
 
 
+def test_empty_publication_can_be_compensated_but_customer_rows_cannot(tmp_path):
+    store = MiniSoftwareStore(_env(tmp_path))
+    empty = store.publish("workspace-a", "graph-a", _compiled())["app_id"]
+    assert store.delete_empty_app("workspace-b", empty, "graph-a") is False
+    assert store.delete_empty_app("workspace-a", empty, "graph-b") is False
+    assert store.delete_empty_app("workspace-a", empty, "graph-a") is True
+    assert store.list_apps("workspace-a") == []
+
+    populated = store.publish("workspace-a", "graph-a", _compiled())["app_id"]
+    store.upsert_rows("workspace-a", populated, "contacts", [_row()])
+    assert store.delete_empty_app("workspace-a", populated, "graph-a") is False
+    assert store.read_table("workspace-a", populated, "contacts") == [_row()]
+
+
 @pytest.mark.parametrize("bad_row", [
     {"contact_id": "x", "score": "fort", "qualified": True,
      "updated_at": "2026-08-12T10:00:00Z"},

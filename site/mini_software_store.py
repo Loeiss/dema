@@ -170,6 +170,45 @@ class MiniSoftwareStore:
             database.close()
         return {"app_id": app_id, "name": spec.name, "state": "active", "runtime_ready": True}
 
+    def delete_empty_app(
+        self, workspace_id: str, app_id: str, source_graph_id: str,
+    ) -> bool:
+        """Compensate a failed first projection without deleting customer data.
+
+        The exact workspace and source graph must match, and the app must still
+        contain zero materialized rows. Once any row exists, deletion fails
+        closed so a runtime incident can never erase a previously useful table.
+        """
+        workspace = _opaque(workspace_id, "workspace_id")
+        app = _opaque(app_id, "app_id")
+        graph = _opaque(source_graph_id, "source_graph_id")
+        database = self._connect()
+        try:
+            database.execute("BEGIN IMMEDIATE")
+            row = database.execute(
+                """SELECT COUNT(r.primary_digest) AS row_count
+                   FROM mini_apps a LEFT JOIN mini_rows r
+                     ON r.app_id=a.id AND r.workspace_id=a.workspace_id
+                   WHERE a.id=? AND a.workspace_id=? AND a.source_graph_id=?
+                   GROUP BY a.id""",
+                (app, workspace, graph),
+            ).fetchone()
+            if row is None or int(row["row_count"] or 0) != 0:
+                database.execute("ROLLBACK")
+                return False
+            cursor = database.execute(
+                "DELETE FROM mini_apps WHERE id=? AND workspace_id=? AND source_graph_id=?",
+                (app, workspace, graph),
+            )
+            database.execute("COMMIT")
+            return cursor.rowcount == 1
+        except Exception:
+            if database.in_transaction:
+                database.execute("ROLLBACK")
+            raise
+        finally:
+            database.close()
+
     def list_apps(self, workspace_id: str) -> list[dict[str, Any]]:
         """Return tenant metadata only, never manifests or projected values."""
         workspace = _opaque(workspace_id, "workspace_id")

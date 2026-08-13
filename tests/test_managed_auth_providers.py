@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import pathlib
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -22,6 +23,9 @@ from integrations.oomol import (  # noqa: E402
     OOMOLProvider,
     public_status as oomol_status,
 )
+from eval.automation_ir import Effect  # noqa: E402
+from eval.managed_action_catalog import (ManagedActionCatalog,  # noqa: E402
+                                         ManagedActionContract)
 
 
 def _composio_env(**overrides):
@@ -179,6 +183,83 @@ def test_composio_candidate_inspection_rejects_broad_scope():
     with pytest.raises(ComposioAPIError, match="candidate_contract_changed"):
         provider.inspect_candidate_read(
             "airtable", "AIRTABLE_LIST_RECORDS", "20260812_00",
+        )
+
+
+def test_composio_executes_an_exact_reviewed_long_tail_contract():
+    """A reviewed Airtable read must not be blocked by the pilot UI aliases."""
+    contract = ManagedActionContract(
+        provider="composio", operation="airtable.list_bases", app="airtable",
+        component_key="airtable.list_bases", component_version="1.0.0",
+        provider_action="AIRTABLE_LIST_BASES", provider_version="20260721_00",
+        effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
+    )
+
+    class LongTailTransport:
+        def __call__(self, method, url, headers, body, timeout):
+            if method == "GET" and "/connected_accounts?" in url:
+                user_id = parse_qs(urlsplit(url).query)["user_ids"][0]
+                return 200, {"items": [{
+                    "id": "ca_airtable", "user_id": user_id,
+                    "alias": "Airtable", "status": "ACTIVE",
+                    "toolkit": {"slug": "airtable"},
+                }]}
+            if method == "GET" and "/tools/AIRTABLE_LIST_BASES?" in url:
+                return 200, {
+                    "slug": "AIRTABLE_LIST_BASES", "version": "20260721_00",
+                    "toolkit": {"slug": "airtable"},
+                    "input_parameters": {"type": "object", "properties": {}},
+                    "output_parameters": {"type": "object", "properties": {
+                        "bases": {"type": "array"},
+                    }},
+                    "scopes": ["schema.bases:read"],
+                }
+            if method == "POST" and "/tools/execute/AIRTABLE_LIST_BASES" in url:
+                return 200, {"successful": True, "data": {"bases": []}}
+            raise AssertionError(f"unexpected Composio call {method} {url}")
+
+    provider = ComposioProvider.from_env(
+        _composio_env(), transport=LongTailTransport(),
+        catalog=ManagedActionCatalog([contract]),
+    )
+    assert provider.execute_action(
+        "workspace-a", "airtable.list_bases", "1.0.0", "ca_airtable", {},
+    ) == {"bases": []}
+
+
+def test_composio_execution_rejects_live_app_or_version_drift_before_call():
+    contract = ManagedActionContract(
+        provider="composio", operation="airtable.list_bases", app="airtable",
+        component_key="airtable.list_bases", component_version="1.0.0",
+        provider_action="AIRTABLE_LIST_BASES", provider_version="20260721_00",
+        effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
+    )
+
+    class DriftTransport:
+        def __call__(self, method, url, headers, body, timeout):
+            if method == "GET" and "/connected_accounts?" in url:
+                user_id = parse_qs(urlsplit(url).query)["user_ids"][0]
+                return 200, {"items": [{
+                    "id": "ca_airtable", "user_id": user_id, "status": "ACTIVE",
+                    "toolkit": {"slug": "airtable"},
+                }]}
+            if method == "GET" and "/tools/AIRTABLE_LIST_BASES?" in url:
+                return 200, {
+                    "slug": "AIRTABLE_LIST_BASES", "version": "20260722_00",
+                    "toolkit": {"slug": "github"},
+                    "input_parameters": {"type": "object", "properties": {}},
+                    "output_parameters": {"type": "object", "properties": {}},
+                    "scopes": ["schema.bases:read"],
+                }
+            raise AssertionError("provider execution must stop before the POST")
+
+    provider = ComposioProvider.from_env(
+        _composio_env(), transport=DriftTransport(),
+        catalog=ManagedActionCatalog([contract]),
+    )
+    with pytest.raises(ComposioAPIError, match="tool_contract_changed"):
+        provider.execute_action(
+            "workspace-a", "airtable.list_bases", "1.0.0", "ca_airtable", {},
         )
 
 

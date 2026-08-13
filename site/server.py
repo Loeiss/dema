@@ -10930,6 +10930,7 @@ class H(BaseHTTPRequestHandler):
                             if isinstance(selected_raw, list) and selected_raw:
                                 selected = parse_candidate_selection(
                                     attempted, candidate_shortlist,
+                                    managed=_managed_action_catalog(),
                                 )
                                 queued = _action_certification_store().enqueue(
                                     session["workspace_id"], selected,

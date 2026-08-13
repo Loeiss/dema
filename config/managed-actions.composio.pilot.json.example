@@ -353,5 +353,47 @@
     "component_key": "notion.create_comment", "component_version": "1.0.0",
     "provider_action": "NOTION_CREATE_COMMENT", "provider_version": "20260730_00",
     "effect": "write", "allowed_inputs": ["comment", "discussion_id", "parent_page_id"], "required_inputs": ["comment"], "required_any_of": [["comment", "discussion_id"], ["comment", "parent_page_id"]], "delivery_semantics": "at_most_once"
+  },
+  {
+    "provider": "composio", "operation": "airtable.list_bases", "app": "airtable",
+    "component_key": "airtable.list_bases", "component_version": "1.0.0",
+    "provider_action": "AIRTABLE_LIST_BASES", "provider_version": "20260721_00",
+    "effect": "read", "allowed_inputs": ["offset"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "github.list_repositories", "app": "github",
+    "component_key": "github.list_repositories", "component_version": "1.0.0",
+    "provider_action": "GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER", "provider_version": "20260728_00",
+    "effect": "read", "allowed_inputs": ["before", "direction", "page", "per_page", "since", "sort", "type"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "google_drive.find_files", "app": "googledrive",
+    "component_key": "google_drive.find_files", "component_version": "1.0.0",
+    "provider_action": "GOOGLEDRIVE_FIND_FILE", "provider_version": "20260811_00",
+    "effect": "read", "allowed_inputs": ["bare_text_query_transformed", "corpora", "driveId", "editors_field_removed", "email_query_transformed", "emailaddress_field_removed", "fields", "folder_id", "includeItemsFromAllDrives", "include_labels", "include_permissions_for_view", "orderBy", "orderby_size_transformed", "original_bare_text_query", "original_email_query", "original_invalid_pagetoken", "pageSize", "pageToken", "pagetoken_dropped", "q", "spaces", "supportsAllDrives"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "google_drive.find_folders", "app": "googledrive",
+    "component_key": "google_drive.find_folders", "component_version": "1.0.0",
+    "provider_action": "GOOGLEDRIVE_FIND_FOLDER", "provider_version": "20260811_00",
+    "effect": "read", "allowed_inputs": ["full_text_contains", "full_text_not_contains", "modified_after", "name_contains", "name_exact", "name_not_contains", "page_size", "page_token", "parent_folder_id", "starred"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "linear.list_issues", "app": "linear",
+    "component_key": "linear.list_issues", "component_version": "1.0.0",
+    "provider_action": "LINEAR_LIST_LINEAR_ISSUES", "provider_version": "20260804_00",
+    "effect": "read", "allowed_inputs": ["after", "assignee_id", "cursor_was_corrupted", "first", "include_transitions", "original_cursor", "project_id"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "linear.list_teams", "app": "linear",
+    "component_key": "linear.list_teams", "component_version": "1.0.0",
+    "provider_action": "LINEAR_LIST_LINEAR_TEAMS", "provider_version": "20260804_00",
+    "effect": "read", "allowed_inputs": ["after", "first", "project_id"], "required_inputs": []
+  },
+  {
+    "provider": "composio", "operation": "linear.list_issues_by_team", "app": "linear",
+    "component_key": "linear.list_issues_by_team", "component_version": "1.0.0",
+    "provider_action": "LINEAR_LIST_ISSUES_BY_TEAM_ID", "provider_version": "20260804_00",
+    "effect": "read", "allowed_inputs": ["after", "first", "include_archived", "team_id"], "required_inputs": ["team_id"]
   }
 ]

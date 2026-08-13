@@ -56,6 +56,21 @@ def test_planner_can_select_only_exact_supplied_candidate():
         }, [row])
 
 
+def test_legacy_candidate_parser_rejects_an_exact_promoted_action():
+    row = _candidate()
+    managed = ManagedActionCatalog([ManagedActionContract(
+        provider="composio", operation="hubspot.search_contacts", app="hubspot",
+        component_key="hubspot.search_contacts", component_version="1.0.0",
+        provider_action=row.action, provider_version=row.version,
+        effect=Effect.READ, allowed_inputs=frozenset({"query"}),
+        required_inputs=frozenset({"query"}),
+    )])
+    with pytest.raises(CandidateCatalogError, match="déjà certifiée"):
+        parse_candidate_selection({
+            "applicable": False, "candidate_actions": [row.key],
+        }, [row], managed=managed)
+
+
 def test_snapshot_requires_private_permissions_and_candidate_authority(tmp_path):
     path = tmp_path / "catalog.json"
     path.write_text(json.dumps({
@@ -93,6 +108,10 @@ def test_capability_selection_separates_certified_and_candidate_authority():
         "Liste Slack puis HubSpot", "", managed, "composio", [candidate],
     )
     assert "sans encore configurer leurs valeurs" in prompt
+    assert "sans identifiant client" in prompt
+    assert "identifiant découvrable" in prompt
+    assert '"allowed_inputs": []' in prompt
+    assert '"required_inputs": []' in prompt
     result = parse_capability_selection({
         "covered": True, "certified_operations": ["slack.list_channels"],
         "candidate_actions": [candidate.key], "missing_capabilities": [],
@@ -114,6 +133,46 @@ def test_capability_selection_separates_certified_and_candidate_authority():
             "covered": True, "certified_operations": ["slack.delete_everything"],
             "candidate_actions": [], "missing_capabilities": [],
         }, managed, "composio", [candidate])
+
+
+def test_promoted_exact_provider_action_is_hidden_and_rejected_as_candidate():
+    promoted = _candidate("HUBSPOT_SEARCH_CONTACTS")
+    other_version = CandidateAction(
+        provider=promoted.provider, app=promoted.app, action=promoted.action,
+        version="20260813_00", name=promoted.name, effect=promoted.effect,
+        status=promoted.status, sandbox_read_eligible=True,
+        managed_auth_available=True, required_inputs=promoted.required_inputs,
+    )
+    managed = ManagedActionCatalog([ManagedActionContract(
+        provider="composio", operation="hubspot.search_contacts", app="hubspot",
+        component_key="hubspot.search_contacts", component_version="1.0.0",
+        provider_action=promoted.action, provider_version=promoted.version,
+        effect=Effect.READ, allowed_inputs=frozenset({"query"}),
+        required_inputs=frozenset({"query"}),
+    )])
+
+    prompt = capability_selection_prompt(
+        "Cherche des contacts HubSpot", "", managed, "composio",
+        [promoted, other_version],
+    )
+    assert promoted.key not in prompt
+    assert other_version.key in prompt
+
+    with pytest.raises(CandidateCatalogError, match="déjà certifiée"):
+        parse_capability_selection({
+            "covered": True,
+            "certified_operations": [],
+            "candidate_actions": [promoted.key],
+            "missing_capabilities": [],
+        }, managed, "composio", [promoted, other_version])
+
+    result = parse_capability_selection({
+        "covered": True,
+        "certified_operations": [],
+        "candidate_actions": [other_version.key],
+        "missing_capabilities": [],
+    }, managed, "composio", [promoted, other_version])
+    assert result["candidate_actions"] == (other_version,)
 
 
 def test_pure_compute_can_be_covered_only_by_certified_internal_runtime():

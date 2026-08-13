@@ -99,6 +99,36 @@ def test_versioned_composio_pilot_manifest_is_valid_when_privately_installed(tmp
     assert catalog.require(
         "composio", "notion.query_database", "1.0.0",
     ).effect is Effect.READ
+    promoted_reads = {
+        "airtable.list_bases": ("airtable", "AIRTABLE_LIST_BASES", "20260721_00", frozenset()),
+        "github.list_repositories": (
+            "github", "GITHUB_LIST_REPOSITORIES_FOR_THE_AUTHENTICATED_USER",
+            "20260728_00", frozenset(),
+        ),
+        "google_drive.find_files": (
+            "googledrive", "GOOGLEDRIVE_FIND_FILE", "20260811_00", frozenset(),
+        ),
+        "google_drive.find_folders": (
+            "googledrive", "GOOGLEDRIVE_FIND_FOLDER", "20260811_00", frozenset(),
+        ),
+        "linear.list_issues": (
+            "linear", "LINEAR_LIST_LINEAR_ISSUES", "20260804_00", frozenset(),
+        ),
+        "linear.list_teams": (
+            "linear", "LINEAR_LIST_LINEAR_TEAMS", "20260804_00", frozenset(),
+        ),
+        "linear.list_issues_by_team": (
+            "linear", "LINEAR_LIST_ISSUES_BY_TEAM_ID", "20260804_00",
+            frozenset({"team_id"}),
+        ),
+    }
+    for operation, (app, action, version, required) in promoted_reads.items():
+        contract = catalog.require("composio", operation, "1.0.0")
+        assert contract.effect is Effect.READ
+        assert contract.app == app
+        assert contract.provider_action == action
+        assert contract.provider_version == version
+        assert contract.required_inputs == required
     archive_page = catalog.require("composio", "notion.archive_page", "1.0.0")
     assert archive_page.idempotent is True
     assert archive_page.write_delivery_semantics == "idempotent"
@@ -606,7 +636,17 @@ class ExecuteComposioTransport:
             return 200, {"items": [{"id": "ca_owned", "user_id": self.user,
                                      "status": "ACTIVE", "toolkit": {"slug": "gmail"}}]}
         if method == "GET" and "/tools/GMAIL_GET_PROFILE?" in url:
-            return 200, {"slug": "GMAIL_GET_PROFILE"}
+            return 200, {
+                "slug": "GMAIL_GET_PROFILE", "version": "20260101_00",
+                "toolkit": {"slug": "gmail"},
+                "input_parameters": {"type": "object", "properties": {
+                    "value": {"type": "string"},
+                }, "required": ["value"]},
+                "output_parameters": {"type": "object", "properties": {
+                    "email": {"type": "string"},
+                }},
+                "scopes": ["gmail.readonly"],
+            }
         if method == "POST" and "/tools/execute/GMAIL_GET_PROFILE" in url:
             assert payload["connected_account_id"] == "ca_owned"
             return 200, {"successful": True, "data": {"email": "pilot@example.test"}}

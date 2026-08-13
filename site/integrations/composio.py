@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from eval.automation_ir import Effect
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
 from eval.managed_trigger_catalog import ManagedTriggerCatalog
 from eval.action_catalog_sync import CatalogSyncError, candidate_contract_metadata
@@ -451,7 +452,12 @@ class ComposioProvider:
         contract = self._catalog.require("composio", component_key, component_version)
         if not account_ref:
             raise ComposioAPIError("account_required")
-        native_app = provider_app("composio", contract.app)
+        # Executable authority comes from the exact reviewed contract, not
+        # from the small UI pilot alias table.  ``composio_app`` validates
+        # both pilot aliases and reviewed long-tail toolkit slugs; using
+        # ``provider_app`` here incorrectly rejected every promoted action
+        # outside Gmail/Sheets/HubSpot/Notion/Slack/Drive.
+        native_app = composio_app(contract.app)
         accounts = self.list_accounts(workspace_id, contract.app)
         owned = {
             str(account["id"]): account for account in accounts
@@ -467,9 +473,24 @@ class ComposioProvider:
             "GET", f"/api/v3.1/tools/{quote(contract.provider_action, safe='')}",
             query={"toolkit_versions": contract.provider_version},
         )
-        slug = str(definition.get("slug") or definition.get("name") or "") \
-            if isinstance(definition, Mapping) else ""
-        if slug.upper() != contract.provider_action.upper():
+        try:
+            metadata = candidate_contract_metadata(definition)
+        except CatalogSyncError as exc:
+            raise ComposioAPIError("tool_contract_changed") from exc
+        live_inputs = {str(row["name"]) for row in metadata["inputs"]}
+        live_required = {
+            str(row["name"]) for row in metadata["inputs"]
+            if row.get("required") is True
+        }
+        if (
+            metadata["action"] != contract.provider_action.upper()
+            or metadata["app"] != native_app
+            or metadata["version"] != contract.provider_version
+            or metadata["effect"] != contract.effect.value
+            or (contract.effect is Effect.READ and metadata["strict_read"] is not True)
+            or not contract.allowed_inputs <= live_inputs
+            or not live_required <= contract.required_inputs
+        ):
             raise ComposioAPIError("tool_contract_changed")
         response = self._request(
             "POST",

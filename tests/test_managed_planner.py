@@ -65,6 +65,19 @@ def test_prompt_distinguishes_validated_capabilities_from_missing_values():
     assert "valeur métier indispensable" in prompt
 
 
+def test_prompt_distinguishes_safe_table_keys_from_provider_paths():
+    prompt = planner_prompt(
+        "Crée un tableau de contacts", "", _catalog(), "composio",
+        validated_operations=["crm.read"],
+    )
+    assert "snake_case en minuscules" in prompt
+    assert 'path conserve exactement la casse du champ source' in prompt
+    assert '["mimeType"]' in prompt
+    assert "operation=data.filter" in prompt
+    assert "equals, not_equals, in, exists" in prompt
+    assert "valeur optionnelle absente" in prompt
+
+
 def test_prompt_rejects_validated_capability_missing_from_catalog():
     with pytest.raises(ManagedPlannerError):
         planner_prompt(
@@ -168,6 +181,31 @@ def test_planner_accepts_only_bounded_table_presentation():
     }, _catalog(), "composio", build_id="build-table")
     assert result is not None and result.mini_software is not None
     assert result.mini_software.tables[0].source_step == "project"
+
+
+def test_planner_compiles_the_certified_filter_primitive():
+    result = parse_logical_plan({
+        "applicable": True,
+        "name": "Contacts filtrés",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 1800}},
+        "steps": [{
+            "step_id": "read", "operation": "crm.read",
+            "inputs": {"limit": 20}, "depends_on": [],
+        }, {
+            "step_id": "filter", "operation": "data.filter",
+            "inputs": {
+                "items": {"$ref": {"step": "read", "path": ["items"]}},
+                "conditions": [{
+                    "path": ["priority"], "operator": "gte", "value": 3,
+                }],
+                "max_items": 20,
+            },
+            "depends_on": ["read"],
+        }],
+        "mini_software": None,
+    }, _catalog(), "composio", build_id="build-filter")
+    assert result is not None
+    assert result.logical.steps[1].operation == "data.filter"
 
 
 @pytest.mark.parametrize("injection", [
