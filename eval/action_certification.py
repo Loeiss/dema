@@ -9,9 +9,11 @@ contract to the private managed manifest.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
+import re
 import tempfile
 from typing import Any, Mapping
 
@@ -30,6 +32,13 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 class ActionCertificationError(RuntimeError):
     """Raised when a candidate cannot cross the reviewed read boundary."""
+
+
+_OPERATION_PART = re.compile(r"[^a-z0-9_]+")
+_PAGE_LIMIT_FIELDS = frozenset({
+    "first", "limit", "max_records", "max_results", "maxrecords",
+    "maxresults", "page_size", "pagesize", "per_page", "top",
+})
 
 
 def _private_json(path: pathlib.Path) -> Any:
@@ -56,6 +65,88 @@ def _raw_candidate(path: pathlib.Path, candidate_id: str) -> Mapping[str, Any]:
     if len(matches) != 1:
         raise ActionCertificationError("candidate exact absent ou ambigu")
     return matches[0]
+
+
+def automatic_read_probe_inputs(
+    *, candidate_id: str, candidates_path: pathlib.Path,
+) -> dict[str, Any] | None:
+    """Return a minimal value-free probe for a strict read candidate.
+
+    Automatic certification is intentionally narrower than the manual CLI.  It
+    never invents a resource id, address, query or date.  Therefore only reads
+    with no provider-required value are eligible.  A recognized optional page
+    limit is set to one to minimize the amount of customer data transiently
+    returned by the provider; all other optional fields remain absent.
+    """
+    candidate = CandidateActionCatalog.from_file(candidates_path).require(candidate_id)
+    raw = _raw_candidate(candidates_path, candidate_id)
+    if (
+        candidate.provider != "composio"
+        or candidate.effect != "read"
+        or not candidate.sandbox_read_eligible
+        or candidate.required_inputs
+    ):
+        return None
+    fields = raw.get("inputs")
+    if not isinstance(fields, list):
+        raise ActionCertificationError("schéma candidat invalide")
+    probe: dict[str, Any] = {}
+    for field in fields:
+        if not isinstance(field, Mapping):
+            raise ActionCertificationError("schéma candidat invalide")
+        name = str(field.get("name") or "")
+        normalized = _OPERATION_PART.sub("_", name.lower()).strip("_")
+        field_type = str(field.get("type") or "").strip().lower()
+        if normalized in _PAGE_LIMIT_FIELDS and field_type in {
+            "integer", "int", "number",
+        }:
+            probe[name] = 1
+            break
+    return probe
+
+
+def automatic_operation(
+    *, candidate_id: str, candidates_path: pathlib.Path,
+    managed: ManagedActionCatalog,
+) -> str:
+    """Derive one stable portable operation name without trusting model text."""
+    candidate = CandidateActionCatalog.from_file(candidates_path).require(candidate_id)
+    app = _OPERATION_PART.sub("_", candidate.app.lower()).strip("_")
+    action = _OPERATION_PART.sub("_", candidate.action.lower()).strip("_")
+    compact_app = app.replace("_", "")
+    prefixes = tuple(dict.fromkeys((f"{app}_", f"{compact_app}_")))
+    for prefix in prefixes:
+        if action.startswith(prefix):
+            action = action[len(prefix):]
+            break
+    base = f"{app}.{action}"[:180].rstrip("._")
+    occupied = {row.operation: row for row in managed.contracts("composio")}
+    current = occupied.get(base)
+    if current is None or (
+        current.app == candidate.app
+        and current.provider_action == candidate.action
+        and current.provider_version == candidate.version
+    ):
+        return base
+    suffix = hashlib.sha256(candidate.key.encode("utf-8")).hexdigest()[:10]
+    return f"{base[:168].rstrip('._')}.{suffix}"
+
+
+def _output_shape(output: Any) -> str:
+    """Normalize Python values to the metadata-only queue vocabulary."""
+    if output is None:
+        return "null"
+    if isinstance(output, bool):
+        return "boolean"
+    if isinstance(output, Mapping):
+        return "object"
+    if isinstance(output, list):
+        return "array"
+    if isinstance(output, str):
+        return "string"
+    if isinstance(output, (int, float)):
+        return "number"
+    raise ActionCertificationError("forme de sortie fournisseur non certifiable")
 
 
 def certify_read(
@@ -110,7 +201,7 @@ def certify_read(
         workspace_id, contract.component_key, contract.component_version,
         str(accounts[0]["id"]), inputs,
     )
-    output_type = "object" if isinstance(output, Mapping) else "array" if isinstance(output, list) else type(output).__name__
+    output_type = _output_shape(output)
     rows = [
         {
             "provider": row.provider, "operation": row.operation, "app": row.app,

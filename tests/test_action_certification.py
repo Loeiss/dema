@@ -4,7 +4,11 @@ import json
 import os
 
 from eval.action_candidate_planner import AUTHORITY
-from eval.action_certification import certify_read
+from eval.action_certification import (automatic_operation,
+                                       automatic_read_probe_inputs,
+                                       certify_read)
+from eval.managed_action_catalog import ManagedActionCatalog, ManagedActionContract
+from eval.automation_ir import Effect
 from eval.action_catalog_sync import _schema_hash
 
 
@@ -95,3 +99,61 @@ def test_certification_refuses_live_schema_drift(tmp_path):
     else:  # pragma: no cover
         raise AssertionError("schéma fournisseur dérivé certifié")
     assert managed.read_text() == "[]"
+
+
+def _candidate_file(tmp_path, *, required=False, with_limit=False):
+    inputs = []
+    if required:
+        inputs.append({"name": "resource_id", "type": "string", "required": True})
+    if with_limit:
+        inputs.append({"name": "pageSize", "type": "integer", "required": False})
+    outputs = [{"name": "items", "type": "array", "required": True}]
+    target = tmp_path / f"candidates-{required}-{with_limit}.json"
+    target.write_text(json.dumps({
+        "schema_version": "1.0", "authority": AUTHORITY, "candidates": [{
+            "provider": "composio", "app": "linear",
+            "action": "LINEAR_LIST_LINEAR_TEAMS", "version": "20260812_00",
+            "name": "List teams", "effect": "read",
+            "status": "read_sandbox_candidate", "sandbox_read_eligible": True,
+            "managed_auth_available": True, "inputs": inputs, "outputs": outputs,
+            "schema_hash": _schema_hash(inputs, outputs),
+        }],
+    }))
+    target.chmod(0o600)
+    return target
+
+
+def test_automatic_probe_is_value_free_and_bounds_optional_pagination(tmp_path):
+    candidate = _candidate_file(tmp_path, with_limit=True)
+    assert automatic_read_probe_inputs(
+        candidate_id="composio:linear:LINEAR_LIST_LINEAR_TEAMS@20260812_00",
+        candidates_path=candidate,
+    ) == {"pageSize": 1}
+
+
+def test_automatic_probe_refuses_required_customer_value(tmp_path):
+    candidate = _candidate_file(tmp_path, required=True)
+    assert automatic_read_probe_inputs(
+        candidate_id="composio:linear:LINEAR_LIST_LINEAR_TEAMS@20260812_00",
+        candidates_path=candidate,
+    ) is None
+
+
+def test_automatic_operation_is_stable_and_collision_safe(tmp_path):
+    candidate = _candidate_file(tmp_path)
+    candidate_id = "composio:linear:LINEAR_LIST_LINEAR_TEAMS@20260812_00"
+    assert automatic_operation(
+        candidate_id=candidate_id, candidates_path=candidate,
+        managed=ManagedActionCatalog(),
+    ) == "linear.list_linear_teams"
+    occupied = ManagedActionContract(
+        provider="composio", operation="linear.list_linear_teams", app="linear",
+        component_key="linear.other", component_version="1.0.0",
+        provider_action="LINEAR_OTHER", provider_version="20260812_00",
+        effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
+    )
+    derived = automatic_operation(
+        candidate_id=candidate_id, candidates_path=candidate,
+        managed=ManagedActionCatalog([occupied]),
+    )
+    assert derived.startswith("linear.list_linear_teams.") and len(derived) <= 180

@@ -207,6 +207,10 @@ from mini_software_store import (MiniSoftwareStore,  # noqa: E402
                                  MiniSoftwareStoreError)
 from action_certification_store import (ActionCertificationStore,  # noqa: E402
                                         ActionCertificationStoreError)
+from action_certification import (ActionCertificationError,  # noqa: E402
+                                  automatic_operation,
+                                  automatic_read_probe_inputs,
+                                  certify_read)
 from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
                            compile_mini_software,
                            compile_projected_mini_software)
@@ -231,6 +235,8 @@ _PIPEDREAM_RUNTIME_WORKER: PipedreamRuntimeWorker | None = None
 _MANAGED_RUNTIME_WORKER: ManagedRuntimeWorker | None = None
 _MANAGED_REPAIR_WORKER: ManagedRepairWorker | None = None
 _MANAGED_DEPLOY_LOCK = threading.Lock()
+_MANAGED_CATALOG_LOCK = threading.RLock()
+_ACTION_CERTIFICATION_LOCK = threading.Lock()
 _MANAGED_ACTION_CATALOG: ManagedActionCatalog | None = None
 _ACTION_CANDIDATE_CATALOG: CandidateActionCatalog | None = None
 _ACTION_CERTIFICATION_STORE: ActionCertificationStore | None = None
@@ -343,12 +349,40 @@ def _mini_software_store() -> MiniSoftwareStore:
 def _managed_action_catalog() -> ManagedActionCatalog:
     """Load one private reviewed manifest; an absent manifest certifies nothing."""
     global _MANAGED_ACTION_CATALOG
-    if _MANAGED_ACTION_CATALOG is None:
-        path = str(os.environ.get("FLUXO_MANAGED_ACTION_CATALOG") or "").strip()
-        _MANAGED_ACTION_CATALOG = (
-            ManagedActionCatalog.from_file(path) if path else ManagedActionCatalog()
-        )
+    with _MANAGED_CATALOG_LOCK:
+        if _MANAGED_ACTION_CATALOG is None:
+            path = str(os.environ.get("FLUXO_MANAGED_ACTION_CATALOG") or "").strip()
+            _MANAGED_ACTION_CATALOG = (
+                ManagedActionCatalog.from_file(path) if path else ManagedActionCatalog()
+            )
     return _MANAGED_ACTION_CATALOG
+
+
+def _managed_action_catalog_path() -> pathlib.Path:
+    """Return the configured private authority path or fail closed."""
+    value = str(os.environ.get("FLUXO_MANAGED_ACTION_CATALOG") or "").strip()
+    if not value:
+        raise ActionCertificationError("manifeste managé privé absent")
+    return pathlib.Path(value)
+
+
+def _action_candidate_catalog_path() -> pathlib.Path:
+    """Return the same private discovery snapshot used by the planner."""
+    configured = str(os.environ.get("FLUXO_ACTION_CANDIDATE_CATALOG") or "").strip()
+    return pathlib.Path(configured) if configured else (
+        SITE.parent / "data/managed_action_candidates.json"
+    )
+
+
+def _reload_managed_action_catalog() -> ManagedActionCatalog:
+    """Reload certified authority and update the long-lived provider atomically."""
+    global _MANAGED_ACTION_CATALOG
+    fresh = ManagedActionCatalog.from_file(_managed_action_catalog_path())
+    with _MANAGED_CATALOG_LOCK:
+        _MANAGED_ACTION_CATALOG = fresh
+        if _COMPOSIO_PROVIDER is not None:
+            _COMPOSIO_PROVIDER.replace_catalog(fresh)
+    return fresh
 
 
 def _action_candidate_catalog() -> CandidateActionCatalog:
@@ -369,6 +403,93 @@ def _action_certification_store() -> ActionCertificationStore:
     if _ACTION_CERTIFICATION_STORE is None:
         _ACTION_CERTIFICATION_STORE = ActionCertificationStore()
     return _ACTION_CERTIFICATION_STORE
+
+
+def _automatic_read_certification(
+    workspace_id: str, candidates, *, maximum: int = 3,
+) -> dict[str, Any]:
+    """Certify queued value-free reads and hot-reload execution authority.
+
+    This runs inside the already-backgrounded build. It is deliberately bounded,
+    never certifies writes, never invents customer values and never returns
+    provider output. Candidates which need an id/query/date remain in the tenant
+    queue for an explicit value or a future safe discovery chain.
+    """
+    workspace = str(workspace_id or "")
+    if not workspace or not 1 <= int(maximum) <= 6:
+        raise ActionCertificationError("lot automatique invalide")
+    rows = tuple(candidates)
+    if not rows:
+        return {"attempted": 0, "certified": 0, "pending": []}
+    queue = _action_certification_store()
+    queued = queue.enqueue(workspace, rows)
+    queued_by_id = {str(row["candidate_id"]): row for row in queued}
+    candidate_path = _action_candidate_catalog_path()
+    managed_path = _managed_action_catalog_path()
+    certified = 0
+    attempted = 0
+    for candidate in rows:
+        if attempted >= int(maximum):
+            break
+        state = queued_by_id.get(candidate.key, {}).get("state")
+        if state not in {"needs_read_fixture", "certification_failed"}:
+            continue
+        attempted_current = False
+        try:
+            inputs = automatic_read_probe_inputs(
+                candidate_id=candidate.key, candidates_path=candidate_path,
+            )
+            if inputs is None:
+                continue
+            with _ACTION_CERTIFICATION_LOCK:
+                fresh = _reload_managed_action_catalog()
+                existing = next((
+                    contract for contract in fresh.contracts("composio")
+                    if contract.app == candidate.app
+                    and contract.provider_action == candidate.action
+                    and contract.provider_version == candidate.version
+                ), None)
+                if existing is not None:
+                    queue.finish(
+                        workspace, candidate.key, certified=True,
+                        operation=existing.operation, output_shape="object",
+                    )
+                    certified += 1
+                    continue
+                operation = automatic_operation(
+                    candidate_id=candidate.key, candidates_path=candidate_path,
+                    managed=fresh,
+                )
+                attempted += 1
+                attempted_current = True
+                result = certify_read(
+                    workspace_id=workspace, candidate_id=candidate.key,
+                    operation=operation, inputs=inputs,
+                    candidates_path=candidate_path, managed_path=managed_path,
+                    provider_factory=lambda catalog: ComposioProvider.from_env(
+                        catalog=catalog,
+                    ),
+                )
+                queue.finish(
+                    workspace, candidate.key, certified=True,
+                    operation=operation, output_shape=str(result["output_shape"]),
+                )
+                _reload_managed_action_catalog()
+                certified += 1
+        except (ActionCertificationError, CandidateCatalogError,
+                ManagedCatalogError, RuntimeError, OSError, ValueError):
+            # A structural/provider rejection is metadata-only. The build may be
+            # retried later, but no provider detail or customer value is exposed.
+            if attempted_current:
+                try:
+                    queue.finish(
+                        workspace, candidate.key, certified=False,
+                        failure_category="automatic_read_rejected",
+                    )
+                except (LookupError, ActionCertificationStoreError):
+                    pass
+    pending = queue.list(workspace, candidate_ids={row.key for row in rows})
+    return {"attempted": attempted, "certified": certified, "pending": pending}
 
 
 def _managed_runtime_providers() -> dict[str, Any]:
@@ -808,6 +929,53 @@ def _select_managed_capabilities(
         except CandidateCatalogError:
             continue
     raise ManagedPlannerError("sélection de capacités absente")
+
+
+def _select_and_certify_managed_capabilities(
+    workspace_id: str, request_text: str, ask: str, answers: str,
+    provider_id: str, candidate_shortlist, certified_runtimes: dict[str, str],
+    pure_compute_request: bool, *, on_usage=None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Select, certify safe reads, then resume selection in the same build.
+
+    At most three real provider reads and four model selections are allowed. A
+    newly promoted immutable contract is hot-reloaded before the next selection.
+    Writes and candidates needing customer values remain queued and stop the
+    build without any partial side effect.
+    """
+    total_attempted = 0
+    total_certified = 0
+    pending: list[dict[str, Any]] = []
+    capabilities: dict[str, Any] | None = None
+    for _resume in range(4):
+        capabilities = _select_managed_capabilities(
+            request_text, ask, answers, provider_id, candidate_shortlist,
+            certified_runtimes, pure_compute_request, on_usage=on_usage,
+        )
+        candidates = tuple(capabilities["candidate_actions"])
+        if not candidates:
+            break
+        remaining = 3 - total_attempted
+        if remaining <= 0:
+            pending = _action_certification_store().enqueue(
+                workspace_id, candidates,
+            )
+            break
+        outcome = _automatic_read_certification(
+            workspace_id, candidates, maximum=remaining,
+        )
+        total_attempted += int(outcome["attempted"])
+        total_certified += int(outcome["certified"])
+        pending = list(outcome["pending"])
+        if int(outcome["certified"]) == 0:
+            break
+    if capabilities is None:  # pragma: no cover - fixed bounded loop
+        raise ManagedPlannerError("sélection de capacités absente")
+    return capabilities, {
+        "attempted": total_attempted,
+        "certified": total_certified,
+        "pending": pending,
+    }
 
 
 def _legacy_n8n_fallback_enabled() -> bool:
@@ -8514,16 +8682,25 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 and not _managed_unsupported
                 and _managed_action_catalog().contracts(_managed_provider)):
             try:
-                _capabilities = _select_managed_capabilities(
-                    _managed_request_text, ask, answers, _managed_provider,
-                    _managed_candidates, _managed_runtimes,
-                    _pure_compute_request,
-                    on_usage=meter.usage("gen", "managed_capability_selection"),
+                _capabilities, _auto_certification = (
+                    _select_and_certify_managed_capabilities(
+                        str(j.get("workspace_id") or ""), _managed_request_text,
+                        ask, answers, _managed_provider, _managed_candidates,
+                        _managed_runtimes, _pure_compute_request,
+                        on_usage=meter.usage("gen", "managed_capability_selection"),
+                    )
                 )
+                if _auto_certification["certified"]:
+                    log(
+                        f"{_auto_certification['certified']} lecture(s) exacte(s) "
+                        "certifiée(s) automatiquement ; reprise du même build."
+                    )
                 if _capabilities["candidate_actions"]:
-                    _queued = _action_certification_store().enqueue(
-                        str(j.get("workspace_id") or ""),
-                        _capabilities["candidate_actions"],
+                    _queued = _auto_certification["pending"] or (
+                        _action_certification_store().enqueue(
+                            str(j.get("workspace_id") or ""),
+                            _capabilities["candidate_actions"],
+                        )
                     )
                     j["runtime_kind"] = "managed"
                     j["deliverable"] = False
@@ -8531,11 +8708,11 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["quality_status"] = capability_review_status(_capabilities)
                     j["certification_actions"] = _queued
                     j["guide"] = (
-                        "Fluxo a trouvé les actions exactes nécessaires. Les lectures "
-                        "sûres doivent être certifiées sur le compte connecté avant "
-                        "la compilation ; aucune écriture n'a été envoyée."
+                        "Fluxo a certifié automatiquement les lectures sans valeur "
+                        "client. Les actions restantes demandent une valeur propre au "
+                        "client ou une revue d'écriture ; aucune écriture n'a été envoyée."
                     )
-                    log("Actions exactes trouvées : certification sandbox requise avant exécution.")
+                    log("Certification automatique bornée : une action reste en attente sans effet partiel.")
                     meter.mark("gen"); meter.mark("verif"); meter.mark("fix")
                     j["done"] = True
                     _finish_job_trace(job, j, "build")
@@ -10890,19 +11067,29 @@ class H(BaseHTTPRequestHandler):
                                 "candidate_actions": [],
                                 "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
                                              else "unsupported")}
-                    capabilities = _select_managed_capabilities(
-                        request_text, str(body.get("ask") or ""),
-                        str(body.get("answers") or ""), provider_id,
-                        candidate_shortlist, certified_runtimes,
-                        pure_compute_request,
+                    capabilities, auto_certification = (
+                        _select_and_certify_managed_capabilities(
+                            session["workspace_id"], request_text,
+                            str(body.get("ask") or ""),
+                            str(body.get("answers") or ""), provider_id,
+                            candidate_shortlist, certified_runtimes,
+                            pure_compute_request,
+                        )
                     )
                     if capabilities["candidate_actions"]:
-                        queued = _action_certification_store().enqueue(
-                            session["workspace_id"], capabilities["candidate_actions"],
+                        queued = auto_certification["pending"] or (
+                            _action_certification_store().enqueue(
+                                session["workspace_id"],
+                                capabilities["candidate_actions"],
+                            )
                         )
                         return {
                             "ok": True, "applicable": False,
                             "status": capability_review_status(capabilities),
+                            "automatic_read_certification": {
+                                "attempted": auto_certification["attempted"],
+                                "certified": auto_certification["certified"],
+                            },
                             "certified_operations": capabilities["certified_operations"],
                             "candidate_actions": queued,
                             "missing_capabilities": capabilities["missing_capabilities"],

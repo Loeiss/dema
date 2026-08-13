@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 
@@ -10,6 +11,10 @@ ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "site"))
 
 import server  # noqa: E402
+from eval.action_candidate_planner import CandidateAction  # noqa: E402
+from eval.action_catalog_sync import _schema_hash  # noqa: E402
+from eval.managed_action_catalog import ManagedActionCatalog  # noqa: E402
+from action_certification_store import ActionCertificationStore  # noqa: E402
 
 
 def test_first_five_direct_apps_are_recognized_without_false_unsupported() -> None:
@@ -79,6 +84,204 @@ def test_capability_selector_rejects_candidate_outside_dynamic_shortlist(monkeyp
             "Liste mes tâches Asana", "Liste mes tâches Asana", "", "composio",
             candidate, {}, False,
         )
+
+
+def test_selector_auto_certifies_then_resumes_same_build(monkeypatch) -> None:
+    selected = CandidateAction(
+        provider="composio", app="asana", action="ASANA_LIST_TASKS",
+        version="20260812_00", name="List tasks", effect="read",
+        status="read_sandbox_candidate", sandbox_read_eligible=True,
+        managed_auth_available=True, required_inputs=(),
+    )
+    candidates = (selected,)
+    selections = iter([
+            {
+                "covered": True, "certified_operations": [],
+                "candidate_actions": (selected,),
+            "internal_capabilities": [], "missing_capabilities": [],
+        },
+        {
+            "covered": True, "certified_operations": ["asana.list_tasks"],
+            "candidate_actions": [],
+            "internal_capabilities": [], "missing_capabilities": [],
+        },
+    ])
+    monkeypatch.setattr(
+        server, "_select_managed_capabilities",
+        lambda *args, **kwargs: next(selections),
+    )
+    calls = []
+    monkeypatch.setattr(
+        server, "_automatic_read_certification",
+        lambda workspace, rows, maximum=3: (
+            calls.append((workspace, tuple(rows), maximum))
+            or {"attempted": 1, "certified": 1, "pending": []}
+        ),
+    )
+    result, certification = server._select_and_certify_managed_capabilities(
+        "workspace-a", "Liste mes tâches Asana", "Liste mes tâches Asana", "",
+        "composio", candidates, {}, False,
+    )
+    assert result["candidate_actions"] == []
+    assert result["certified_operations"] == ["asana.list_tasks"]
+    assert certification == {"attempted": 1, "certified": 1, "pending": []}
+    assert calls == [("workspace-a", (selected,), 3)]
+
+
+def test_selector_stops_without_recursive_loop_when_no_read_is_certified(monkeypatch) -> None:
+    selected = CandidateAction(
+        provider="composio", app="asana", action="ASANA_LIST_TASKS",
+        version="20260812_00", name="List tasks", effect="read",
+        status="read_sandbox_candidate", sandbox_read_eligible=True,
+        managed_auth_available=True, required_inputs=(),
+    )
+    candidates = (selected,)
+    selections = []
+
+    def select(*args, **kwargs):
+        selections.append(True)
+        return {
+            "covered": True, "certified_operations": [],
+            "candidate_actions": (selected,),
+            "internal_capabilities": [], "missing_capabilities": [],
+        }
+
+    monkeypatch.setattr(server, "_select_managed_capabilities", select)
+    monkeypatch.setattr(
+        server, "_automatic_read_certification",
+        lambda *args, **kwargs: {
+            "attempted": 0, "certified": 0,
+            "pending": [{"candidate_id": selected.key, "state": "needs_read_fixture"}],
+        },
+    )
+    result, certification = server._select_and_certify_managed_capabilities(
+        "workspace-a", "Liste mes tâches Asana", "Liste mes tâches Asana", "",
+        "composio", candidates, {}, False,
+    )
+    assert result["candidate_actions"] == (selected,)
+    assert certification["certified"] == 0
+    assert len(selections) == 1
+
+
+def test_selector_bounds_total_real_read_attempts_across_resumes(monkeypatch) -> None:
+    candidates = tuple(
+        CandidateAction(
+            provider="composio", app="asana", action=f"ASANA_READ_{index}",
+            version="20260812_00", name=f"Read {index}", effect="read",
+            status="read_sandbox_candidate", sandbox_read_eligible=True,
+            managed_auth_available=True, required_inputs=(),
+        ) for index in range(4)
+    )
+    current = {"index": 0}
+
+    def select(*args, **kwargs):
+        index = min(current["index"], 3)
+        return {
+            "covered": True, "certified_operations": [],
+            "candidate_actions": (candidates[index],),
+            "internal_capabilities": [], "missing_capabilities": [],
+        }
+
+    maxima = []
+
+    def certify(workspace, rows, maximum=3):
+        maxima.append(maximum)
+        current["index"] += 1
+        return {"attempted": 1, "certified": 1, "pending": []}
+
+    monkeypatch.setattr(server, "_select_managed_capabilities", select)
+    monkeypatch.setattr(server, "_automatic_read_certification", certify)
+
+    class Queue:
+        def enqueue(self, workspace, rows):
+            return [{"candidate_id": row.key, "state": "needs_read_fixture"}
+                    for row in rows]
+
+    monkeypatch.setattr(server, "_action_certification_store", lambda: Queue())
+    result, certification = server._select_and_certify_managed_capabilities(
+        "workspace-a", "Asana", "Asana", "", "composio", candidates, {}, False,
+    )
+    assert certification["attempted"] == 3
+    assert certification["certified"] == 3
+    assert certification["pending"] == [{
+        "candidate_id": candidates[3].key, "state": "needs_read_fixture",
+    }]
+    assert maxima == [3, 2, 1]
+    assert result["candidate_actions"] == (candidates[3],)
+
+
+def test_queue_to_real_read_promotion_hot_reload_is_metadata_only(tmp_path, monkeypatch) -> None:
+    inputs = [{"name": "pageSize", "type": "integer", "required": False}]
+    outputs = [{"name": "items", "type": "array", "required": True}]
+    candidate_path = tmp_path / "candidates.json"
+    candidate_path.write_text(json.dumps({
+        "schema_version": "1.0",
+        "authority": "candidate_only_reviewed_manifest_grants_execution",
+        "candidates": [{
+            "provider": "composio", "app": "asana",
+            "action": "ASANA_LIST_TASKS", "version": "20260812_00",
+            "name": "List tasks", "effect": "read",
+            "status": "read_sandbox_candidate", "sandbox_read_eligible": True,
+            "managed_auth_available": True, "inputs": inputs, "outputs": outputs,
+            "schema_hash": _schema_hash(inputs, outputs),
+        }],
+    }))
+    candidate_path.chmod(0o600)
+    managed_path = tmp_path / "managed.json"
+    managed_path.write_text("[]")
+    managed_path.chmod(0o600)
+    queue = ActionCertificationStore({
+        "FLUXO_ACTION_CERTIFICATION_DB": str(tmp_path / "queue.sqlite3"),
+    })
+    calls = []
+
+    class Provider:
+        def __init__(self, catalog):
+            self.catalog = catalog
+
+        def list_accounts(self, workspace, app):
+            return [{"id": "opaque-account", "healthy": True, "app": app}]
+
+        def inspect_candidate_read(self, app, action, version):
+            return {
+                "app": app, "action": action, "version": version,
+                "effect": "read", "strict_read": True,
+                "inputs": inputs, "outputs": outputs,
+                "schema_hash": _schema_hash(inputs, outputs),
+            }
+
+        def execute_action(self, workspace, key, version, account, values):
+            calls.append((workspace, key, account, values))
+            return {"items": [{"private_customer_value": "must-not-persist"}]}
+
+    monkeypatch.setenv("FLUXO_ACTION_CANDIDATE_CATALOG", str(candidate_path))
+    monkeypatch.setenv("FLUXO_MANAGED_ACTION_CATALOG", str(managed_path))
+    monkeypatch.setattr(server, "_ACTION_CERTIFICATION_STORE", queue)
+    monkeypatch.setattr(server, "_MANAGED_ACTION_CATALOG", ManagedActionCatalog())
+    monkeypatch.setattr(server, "_COMPOSIO_PROVIDER", None)
+    monkeypatch.setattr(
+        server.ComposioProvider, "from_env",
+        classmethod(lambda cls, **kwargs: Provider(kwargs["catalog"])),
+    )
+    candidate = CandidateAction(
+        provider="composio", app="asana", action="ASANA_LIST_TASKS",
+        version="20260812_00", name="List tasks", effect="read",
+        status="read_sandbox_candidate", sandbox_read_eligible=True,
+        managed_auth_available=True, required_inputs=(),
+    )
+    result = server._automatic_read_certification(
+        "workspace-a", (candidate,), maximum=1,
+    )
+    assert result["attempted"] == 1 and result["certified"] == 1
+    assert result["pending"][0]["state"] == "certified_read"
+    assert calls == [(
+        "workspace-a", "asana.list_tasks", "opaque-account", {"pageSize": 1},
+    )]
+    assert server._managed_action_catalog().require_operation(
+        "composio", "asana.list_tasks",
+    ).provider_action == "ASANA_LIST_TASKS"
+    assert "must-not-persist" not in managed_path.read_text()
+    assert b"must-not-persist" not in (tmp_path / "queue.sqlite3").read_bytes()
 
 
 def test_legacy_n8n_fallback_is_an_explicit_migration_switch(monkeypatch) -> None:

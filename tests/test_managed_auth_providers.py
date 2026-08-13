@@ -263,6 +263,24 @@ def test_composio_execution_rejects_live_app_or_version_drift_before_call():
         )
 
 
+def test_composio_hot_reloads_certified_authority_for_long_lived_worker():
+    provider = ComposioProvider.from_env(
+        _composio_env(), transport=ComposioTransport(),
+        catalog=ManagedActionCatalog(),
+    )
+    assert provider.effect_for_action("airtable.list_bases", "1.0.0") is None
+    contract = ManagedActionContract(
+        provider="composio", operation="airtable.list_bases", app="airtable",
+        component_key="airtable.list_bases", component_version="1.0.0",
+        provider_action="AIRTABLE_LIST_BASES", provider_version="20260721_00",
+        effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
+    )
+    provider.replace_catalog(ManagedActionCatalog([contract]))
+    assert provider.effect_for_action("airtable.list_bases", "1.0.0") == "read"
+    with pytest.raises(TypeError, match="catalogue managé invalide"):
+        provider.replace_catalog(object())
+
+
 def _oomol_env(tmp_path, **overrides):
     values = {
         "OOMOL_PROJECT_API_KEY": "oo_proj_server_secret",

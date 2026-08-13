@@ -165,6 +165,7 @@ class ComposioProvider:
         self._auth_configs: dict[str, str] = {}
         self._auth_config_lock = threading.Lock()
         self._catalog = catalog or ManagedActionCatalog()
+        self._catalog_lock = threading.RLock()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, **kwargs: Any) -> "ComposioProvider":
@@ -176,6 +177,23 @@ class ComposioProvider:
             "COMPOSIO_ENVIRONMENT": self.config.environment,
             "FLUXO_PUBLIC_BASE_URL": self.config.public_base_url,
         })
+
+    def replace_catalog(self, catalog: ManagedActionCatalog) -> None:
+        """Atomically expose a newly certified immutable action catalog.
+
+        The long-lived worker keeps this provider object. Replacing only the
+        server global would otherwise leave that worker on stale authority until
+        a process restart.
+        """
+        if not isinstance(catalog, ManagedActionCatalog):
+            raise TypeError("catalogue managé invalide")
+        with self._catalog_lock:
+            self._catalog = catalog
+
+    def _contract(self, component_key: str, component_version: str):
+        """Resolve one contract against one coherent catalog snapshot."""
+        with self._catalog_lock:
+            return self._catalog.require("composio", component_key, component_version)
 
     def _request(self, method: str, path: str, *, query: Mapping[str, Any] | None = None, payload: Mapping[str, Any] | None = None) -> Any:
         url = API_ORIGIN + path
@@ -394,24 +412,20 @@ class ComposioProvider:
     def effect_for_action(self, component_key: str, component_version: str) -> str | None:
         """Return only the effect certified by the private Fluxo manifest."""
         try:
-            return self._catalog.require(
-                "composio", component_key, component_version,
-            ).effect.value
+            return self._contract(component_key, component_version).effect.value
         except ManagedCatalogError:
             return None
 
     def action_is_idempotent(self, component_key: str, component_version: str) -> bool:
         try:
-            return self._catalog.require("composio", component_key, component_version).idempotent
+            return self._contract(component_key, component_version).idempotent
         except ManagedCatalogError:
             return False
 
     def action_delivery_semantics(self, component_key: str, component_version: str) -> str | None:
         """Return the reviewed retry contract without pretending sends are idempotent."""
         try:
-            return self._catalog.require(
-                "composio", component_key, component_version,
-            ).write_delivery_semantics
+            return self._contract(component_key, component_version).write_delivery_semantics
         except ManagedCatalogError:
             return None
 
@@ -449,7 +463,7 @@ class ComposioProvider:
         account_ref: str | None, inputs: Mapping[str, Any],
     ) -> Any:
         """Execute one exact reviewed Composio tool for a workspace account."""
-        contract = self._catalog.require("composio", component_key, component_version)
+        contract = self._contract(component_key, component_version)
         if not account_ref:
             raise ComposioAPIError("account_required")
         # Executable authority comes from the exact reviewed contract, not
