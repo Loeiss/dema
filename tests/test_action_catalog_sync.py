@@ -35,6 +35,7 @@ class FakeFetch:
         if "/tools?" in url:
             return {"items": [{
                 "slug": "GMAIL_LIST_MESSAGES", "name": "List messages",
+                "description": "List messages from a Gmail mailbox",
                 "version": "20260801_00", "toolkit": {"slug": "gmail"},
                 "input_parameters": {"q": {"type": "string", "required": False}},
                 "output_parameters": {"messages": {"type": "array"}},
@@ -82,6 +83,9 @@ def test_sync_separates_certified_reads_and_quarantined_side_effects():
     assert rows["GMAIL_LIST_MESSAGES"]["status"] == "certified"
     assert rows["GMAIL_LIST_MESSAGES"]["executable"] is True
     assert rows["GMAIL_LIST_MESSAGES"]["operation"] == "gmail.list_messages"
+    assert rows["GMAIL_LIST_MESSAGES"]["summary"] == (
+        "List messages from a Gmail mailbox"
+    )
     assert rows["GMAIL_SEND_EMAIL"]["status"] == "quarantined_write"
     assert rows["GMAIL_SEND_EMAIL"]["executable"] is False
     assert rows["NOTION_DELETE_PAGE"]["status"] == "quarantined_destructive"

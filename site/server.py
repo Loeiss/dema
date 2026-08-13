@@ -737,25 +737,77 @@ def _compile_and_sandbox_managed_plan(
 
 
 def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
-    """Return explicit certified and unsupported service names in a request."""
-    normalized = re.sub(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", "", str(text).lower())
-    aliases = {
-        "google sheets": "google_sheets",
-        "google drive": "googledrive",
-        "gmail": "gmail",
-        "hubspot": "hubspot",
-        "slack": "slack",
-        "notion": "notion",
-        "airtable": "airtable",
-        "github": "github",
-        "linear": "linear",
+    """Return explicitly named apps from the live catalogs, never a hand list.
+
+    Discovery can recognize any of the provider applications, while the reviewed
+    action catalog remains the sole execution authority. ``unsupported`` is kept
+    in the return contract for older callers; a catalog-known but uncertified app
+    is a certification candidate, not an unsupported service.
+    """
+    managed_apps = {
+        contract.app for contract in _managed_action_catalog().contracts()
     }
-    certified = {app for label, app in aliases.items()
-                 if re.search(r"\b" + re.escape(label) + r"\b", normalized)}
-    unsupported = {label for label in _SERVICE_HINTS
-                   if label not in aliases
-                   and re.search(r"\b" + re.escape(label) + r"\b", normalized)}
-    return certified, unsupported
+    try:
+        discovered = _action_candidate_catalog().requested_apps(
+            str(text), extra_apps=managed_apps,
+        )
+    except CandidateCatalogError:
+        discovered = frozenset()
+    return set(discovered), set()
+
+
+def _select_managed_capabilities(
+    request_text: str, ask: str, answers: str, provider_id: str,
+    candidate_shortlist, certified_runtimes: dict[str, str],
+    pure_compute_request: bool, *, on_usage=None,
+) -> dict[str, Any]:
+    """Select exact external/internal capabilities for every managed entrypoint.
+
+    This is the shared boundary used by both the main ``Créer`` journey and the
+    explicit managed planner route. Candidate descriptions may help selection,
+    but the returned identities are revalidated against the supplied catalogs.
+    """
+    if pure_compute_request and certified_runtimes:
+        return {
+            "covered": True, "certified_operations": [],
+            "candidate_actions": (),
+            "internal_capabilities": ["compute.transform"],
+            "missing_capabilities": [],
+        }
+    required = None
+    if detects_called_contacts_vertical(request_text):
+        required = called_contacts_required_operations()
+    elif detects_email_journal_vertical(request_text):
+        required = email_journal_required_operations()
+    else:
+        required = common_vertical_required_operations(request_text)
+    if required:
+        for operation in required:
+            _managed_action_catalog().require_operation(provider_id, operation)
+        return {
+            "covered": True, "certified_operations": list(required),
+            "candidate_actions": (), "internal_capabilities": [],
+            "missing_capabilities": [],
+        }
+    internal_capabilities = (
+        ("compute.transform",) if certified_runtimes else ()
+    )
+    prompt = capability_selection_prompt(
+        ask, answers, _managed_action_catalog(), provider_id, candidate_shortlist,
+        internal_capabilities=internal_capabilities,
+    )
+    for payload in _managed_json_attempts(
+        prompt, request_text, cap=90, on_usage=on_usage,
+    ):
+        try:
+            return parse_capability_selection(
+                payload, _managed_action_catalog(), provider_id,
+                candidate_shortlist,
+                internal_capabilities=internal_capabilities,
+            )
+        except CandidateCatalogError:
+            continue
+    raise ManagedPlannerError("sélection de capacités absente")
 
 
 def _legacy_n8n_fallback_enabled() -> bool:
@@ -8447,25 +8499,50 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _managed_provider = "composio" if "composio" in _managed_runtime_providers() else (
             "oomol" if "oomol" in _managed_runtime_providers() else ""
         )
-        _managed_apps, _managed_unsupported = _managed_request_apps(f"{ask}\n{answers}")
+        _managed_request_text = f"{ask}\n{answers}"
+        _managed_apps, _managed_unsupported = _managed_request_apps(_managed_request_text)
+        try:
+            _managed_candidates = _action_candidate_catalog().shortlist(ask, answers)
+        except CandidateCatalogError:
+            _managed_candidates = ()
         _managed_runtimes = _certified_polyglot_runtimes()
         _pure_compute_request = detects_pure_compute_request(
             ask, answers, external_apps_present=bool(_managed_apps),
         )
-        if (_managed_provider and (_managed_apps or (_managed_runtimes and _pure_compute_request))
+        if (_managed_provider and (_managed_apps or _managed_candidates
+                                   or (_managed_runtimes and _pure_compute_request))
                 and not _managed_unsupported
                 and _managed_action_catalog().contracts(_managed_provider)):
             try:
-                _managed_request_text = f"{ask}\n{answers}"
-                _known_operations = None
-                if detects_called_contacts_vertical(_managed_request_text):
-                    _known_operations = called_contacts_required_operations()
-                elif detects_email_journal_vertical(_managed_request_text):
-                    _known_operations = email_journal_required_operations()
-                else:
-                    _known_operations = common_vertical_required_operations(
-                        _managed_request_text,
+                _capabilities = _select_managed_capabilities(
+                    _managed_request_text, ask, answers, _managed_provider,
+                    _managed_candidates, _managed_runtimes,
+                    _pure_compute_request,
+                    on_usage=meter.usage("gen", "managed_capability_selection"),
+                )
+                if _capabilities["candidate_actions"]:
+                    _queued = _action_certification_store().enqueue(
+                        str(j.get("workspace_id") or ""),
+                        _capabilities["candidate_actions"],
                     )
+                    j["runtime_kind"] = "managed"
+                    j["deliverable"] = False
+                    j["draft_available"] = False
+                    j["quality_status"] = capability_review_status(_capabilities)
+                    j["certification_actions"] = _queued
+                    j["guide"] = (
+                        "Fluxo a trouvé les actions exactes nécessaires. Les lectures "
+                        "sûres doivent être certifiées sur le compte connecté avant "
+                        "la compilation ; aucune écriture n'a été envoyée."
+                    )
+                    log("Actions exactes trouvées : certification sandbox requise avant exécution.")
+                    meter.mark("gen"); meter.mark("verif"); meter.mark("fix")
+                    j["done"] = True
+                    _finish_job_trace(job, j, "build")
+                    return
+                if _capabilities["covered"] is not True:
+                    raise ManagedPlannerError("capacité managée absente")
+                _known_operations = _capabilities["certified_operations"]
                 _managed_prepared = None
                 _managed_payload = None
                 if common_vertical_missing_values(_managed_request_text):
@@ -8479,10 +8556,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     ask, answers, _managed_action_catalog(), _managed_provider,
                     polyglot_runtimes=_managed_runtimes,
                     validated_operations=_known_operations,
-                    validated_internal_capabilities=(
-                        ["compute.transform"]
-                        if _managed_runtimes and _pure_compute_request else []
-                    ),
+                    validated_internal_capabilities=_capabilities[
+                        "internal_capabilities"
+                    ],
                 )
                 if detects_called_contacts_vertical(_managed_request_text):
                     _managed_prompt += "\n\n" + called_contacts_planner_instruction()
@@ -10814,63 +10890,12 @@ class H(BaseHTTPRequestHandler):
                                 "candidate_actions": [],
                                 "fallback": ("n8n" if _legacy_n8n_fallback_enabled()
                                              else "unsupported")}
-                    if certified_runtimes and pure_compute_request:
-                        capabilities = {"covered": True,
-                                        "certified_operations": [],
-                                        "candidate_actions": (),
-                                        "internal_capabilities": ["compute.transform"],
-                                        "missing_capabilities": []}
-                    elif detects_called_contacts_vertical(request_text):
-                        required = called_contacts_required_operations()
-                        for operation in required:
-                            _managed_action_catalog().require_operation(provider_id, operation)
-                        capabilities = {"covered": True,
-                                        "certified_operations": list(required),
-                                        "candidate_actions": (),
-                                        "internal_capabilities": [],
-                                        "missing_capabilities": []}
-                    elif detects_email_journal_vertical(request_text):
-                        required = email_journal_required_operations()
-                        for operation in required:
-                            _managed_action_catalog().require_operation(provider_id, operation)
-                        capabilities = {"covered": True,
-                                        "certified_operations": list(required),
-                                        "candidate_actions": (),
-                                        "internal_capabilities": [],
-                                        "missing_capabilities": []}
-                    elif common_vertical_required_operations(request_text):
-                        required = common_vertical_required_operations(request_text) or ()
-                        for operation in required:
-                            _managed_action_catalog().require_operation(provider_id, operation)
-                        capabilities = {"covered": True,
-                                        "certified_operations": list(required),
-                                        "candidate_actions": (),
-                                        "internal_capabilities": [],
-                                        "missing_capabilities": []}
-                    else:
-                        internal_capabilities = (
-                            ("compute.transform",) if certified_runtimes else ()
-                        )
-                        capability_prompt = capability_selection_prompt(
-                            str(body.get("ask") or ""), str(body.get("answers") or ""),
-                            _managed_action_catalog(), provider_id, candidate_shortlist,
-                            internal_capabilities=internal_capabilities,
-                        )
-                        capabilities = None
-                        for capability_payload in _managed_json_attempts(
-                            capability_prompt, request_text, cap=90,
-                        ):
-                            try:
-                                capabilities = parse_capability_selection(
-                                    capability_payload, _managed_action_catalog(), provider_id,
-                                    candidate_shortlist,
-                                    internal_capabilities=internal_capabilities,
-                                )
-                                break
-                            except CandidateCatalogError:
-                                continue
-                        if capabilities is None:
-                            raise ManagedPlannerError("sélection de capacités absente")
+                    capabilities = _select_managed_capabilities(
+                        request_text, str(body.get("ask") or ""),
+                        str(body.get("answers") or ""), provider_id,
+                        candidate_shortlist, certified_runtimes,
+                        pure_compute_request,
+                    )
                     if capabilities["candidate_actions"]:
                         queued = _action_certification_store().enqueue(
                             session["workspace_id"], capabilities["candidate_actions"],

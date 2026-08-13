@@ -35,8 +35,50 @@ def test_shortlist_prefers_exact_requested_application():
     assert rows[0].prompt_dict() == {
         "candidate_id": rows[0].key, "application": "hubspot",
         "action": "HUBSPOT_SEARCH_CONTACTS", "name": "Search contacts",
-        "effect": "read", "required_inputs": ["query"],
+        "effect": "read", "summary": "", "required_inputs": ["query"],
     }
+
+
+def test_requested_apps_are_derived_from_catalog_without_a_hand_alias_list():
+    catalog = CandidateActionCatalog([
+        _candidate(),
+        CandidateAction(
+            "composio", "googledrive", "GOOGLEDRIVE_FIND_FILE", "20260812_00",
+            "Find files", "read", "read_sandbox_candidate", True, True, (),
+            "Search files in Google Drive",
+        ),
+        CandidateAction(
+            "composio", "asana", "ASANA_LIST_TASKS", "20260812_00",
+            "List tasks", "read", "read_sandbox_candidate", True, True, (),
+            "List tasks in an Asana workspace",
+        ),
+    ])
+    assert catalog.requested_apps(
+        "Recherche un fichier Google Drive puis liste mes tâches Asana"
+    ) == frozenset({"googledrive", "asana"})
+    assert catalog.requested_apps(
+        "Envoyer le résultat à client@gmail.com"
+    ) == frozenset()
+
+
+def test_candidate_summary_is_bounded_and_visible_but_never_authoritative(tmp_path):
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({
+        "schema_version": "1.0", "authority": AUTHORITY,
+        "candidates": [{
+            "provider": "composio", "app": "slack",
+            "action": "SLACK_LIST_MESSAGES", "version": "20260812_00",
+            "name": "List messages", "description": "Read recent Slack messages",
+            "effect": "read", "status": "read_sandbox_candidate",
+            "sandbox_read_eligible": True, "managed_auth_available": True,
+            "inputs": [],
+        }],
+    }))
+    path.chmod(0o600)
+    row = CandidateActionCatalog.from_file(path).shortlist(
+        "Lis les messages Slack"
+    )[0]
+    assert row.prompt_dict()["summary"] == "Read recent Slack messages"
 
 
 def test_planner_can_select_only_exact_supplied_candidate():

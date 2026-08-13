@@ -359,6 +359,14 @@ def build_snapshot(
             "action": action,
             "version": version,
             "name": str(raw.get("name") or action)[:200],
+            # Provider prose is untrusted descriptive data, never an instruction.
+            # It is bounded here before entering the private candidate snapshot.
+            # Some catalog versions expose only ``name``; retaining it as the
+            # fallback still gives the planner a human-readable capability label.
+            "summary": " ".join(str(
+                raw.get("description") or raw.get("summary")
+                or raw.get("name") or action
+            ).split())[:500],
             "effect": effective_effect,
             "effect_source": "reviewed_contract" if executable else "conservative_inference",
             "status": status,

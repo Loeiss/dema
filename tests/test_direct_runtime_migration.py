@@ -3,6 +3,8 @@ from __future__ import annotations
 import pathlib
 import sys
 
+import pytest
+
 
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "site"))
@@ -26,6 +28,57 @@ def test_newly_certified_apps_reach_the_direct_managed_builder() -> None:
     )
     assert apps == {"linear", "github", "googledrive", "airtable"}
     assert unsupported == set()
+
+
+def test_uncertified_catalog_apps_are_recognized_without_server_edits() -> None:
+    apps, unsupported = server._managed_request_apps(
+        "Liste mes tâches Asana et mes tickets Zendesk puis consulte Salesforce."
+    )
+    assert apps == {"asana", "zendesk", "salesforce"}
+    assert unsupported == set()
+
+
+def test_email_value_does_not_invent_a_gmail_integration() -> None:
+    apps, _ = server._managed_request_apps(
+        "Envoie le rapport Stripe à client@gmail.com"
+    )
+    assert apps == {"stripe"}
+
+
+def test_main_build_capability_selector_queues_exact_uncertified_action(monkeypatch) -> None:
+    candidate = server._action_candidate_catalog().shortlist(
+        "Liste mes tâches Asana", limit=20,
+    )
+    selected = next(row for row in candidate if row.app == "asana")
+    monkeypatch.setattr(server, "_managed_json_attempts", lambda *args, **kwargs: iter([{
+        "covered": True, "certified_operations": [],
+        "candidate_actions": [selected.key],
+        "internal_capabilities": [], "missing_capabilities": [],
+    }]))
+    result = server._select_managed_capabilities(
+        "Liste mes tâches Asana", "Liste mes tâches Asana", "", "composio",
+        candidate, {}, False,
+    )
+    assert result["candidate_actions"] == (selected,)
+    assert result["covered"] is True
+
+
+def test_capability_selector_rejects_candidate_outside_dynamic_shortlist(monkeypatch) -> None:
+    candidate = server._action_candidate_catalog().shortlist(
+        "Liste mes tâches Asana", limit=20,
+    )
+    monkeypatch.setattr(server, "_managed_json_attempts", lambda *args, **kwargs: iter([{
+        "covered": True, "certified_operations": [],
+        "candidate_actions": [
+            "composio:slack:SLACK_DELETE_CHANNEL@20260812_00"
+        ],
+        "internal_capabilities": [], "missing_capabilities": [],
+    }]))
+    with pytest.raises(server.ManagedPlannerError, match="sélection de capacités absente"):
+        server._select_managed_capabilities(
+            "Liste mes tâches Asana", "Liste mes tâches Asana", "", "composio",
+            candidate, {}, False,
+        )
 
 
 def test_legacy_n8n_fallback_is_an_explicit_migration_switch(monkeypatch) -> None:
