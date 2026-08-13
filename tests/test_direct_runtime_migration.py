@@ -116,7 +116,7 @@ def test_selector_auto_certifies_then_resumes_same_build(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(
         server, "_automatic_read_certification",
-        lambda workspace, rows, maximum=3: (
+        lambda workspace, rows, maximum=8: (
             calls.append((workspace, tuple(rows), maximum))
             or {"attempted": 1, "certified": 1, "pending": []}
         ),
@@ -129,6 +129,53 @@ def test_selector_auto_certifies_then_resumes_same_build(monkeypatch) -> None:
     assert result["certified_operations"] == ["asana.list_tasks"]
     assert certification == {"attempted": 1, "certified": 1, "pending": []}
     assert calls == [("workspace-a", (selected,), 3)]
+
+
+def test_connection_first_preflight_exposes_no_account_identifier(monkeypatch) -> None:
+    class AuthProvider:
+        def list_accounts(self, workspace):
+            return [{"id": "private-account", "app": "slack", "healthy": True}]
+
+        def get_app(self, app):
+            return {"label": "Slack", "auth_mode": "oauth"}
+
+    monkeypatch.setattr(server, "_managed_auth_provider", lambda provider: AuthProvider())
+    snapshot = server._managed_connection_snapshot(
+        "workspace-a", "composio", {"slack"},
+    )
+    assert snapshot == [{
+        "app": "slack", "label": "Slack", "provider": "composio",
+        "connected": True, "ambiguous": False, "auth_mode": "oauth",
+    }]
+    assert "private-account" not in repr(snapshot)
+
+
+def test_intake_preflight_discovers_resources_only_after_all_connections(monkeypatch) -> None:
+    capabilities = {"covered": True, "certified_operations": ["slack.list_channels"]}
+    monkeypatch.setattr(
+        server, "_managed_intake_apps",
+        lambda *args, **kwargs: ({"slack"}, (), capabilities),
+    )
+    monkeypatch.setattr(
+        server, "_managed_connection_snapshot",
+        lambda *args, **kwargs: [{
+            "app": "slack", "label": "Slack", "provider": "composio",
+            "connected": True, "ambiguous": False, "auth_mode": "oauth",
+        }],
+    )
+    monkeypatch.setattr(
+        server, "_managed_discover_resources",
+        lambda *args, **kwargs: [{
+            "app": "slack", "type": "channel", "label": "commercial",
+            "source_operation": "slack.list_channels",
+        }],
+    )
+    result = server._managed_intake_preflight(
+        "workspace-a", "Envoie un résumé dans Slack", "{}", "composio",
+    )
+    assert result["ready_for_questions"] is True
+    assert result["required_apps"] == ["slack"]
+    assert result["resources"][0]["label"] == "commercial"
 
 
 def test_selector_stops_without_recursive_loop_when_no_read_is_certified(monkeypatch) -> None:
@@ -167,6 +214,7 @@ def test_selector_stops_without_recursive_loop_when_no_read_is_certified(monkeyp
 
 
 def test_selector_bounds_total_real_read_attempts_across_resumes(monkeypatch) -> None:
+    monkeypatch.setenv("FLUXO_AUTO_CERT_MAX_ACTIONS", "3")
     candidates = tuple(
         CandidateAction(
             provider="composio", app="asana", action=f"ASANA_READ_{index}",
@@ -211,6 +259,42 @@ def test_selector_bounds_total_real_read_attempts_across_resumes(monkeypatch) ->
     }]
     assert maxima == [3, 2, 1]
     assert result["candidate_actions"] == (candidates[3],)
+
+
+def test_selector_adapts_certification_budget_from_environment(monkeypatch) -> None:
+    selected = tuple(CandidateAction(
+        provider="composio", app="asana", action=f"ASANA_LIST_TASKS_{index}",
+        version="20260812_00", name=f"List tasks {index}", effect="read",
+        status="read_sandbox_candidate", sandbox_read_eligible=True,
+        managed_auth_available=True, required_inputs=(),
+    ) for index in range(4))
+    selections = iter([
+        *({"covered": True, "certified_operations": [],
+           "candidate_actions": (row,), "internal_capabilities": [],
+           "missing_capabilities": []} for row in selected),
+        {"covered": True, "certified_operations": ["asana.list_tasks"],
+         "candidate_actions": (), "internal_capabilities": [],
+         "missing_capabilities": []},
+    ])
+    maxima: list[int] = []
+    monkeypatch.setenv("FLUXO_AUTO_CERT_MAX_ACTIONS", "11")
+    monkeypatch.setattr(
+        server, "_select_managed_capabilities", lambda *args, **kwargs: next(selections),
+    )
+    monkeypatch.setattr(
+        server, "_automatic_read_certification",
+        lambda workspace, rows, maximum=8: (
+            maxima.append(maximum)
+            or {"attempted": 1, "certified": 1, "pending": []}
+        ),
+    )
+    result, certification = server._select_and_certify_managed_capabilities(
+        "workspace-a", "Liste mes tâches Asana", "Liste mes tâches Asana", "",
+        "composio", selected, {}, False,
+    )
+    assert result["certified_operations"] == ["asana.list_tasks"]
+    assert certification["certified"] == 4
+    assert maxima == [3, 3, 3, 3]
 
 
 def test_queue_to_real_read_promotion_hot_reload_is_metadata_only(tmp_path, monkeypatch) -> None:

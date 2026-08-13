@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import os
 
+import pytest
+
 from eval.action_candidate_planner import AUTHORITY
 from eval.action_certification import (automatic_operation,
                                        automatic_read_probe_inputs,
-                                       certify_read)
+                                       certify_read, discovery_probe_values,
+                                       semantic_read_evidence)
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedActionContract
 from eval.automation_ir import Effect
 from eval.action_catalog_sync import _schema_hash
@@ -62,7 +65,8 @@ def test_certification_promotes_only_metadata_after_real_read(tmp_path):
         provider_factory=Provider,
     )
     assert result == {"certified": True, "operation": "slack.find_channels",
-                      "effect": "read", "output_shape": "object"}
+                      "effect": "read", "output_shape": "object",
+                      "semantic_status": "valid_non_empty", "semantic_score": 100}
     raw = managed.read_text()
     assert "general" not in raw and "items" not in raw
     assert json.loads(raw)[0]["provider_action"] == "SLACK_FIND_CHANNELS"
@@ -137,6 +141,50 @@ def test_automatic_probe_refuses_required_customer_value(tmp_path):
         candidate_id="composio:linear:LINEAR_LIST_LINEAR_TEAMS@20260812_00",
         candidates_path=candidate,
     ) is None
+
+
+def test_discovery_resolves_required_resource_id_without_persisting_output(tmp_path):
+    candidate = _candidate_file(tmp_path, required=True)
+    values = discovery_probe_values(
+        {"data": {"teams": [{"id": "team-private", "name": "Produit"}]}},
+        operation="linear.list_teams",
+    )
+    assert values["team_id"] == "team-private"
+    assert automatic_read_probe_inputs(
+        candidate_id="composio:linear:LINEAR_LIST_LINEAR_TEAMS@20260812_00",
+        candidates_path=candidate, resolved_values={"resource_id": values["team_id"]},
+    ) == {"resource_id": "team-private"}
+
+
+def test_github_discovery_resolves_owner_and_repository_in_memory() -> None:
+    values = discovery_probe_values(
+        {"data": [{"id": 1, "name": "fluxo", "owner": {"login": "loeis"}}]},
+        operation="github.list_repositories",
+    )
+    assert values["repo"] == "fluxo"
+    assert values["owner"] == "loeis"
+
+
+def test_semantic_evidence_rejects_provider_failure() -> None:
+    raw = {"outputs": [
+        {"name": "data", "required": True},
+        {"name": "successful", "required": True},
+    ]}
+    with pytest.raises(Exception, match="non réussie"):
+        semantic_read_evidence(
+            {"data": [], "successful": False, "error": "denied"}, raw,
+        )
+
+
+def test_semantic_evidence_accepts_inner_data_from_reviewed_provider_adapter() -> None:
+    raw = {"outputs": [
+        {"name": "data", "required": True},
+        {"name": "successful", "required": True},
+        {"name": "error", "required": False},
+    ]}
+    assert semantic_read_evidence([{"id": "ephemeral"}], raw) == {
+        "semantic_status": "valid_non_empty", "semantic_score": 100,
+    }
 
 
 def test_automatic_probe_uses_non_matching_marker_for_plain_search_query(tmp_path):

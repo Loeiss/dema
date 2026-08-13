@@ -22,7 +22,7 @@
   <div class="steps" id="steps">
     <div class="step active" data-s="1">1. Activité</div>
     <div class="step" data-s="2">2. Décrire</div>
-    <div class="step" data-s="3">3. Préciser</div>
+    <div class="step" data-s="3">3. Connecter &amp; préciser</div>
     <div class="step" data-s="4">4. Plan</div>
     <div class="step" data-s="5">5. Construction</div>
     <div class="step" data-s="6">6. Résultat</div>
@@ -72,9 +72,14 @@
 
   <div id="p3" hidden>
     <div class="card">
-      <h3>Quelques précisions</h3>
-      <p class="muted" style="margin:8px 0 14px">Cochez, ou écrivez votre propre réponse dans « Autre ».</p>
-      <div id="questions"></div>
+      <h3>Connectons d'abord les bons outils</h3>
+      <p class="muted" style="margin:8px 0 14px">Fluxo vérifie les applications nécessaires, puis vous pose uniquement les questions métier qu'il ne peut pas résoudre depuis vos comptes.</p>
+      <div id="intakeConnections"></div>
+      <div id="intakeQuestions" hidden>
+        <h4 style="margin:22px 0 6px">Quelques précisions</h4>
+        <p class="muted" style="margin:0 0 14px">Choisissez une ressource réellement disponible, ou écrivez votre propre réponse.</p>
+        <div id="questions"></div>
+      </div>
       <div id="extraWrap" style="margin-top:20px" hidden>
         <label class="small" style="display:block;margin-bottom:6px;font-weight:600">Autre chose à préciser ? <span class="muted" style="font-weight:400">(optionnel)</span></label>
         <textarea id="extraDetails" rows="3" placeholder="Ex : ne rien envoyer le week-end · garder les messages courts · la source à surveiller est cette page précise · le format attendu…" oninput="autoGrow(this)"></textarea>
@@ -87,7 +92,7 @@
   <div id="p4" hidden>
     <div class="card">
       <h3>Le plan, en clair</h3>
-      <p class="muted" style="margin:8px 0 6px">C'est la seule validation qu'on vous demande. Les comptes à connecter vous seront indiqués à la fin, une fois l'automatisation prête.</p>
+      <p class="muted" style="margin:8px 0 6px">Les comptes et ressources ont déjà été vérifiés. Relisez seulement ce que Fluxo va construire et exécuter.</p>
       <div class="notice" id="plan" style="white-space:pre-wrap;line-height:1.7"></div>
     </div>
     <div class="card">
@@ -774,24 +779,95 @@ let qDefs=[];
 async function askQuestions(){
   const ask=$('ask').value.trim();
   if(ask.length<12){ toast('Décrivez un peu plus votre besoin.'); return; }
-  // MÊME demande qu'avant -> on REPOSE les mêmes questions (réponses intactes, rien re-payé).
-  // Sans ça, repasser par « Continuer » générait de NOUVELLES questions et « oubliait » tout.
-  const wPrev=loadWizard();
-  if(wPrev && wPrev.ask===ask && wPrev.qDefs && wPrev.qDefs.length){
-    qDefs=wPrev.qDefs; show(3);
-    renderQuestions(wPrev.answers);
-    $('qActions').hidden=false;
-    saveWizard({step:3, done:false});
+  show(3);
+  $('qActions').hidden=true;
+  $('intakeQuestions').hidden=true;
+  $('intakeConnections').innerHTML='<div class="notice"><span class="spin"></span>Identification des applications nécessaires...</div>';
+  const previous=loadWizard();
+  const cachedApps=(previous&&previous.ask===ask&&Array.isArray(previous.requiredApps))?previous.requiredApps:null;
+  let intake;
+  try{
+    intake=await api('intake/preflight',{ask,profile,required_apps:cachedApps||undefined});
+  }catch(e){
+    if(e&&e.billing){ showBillingError(e,2); return; }
+    intake=null;
+  }
+  if(!intake||!intake.ok){
+    $('intakeConnections').innerHTML='<div class="notice"><b>Fluxo n\'a pas pu vérifier les applications requises.</b> <a style="cursor:pointer" onclick="askQuestions()">Réessayer</a></div>';
     return;
   }
-  show(3);
-  $('qActions').hidden=true;   // « Voir le plan » n'apparaît que quand les questions sont là
-  $('questions').innerHTML='<span class="spin"></span>Préparation des questions...';
+  window._intakePreflight=intake;
+  saveWizard({ask,requiredApps:intake.required_apps||[],resources:intake.resources||[],step:3,done:false});
+  renderIntakeConnections(intake);
+  if(!intake.ready_for_questions) return;
+  await loadClarificationQuestions(ask,intake.resources||[]);
+}
+function renderIntakeConnections(intake){
+  const rows=Array.isArray(intake.connections)?intake.connections:[];
+  if(!rows.length){
+    $('intakeConnections').innerHTML='<div class="notice"><b>Aucune connexion externe nécessaire.</b> Fluxo peut préparer les précisions directement.</div>';
+    return;
+  }
+  const cards=rows.map(row=>{
+    const good=row.connected===true&&!row.ambiguous;
+    const state=good?'✓ Connecté':row.ambiguous?'Plusieurs comptes — à choisir':'Connexion requise';
+    let action='';
+    if(!good){
+      if(row.auth_mode==='oauth'||row.auth_mode==='hosted_credentials')
+        action='<button class="secondary intake-connect" style="margin-top:8px" data-provider="'+esc(row.provider)+'" data-app="'+esc(row.app)+'">Connecter</button>';
+      else
+        action='<a class="link-btn" style="margin-top:8px" href="profil.html">Configurer dans mon profil</a>';
+    }
+    return '<div class="module" style="display:block;margin:8px 0"><b>'+esc(row.label||row.app)+'</b>'
+      +'<div class="small '+(good?'ok':'')+'" style="margin-top:3px">'+esc(state)+'</div>'+action+'</div>';
+  }).join('');
+  const pending=rows.some(row=>row.connected!==true||row.ambiguous);
+  $('intakeConnections').innerHTML='<div class="small muted" style="margin-bottom:6px">Applications nécessaires pour cette demande</div>'+cards
+    +(pending?'<button class="secondary" style="margin-top:10px" onclick="refreshIntakeConnections()">J\'ai terminé — vérifier les connexions</button>':'<div class="notice" style="margin-top:10px"><b>Connexions vérifiées.</b> Fluxo recherche maintenant vos ressources accessibles.</div>');
+  $('intakeConnections').querySelectorAll('.intake-connect').forEach(button=>{
+    button.addEventListener('click',()=>connectIntakeApp(button.dataset.provider||'',button.dataset.app||''));
+  });
+}
+async function connectIntakeApp(provider,app){
+  try{
+    const result=await api('integrations/connect',{provider,app});
+    if(!result.connect_link_url) throw new Error(result.error||'Lien de connexion absent');
+    window.open(result.connect_link_url,'fluxo-oauth','noopener,noreferrer');
+    toast('Autorisez le compte dans la fenêtre officielle, puis cliquez sur « vérifier ».');
+  }catch(e){ toast((e&&e.message)||'Connexion momentanément indisponible.'); }
+}
+async function refreshIntakeConnections(){
+  const ask=$('ask').value.trim(), current=window._intakePreflight||loadWizard()||{};
+  $('intakeConnections').innerHTML='<div class="notice"><span class="spin"></span>Vérification des connexions...</div>';
+  try{
+    const intake=await api('intake/preflight',{ask,profile,required_apps:current.required_apps||current.requiredApps||[]});
+    if(!intake||!intake.ok) throw new Error('Prévol indisponible');
+    window._intakePreflight=intake;
+    saveWizard({requiredApps:intake.required_apps||[],resources:intake.resources||[]});
+    renderIntakeConnections(intake);
+    if(intake.ready_for_questions) await loadClarificationQuestions(ask,intake.resources||[]);
+  }catch(e){
+    $('intakeConnections').innerHTML='<div class="notice"><b>La vérification n\'a pas abouti.</b> <a style="cursor:pointer" onclick="refreshIntakeConnections()">Réessayer</a></div>';
+  }
+}
+async function loadClarificationQuestions(ask,resources){
+  $('intakeQuestions').hidden=false;
+  const resourceKey=JSON.stringify((resources||[]).map(row=>[row.app,row.type,row.label,row.source_operation]));
+  // Même demande et mêmes ressources : on restaure les questions et réponses sans repayer.
+  const wPrev=loadWizard();
+  if(wPrev&&wPrev.ask===ask&&wPrev.qDefs&&wPrev.qDefs.length
+      &&wPrev.questionsResourceKey===resourceKey){
+    qDefs=wPrev.qDefs;
+    renderQuestions(wPrev.answers);
+    $('qActions').hidden=false;
+    return;
+  }
+  $('questions').innerHTML='<span class="spin"></span>Préparation des questions à partir de vos ressources...';
   // La réservation et le débit réel sont atomiques côté serveur. Même un appel
   // fournisseur interrompu peut avoir consommé des jetons ; le navigateur ne décide
   // jamais lui-même de la facturation.
   let d;
-  try{ d=await api('questions',{ask, profile, usage:usageType()}); }
+  try{ d=await api('questions',{ask,profile,resources,usage:usageType()}); }
   catch(e){
     if(e&&e.billing){
       if(e.credits) applyServerCredits(e.credits);
@@ -808,7 +884,7 @@ async function askQuestions(){
     qDefs=d.questions;
     const w=loadWizard();
     renderQuestions((w && w.ask===ask && w.answers) ? w.answers : null);   // + option « compte enregistré » pré-cochée
-    saveWizard({ask, qDefs, step:3, done:false});   // étape 3 atteinte -> visible « en cours » sur Mes automatisations
+    saveWizard({ask,qDefs,resources,questionsResourceKey:resourceKey,step:3,done:false});
   } else {
     qDefs=[];
     $('questions').innerHTML=`<div style="white-space:pre-wrap;font-size:15px">${d.text}</div><textarea id="answersText" rows="4" style="margin-top:12px" placeholder="Vos réponses..."></textarea>`;
@@ -841,7 +917,7 @@ async function makePlan(){
   let d, sc;
   try{
     [d, sc] = await Promise.all([
-      api('plan',{ask, answers, profile, usage:usageType()}),
+      api('plan',{ask,answers,profile,resources:(loadWizard()||{}).resources||[],usage:usageType()}),
       api('source-check',{ask, answers}).catch(()=>({sources:[]}))  // ne bloque jamais le plan
     ]);
   }catch(e){
@@ -2383,7 +2459,7 @@ function npTab(t){
   else if(t==='st') body.textContent=(d.status||'non exécuté')+(d.msg?' : '+d.msg:'')+(d.count?'\n'+d.count+' élément(s) produit(s)':'');
   else body.textContent=d.params||'';
 }
-function esc(x){ return String(x).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function esc(x){ return String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function cleanName(t){
   t=String(t||'').replace(/^[#>*_\s`-]+/,'').split('\n')[0]
      .replace(/\*\*/g,'').replace(/[#>*_`]/g,'').replace(/\s+/g,' ').trim();

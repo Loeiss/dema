@@ -40,6 +40,7 @@ _PAGE_LIMIT_FIELDS = frozenset({
     "maxresults", "page_size", "pagesize", "per_page", "top",
 })
 _SAFE_QUERY_FIELDS = frozenset({"q", "query", "search_query", "searchquery"})
+_IDENTIFIER_FIELDS = frozenset({"id", "gid", "uuid", "key"})
 
 
 def _private_json(path: pathlib.Path) -> Any:
@@ -70,6 +71,7 @@ def _raw_candidate(path: pathlib.Path, candidate_id: str) -> Mapping[str, Any]:
 
 def automatic_read_probe_inputs(
     *, candidate_id: str, candidates_path: pathlib.Path,
+    resolved_values: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Return a minimal value-free probe for a strict read candidate.
 
@@ -90,6 +92,11 @@ def automatic_read_probe_inputs(
     fields = raw.get("inputs")
     if not isinstance(fields, list):
         raise ActionCertificationError("schéma candidat invalide")
+    resolved = {
+        _OPERATION_PART.sub("_", str(key).lower()).strip("_"): value
+        for key, value in (resolved_values or {}).items()
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+    }
     probe: dict[str, Any] = {}
     required_seen: set[str] = set()
     for field in fields:
@@ -100,10 +107,18 @@ def automatic_read_probe_inputs(
         field_type = str(field.get("type") or "").strip().lower()
         if field.get("required") is True:
             required_seen.add(name)
-            if normalized not in _SAFE_QUERY_FIELDS or field_type not in {"string", "str"}:
+            if normalized in resolved:
+                value = resolved[normalized]
+                if field_type in {"integer", "int", "number"} and not isinstance(
+                    value, (int, float)
+                ):
+                    return None
+                probe[name] = value
+            elif normalized in _SAFE_QUERY_FIELDS and field_type in {"string", "str"}:
+                digest = hashlib.sha256(candidate_id.encode("utf-8")).hexdigest()[:16]
+                probe[name] = f"__fluxo_certification_no_match_{digest}__"
+            else:
                 return None
-            digest = hashlib.sha256(candidate_id.encode("utf-8")).hexdigest()[:16]
-            probe[name] = f"__fluxo_certification_no_match_{digest}__"
         if normalized in _PAGE_LIMIT_FIELDS and field_type in {
             "integer", "int", "number",
         }:
@@ -111,6 +126,102 @@ def automatic_read_probe_inputs(
     if required_seen != set(candidate.required_inputs):
         return None
     return probe
+
+
+def discovery_probe_values(output: Any, *, operation: str) -> dict[str, Any]:
+    """Extract ephemeral probe values from a reviewed discovery read.
+
+    The returned mapping may contain provider resource identifiers and must stay
+    in memory inside the certification cascade. It is never logged, persisted,
+    returned to the browser or included in an LLM prompt.
+    """
+    noun = str(operation).rsplit(".", 1)[-1].lower()
+    for prefix in ("list_", "find_", "search_", "get_"):
+        if noun.startswith(prefix):
+            noun = noun[len(prefix):]
+            break
+    if noun.endswith("ies"):
+        noun = noun[:-3] + "y"
+    elif noun.endswith("s"):
+        noun = noun[:-1]
+    values: dict[str, Any] = {}
+    visited = 0
+
+    def put(key: str, value: Any) -> None:
+        normalized = _OPERATION_PART.sub("_", str(key).lower()).strip("_")
+        if (normalized and normalized not in values and len(values) < 80
+                and isinstance(value, (str, int, float))
+                and not isinstance(value, bool) and str(value).strip()):
+            values[normalized] = value
+
+    def walk(value: Any, depth: int = 0) -> None:
+        nonlocal visited
+        if depth > 6 or visited >= 5_000:
+            return
+        visited += 1
+        if isinstance(value, Mapping):
+            normalized = {
+                _OPERATION_PART.sub("_", str(key).lower()).strip("_"): child
+                for key, child in value.items()
+            }
+            for key, child in normalized.items():
+                if key in _IDENTIFIER_FIELDS or key.endswith("_id"):
+                    put(key, child)
+                    if key == "id" and noun:
+                        put(f"{noun}_id", child)
+            if noun in {"repository", "repo"}:
+                put("repo", normalized.get("name"))
+                owner = normalized.get("owner")
+                if isinstance(owner, Mapping):
+                    put("owner", owner.get("login") or owner.get("name"))
+            for key, child in value.items():
+                if str(key).lower() in {"token", "secret", "authorization", "cookie"}:
+                    continue
+                walk(child, depth + 1)
+        elif isinstance(value, list):
+            for child in value[:250]:
+                walk(child, depth + 1)
+
+    walk(output)
+    return values
+
+
+def semantic_read_evidence(output: Any, raw_candidate: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate useful read semantics without retaining provider values."""
+    expected = raw_candidate.get("outputs")
+    required = {
+        str(field.get("name") or "") for field in expected or ()
+        if isinstance(field, Mapping) and field.get("required") is True
+    }
+    # Composio's reviewed adapter already enforces ``successful=true`` and
+    # returns only the inner ``data`` value. Its registry nevertheless describes
+    # the HTTP wrapper {data, successful, error}; do not require wrapper keys a
+    # second time after that trust boundary has stripped them.
+    provider_wrapper = bool(required) and required <= {"data", "successful", "error"} \
+        and "data" in required
+    if required and not provider_wrapper and not isinstance(output, Mapping):
+        raise ActionCertificationError("sortie incompatible avec le contrat sémantique")
+    if provider_wrapper and isinstance(output, Mapping) and "successful" in output:
+        if output.get("successful") is not True:
+            raise ActionCertificationError("lecture fournisseur non réussie")
+        if output.get("error") not in (None, "", False, []):
+            raise ActionCertificationError("lecture fournisseur en erreur")
+        payload = output.get("data")
+    elif isinstance(output, Mapping) and not provider_wrapper:
+        if required - set(str(key) for key in output):
+            raise ActionCertificationError("champs de sortie requis absents")
+        if output.get("successful") is False:
+            raise ActionCertificationError("lecture fournisseur non réussie")
+        if output.get("error") not in (None, "", False, []):
+            raise ActionCertificationError("lecture fournisseur en erreur")
+        payload = output.get("data", output)
+    else:
+        payload = output
+    non_empty = payload not in (None, "", [], {})
+    return {
+        "semantic_status": "valid_non_empty" if non_empty else "valid_empty",
+        "semantic_score": 100 if non_empty else 80,
+    }
 
 
 def automatic_operation(
@@ -210,6 +321,7 @@ def certify_read(
         str(accounts[0]["id"]), inputs,
     )
     output_type = _output_shape(output)
+    semantic = semantic_read_evidence(output, raw)
     rows = [
         {
             "provider": row.provider, "operation": row.operation, "app": row.app,
@@ -233,7 +345,7 @@ def certify_read(
         if os.path.exists(temporary):
             os.unlink(temporary)
     return {"certified": True, "operation": operation, "effect": "read",
-            "output_shape": output_type}
+            "output_shape": output_type, **semantic}
 
 
 def main() -> int:

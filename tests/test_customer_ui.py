@@ -66,6 +66,19 @@ def test_studio_never_prompts_customer_for_runtime_credentials() -> None:
     assert "L’installation gérée par Fluxo est momentanément indisponible" in studio
 
 
+def test_creation_connects_apps_before_contextual_questions() -> None:
+    studio = _read("app.html")
+
+    assert "3. Connecter &amp; préciser" in studio
+    assert 'id="intakeConnections"' in studio
+    assert 'id="intakeQuestions" hidden' in studio
+    assert "api('intake/preflight'" in studio
+    assert "connectIntakeApp" in studio
+    assert "loadClarificationQuestions" in studio
+    assert "resources:(loadWizard()||{}).resources||[]" in studio
+    assert studio.index("api('intake/preflight'") < studio.index("api('questions'")
+
+
 def test_generated_dashboard_formats_values_without_html_injection() -> None:
     dashboard = _read("tableau.html")
 

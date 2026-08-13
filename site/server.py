@@ -154,6 +154,8 @@ from managed_compiler import (ManagedCompileContext, ManagedMultiProviderCompile
 from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E402
                              parse_missing_values, planner_prompt)
+from managed_intake import (contextualize_questions, discovery_operations,  # noqa: E402
+                            resource_options, resource_prompt_context)
 from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       CandidateCatalogError,
                                       capability_review_status,
@@ -210,6 +212,7 @@ from action_certification_store import (ActionCertificationStore,  # noqa: E402
 from action_certification import (ActionCertificationError,  # noqa: E402
                                   automatic_operation,
                                   automatic_read_probe_inputs,
+                                  discovery_probe_values,
                                   certify_read)
 from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
                            compile_mini_software,
@@ -412,18 +415,68 @@ def _action_certification_store() -> ActionCertificationStore:
     return _ACTION_CERTIFICATION_STORE
 
 
+def _automatic_discovery_probe_values(
+    workspace_id: str, apps: set[str],
+) -> dict[str, dict[str, Any]]:
+    """Resolve resource IDs privately through already certified discovery reads.
+
+    Values returned here never leave the current certification call. Only the
+    final winning action contract and an output shape may be persisted.
+    """
+    providers = _managed_runtime_providers()
+    catalog = _managed_action_catalog()
+    resolved: dict[str, dict[str, Any]] = {}
+    for app in sorted(apps):
+        for provider_id, provider in providers.items():
+            try:
+                accounts = [
+                    row for row in provider.list_accounts(workspace_id, app)
+                    if row.get("healthy") is True
+                ]
+            except Exception:  # noqa: BLE001 - provider details stay private
+                continue
+            if len(accounts) != 1:
+                continue
+            available = {row.operation for row in catalog.contracts(provider_id)}
+            for operation in discovery_operations(app, available):
+                try:
+                    contract = catalog.require_operation(provider_id, operation)
+                    if contract.effect is not Effect.READ or contract.required_inputs:
+                        continue
+                    inputs: dict[str, Any] = {}
+                    for field in contract.allowed_inputs:
+                        normalized = re.sub(r"[^a-z0-9]+", "", field.lower())
+                        if normalized in {
+                            "first", "limit", "maxrecords", "maxresults",
+                            "pagesize", "perpage", "top",
+                        }:
+                            inputs[field] = 1
+                    output = provider.execute_action(
+                        workspace_id, contract.component_key, contract.component_version,
+                        str(accounts[0].get("id") or ""), inputs,
+                    )
+                    values = discovery_probe_values(output, operation=operation)
+                    for key, value in values.items():
+                        resolved.setdefault(app, {}).setdefault(key, value)
+                except Exception:  # noqa: BLE001 - raw values/errors stay private
+                    continue
+    return resolved
+
+
 def _automatic_read_certification(
-    workspace_id: str, candidates, *, maximum: int = 3,
+    workspace_id: str, candidates, *, maximum: int = 8,
 ) -> dict[str, Any]:
-    """Certify queued value-free reads and hot-reload execution authority.
+    """Certify queued safe reads and hot-reload execution authority.
 
     This runs inside the already-backgrounded build. It is deliberately bounded,
     never certifies writes, never invents customer values and never returns
-    provider output. Candidates which need an id/query/date remain in the tenant
-    queue for an explicit value or a future safe discovery chain.
+    provider output. Required resource identifiers are resolved only through
+    already-certified discovery reads and remain ephemeral in process memory.
+    Values which are neither discoverable nor safely probeable remain queued for
+    a contextual user question.
     """
     workspace = str(workspace_id or "")
-    if not workspace or not 1 <= int(maximum) <= 6:
+    if not workspace or not 1 <= int(maximum) <= 12:
         raise ActionCertificationError("lot automatique invalide")
     rows = tuple(candidates)
     if not rows:
@@ -433,6 +486,19 @@ def _automatic_read_certification(
     queued_by_id = {str(row["candidate_id"]): row for row in queued}
     candidate_path = _action_candidate_catalog_path()
     managed_path = _managed_action_catalog_path()
+    unresolved_apps: set[str] = set()
+    for row in rows[:int(maximum)]:
+        try:
+            if automatic_read_probe_inputs(
+                candidate_id=row.key, candidates_path=candidate_path,
+            ) is None:
+                unresolved_apps.add(str(row.app))
+        except (ActionCertificationError, CandidateCatalogError):
+            continue
+    resolved_by_app = (
+        _automatic_discovery_probe_values(workspace, unresolved_apps)
+        if unresolved_apps else {}
+    )
     certified = 0
     attempted = 0
     for candidate in rows:
@@ -445,6 +511,7 @@ def _automatic_read_certification(
         try:
             inputs = automatic_read_probe_inputs(
                 candidate_id=candidate.key, candidates_path=candidate_path,
+                resolved_values=resolved_by_app.get(str(candidate.app), {}),
             )
             if inputs is None:
                 continue
@@ -483,6 +550,11 @@ def _automatic_read_certification(
                 )
                 _reload_managed_action_catalog()
                 certified += 1
+                # The candidates are ordered by the validated capability selector.
+                # Promote the first semantically valid exact action, then restart
+                # selection with the newly expanded authority instead of testing
+                # lower-ranked alternatives needlessly.
+                break
         except (ActionCertificationError, CandidateCatalogError,
                 ManagedCatalogError, RuntimeError, OSError, ValueError):
             # A structural/provider rejection is metadata-only. The build may be
@@ -884,6 +956,165 @@ def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
     return set(discovered), set()
 
 
+def _managed_intake_apps(
+    request_text: str, ask: str, profile: str, provider_id: str, *, on_usage=None,
+) -> tuple[set[str], tuple[Any, ...], dict[str, Any]]:
+    """Resolve required applications before asking detailed client questions.
+
+    Explicitly named applications are preserved. The same closed capability
+    selector as the executable planner may add implicit applications (for
+    example an email provider) but can never invent an action outside its bounded
+    shortlist and reviewed catalog.
+    """
+    explicit, _unsupported = _managed_request_apps(request_text)
+    try:
+        candidates = _action_candidate_catalog().shortlist(ask, profile)
+    except CandidateCatalogError:
+        candidates = ()
+    certified_runtimes = _certified_polyglot_runtimes()
+    pure_compute = detects_pure_compute_request(
+        ask, profile, external_apps_present=bool(explicit),
+    )
+    capabilities = {
+        "covered": not explicit, "certified_operations": [],
+        "candidate_actions": (), "internal_capabilities": [],
+        "missing_capabilities": [],
+    }
+    if explicit or candidates or (certified_runtimes and pure_compute):
+        capabilities = _select_managed_capabilities(
+            request_text, ask, profile, provider_id, candidates,
+            certified_runtimes, pure_compute, on_usage=on_usage,
+        )
+    apps = set(explicit)
+    catalog = _managed_action_catalog()
+    for operation in capabilities.get("certified_operations") or ():
+        apps.add(catalog.require_operation(provider_id, str(operation)).app)
+    for candidate in capabilities.get("candidate_actions") or ():
+        apps.add(str(candidate.app))
+    return apps, tuple(candidates), capabilities
+
+
+def _managed_connection_snapshot(
+    workspace_id: str, provider_id: str, required_apps: set[str],
+) -> list[dict[str, Any]]:
+    """Return connection readiness without account IDs or provider secrets."""
+    provider = _managed_auth_provider(provider_id)
+    accounts = provider.list_accounts(workspace_id)
+    result: list[dict[str, Any]] = []
+    for app in sorted(required_apps):
+        healthy = [
+            row for row in accounts
+            if str(row.get("app") or "") == app and row.get("healthy") is True
+        ]
+        auth_mode = "oauth"
+        label = app.replace("_", " ").title()
+        try:
+            public = provider.get_app(app)
+            auth_mode = str(public.get("auth_mode") or "oauth")
+            label = str(public.get("label") or label)[:160]
+        except Exception:  # noqa: BLE001 - connection status remains usable offline
+            pass
+        result.append({
+            "app": app, "label": label, "provider": provider_id,
+            "connected": len(healthy) == 1,
+            "ambiguous": len(healthy) > 1,
+            "auth_mode": auth_mode,
+        })
+    return result
+
+
+def _managed_discover_resources(
+    workspace_id: str, provider_id: str, connections: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Run reviewed read-only pickers and expose label-only resource metadata."""
+    provider = _managed_runtime_providers().get(provider_id)
+    if provider is None:
+        return []
+    catalog = _managed_action_catalog()
+    available = {row.operation for row in catalog.contracts(provider_id)}
+    result: list[dict[str, str]] = []
+    for connection in connections:
+        if connection.get("connected") is not True:
+            continue
+        app = str(connection.get("app") or "")
+        try:
+            accounts = [
+                row for row in provider.list_accounts(workspace_id, app)
+                if row.get("healthy") is True
+            ]
+        except Exception:  # noqa: BLE001 - provider details stay private
+            continue
+        if len(accounts) != 1:
+            continue
+        for operation in discovery_operations(app, available):
+            try:
+                contract = catalog.require_operation(provider_id, operation)
+                if contract.effect is not Effect.READ or contract.required_inputs:
+                    continue
+                inputs: dict[str, Any] = {}
+                for field in contract.allowed_inputs:
+                    normalized = re.sub(r"[^a-z0-9]+", "", field.lower())
+                    if normalized in {
+                        "first", "limit", "maxrecords", "maxresults",
+                        "pagesize", "perpage", "top",
+                    }:
+                        inputs[field] = min(20, max(1, 40 - len(result)))
+                output = provider.execute_action(
+                    workspace_id, contract.component_key, contract.component_version,
+                    str(accounts[0].get("id") or ""), inputs,
+                )
+                result.extend(resource_options(
+                    output, app=app, operation=operation,
+                    maximum=max(1, 40 - len(result)),
+                ))
+            except Exception:  # noqa: BLE001 - raw provider data/errors stay private
+                continue
+            if len(result) >= 40:
+                return result
+    return result
+
+
+def _managed_intake_preflight(
+    workspace_id: str, ask: str, profile: str, provider_id: str, *,
+    required_apps: set[str] | None = None, on_usage=None,
+) -> dict[str, Any]:
+    """Build the connection-first intake state for one authenticated workspace."""
+    request_text = f"{ask}\n{profile}".strip()
+    if required_apps is None:
+        apps, _candidates, capabilities = _managed_intake_apps(
+            request_text, ask, profile, provider_id, on_usage=on_usage,
+        )
+    else:
+        known = {
+            row.app for row in _managed_action_catalog().contracts(provider_id)
+        }
+        try:
+            known.update(row.app for row in _action_candidate_catalog().shortlist(
+                ask, profile, limit=100,
+            ))
+        except CandidateCatalogError:
+            pass
+        apps = {str(app) for app in required_apps if str(app) in known}
+        if apps != set(required_apps):
+            raise ManagedPlannerError("application de prévol inconnue")
+        capabilities = None
+    connections = _managed_connection_snapshot(workspace_id, provider_id, apps)
+    ready = all(row["connected"] is True for row in connections)
+    resources = _managed_discover_resources(
+        workspace_id, provider_id, connections,
+    ) if ready else []
+    payload: dict[str, Any] = {
+        "ok": True, "ready_for_questions": ready,
+        "required_apps": [row["app"] for row in connections],
+        "connections": connections, "resources": resources,
+    }
+    if capabilities is not None:
+        payload["capability_status"] = (
+            "covered" if capabilities.get("covered") is True else "partial"
+        )
+    return payload
+
+
 def _select_managed_capabilities(
     request_text: str, ask: str, answers: str, provider_id: str,
     candidate_shortlist, certified_runtimes: dict[str, str],
@@ -945,16 +1176,21 @@ def _select_and_certify_managed_capabilities(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Select, certify safe reads, then resume selection in the same build.
 
-    At most three real provider reads and four model selections are allowed. A
-    newly promoted immutable contract is hot-reloaded before the next selection.
-    Writes and candidates needing customer values remain queued and stop the
-    build without any partial side effect.
+    The budget is adaptive and deployment-configurable rather than a hard-coded
+    three-action ceiling. It still has a strict circuit breaker: only necessary
+    candidates are attempted, every successful promotion restarts selection and
+    the loop stops immediately when no new safe read can be certified. Writes and
+    destructive actions never cross this automatic boundary.
     """
+    certification_budget = _bounded_env_int(
+        "FLUXO_AUTO_CERT_MAX_ACTIONS", 8, 1, 12,
+    )
+    selection_rounds = min(certification_budget + 1, 12)
     total_attempted = 0
     total_certified = 0
     pending: list[dict[str, Any]] = []
     capabilities: dict[str, Any] | None = None
-    for _resume in range(4):
+    for _resume in range(selection_rounds):
         capabilities = _select_managed_capabilities(
             request_text, ask, answers, provider_id, candidate_shortlist,
             certified_runtimes, pure_compute_request, on_usage=on_usage,
@@ -962,14 +1198,14 @@ def _select_and_certify_managed_capabilities(
         candidates = tuple(capabilities["candidate_actions"])
         if not candidates:
             break
-        remaining = 3 - total_attempted
+        remaining = certification_budget - total_attempted
         if remaining <= 0:
             pending = _action_certification_store().enqueue(
                 workspace_id, candidates,
             )
             break
         outcome = _automatic_read_certification(
-            workspace_id, candidates, maximum=remaining,
+            workspace_id, candidates, maximum=min(3, remaining),
         )
         total_attempted += int(outcome["attempted"])
         total_certified += int(outcome["certified"])
@@ -2211,6 +2447,9 @@ def _ctx(body: dict) -> str:
         if ctx:
             parts.append("CONTEXTE DE L'ENTREPRISE: " + ctx)
     parts.append(body.get("ask", ""))
+    resource_context = resource_prompt_context(body.get("resources") or ())
+    if resource_context:
+        parts.append(resource_context)
     return "\n".join(parts)
 
 
@@ -11130,6 +11369,70 @@ class H(BaseHTTPRequestHandler):
                     return
                 self._send({"ok": True, "automation": activated},
                            headers={"Cache-Control": "no-store"})
+            elif p == "/api/intake/preflight":
+                ask = str(body.get("ask") or "").strip()
+                if len(ask) < 12 or len(ask) > 20_000:
+                    self._send({"ok": False, "error": "demande invalide"}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                providers = _managed_runtime_providers()
+                provider_id = "composio" if "composio" in providers else (
+                    "oomol" if "oomol" in providers else ""
+                )
+                if not provider_id or not _managed_action_catalog().contracts(provider_id):
+                    self._send({"ok": False, "error": "coffre d’intégrations indisponible"},
+                               code=409, headers={"Cache-Control": "no-store"})
+                    return
+                profile = body.get("profile") if isinstance(body.get("profile"), dict) else {}
+                profile_text = json.dumps(profile, ensure_ascii=False, separators=(",", ":"))[:8_000]
+                supplied_apps = body.get("required_apps")
+                if supplied_apps is not None:
+                    if (not isinstance(supplied_apps, list) or len(supplied_apps) > 30
+                            or any(not isinstance(app, str) or len(app) > 100
+                                   for app in supplied_apps)):
+                        self._send({"ok": False, "error": "applications invalides"}, code=400,
+                                   headers={"Cache-Control": "no-store"})
+                        return
+                    try:
+                        payload = _managed_intake_preflight(
+                            session["workspace_id"], ask, profile_text, provider_id,
+                            required_apps=set(supplied_apps),
+                        )
+                    except (ManagedPlannerError, ManagedCatalogError, CandidateCatalogError,
+                            ValueError):
+                        self._send({"ok": False, "error": "préparation des connexions impossible"},
+                                   code=409, headers={"Cache-Control": "no-store"})
+                        return
+                    except Exception:
+                        self._send({"ok": False, "error": "vérification des connexions indisponible"},
+                                   code=502, headers={"Cache-Control": "no-store"})
+                        return
+                    self._send(payload, headers={"Cache-Control": "no-store"})
+                    return
+
+                ok, msg = _rate_check(self._client_ip())
+                if not ok:
+                    self._send({"error": msg}, code=429,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    ok, payload = self._paid_llm_or_error(
+                        session["workspace_id"], p,
+                        lambda: _managed_intake_preflight(
+                            session["workspace_id"], ask, profile_text, provider_id,
+                        ),
+                    )
+                except (ManagedPlannerError, ManagedCatalogError, CandidateCatalogError,
+                        ValueError):
+                    self._send({"ok": False, "error": "applications requises non déterminées"},
+                               code=409, headers={"Cache-Control": "no-store"})
+                    return
+                except Exception:
+                    self._send({"ok": False, "error": "préparation des connexions indisponible"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                if ok:
+                    self._send(payload, headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/plan":
                 providers = _managed_runtime_providers()
                 provider_id = "composio" if "composio" in providers else (
@@ -11516,6 +11819,7 @@ class H(BaseHTTPRequestHandler):
                     arr = extract_json_array(raw)
                     arr = ensure_resource_questions(_ctx(body), arr)
                     arr = normalize_question_options(arr)
+                    arr = contextualize_questions(arr, body.get("resources") or ())
                     if arr:
                         return {"questions": arr}
                     # Repli texte si le JSON casse, dans la même réservation bornée.
