@@ -992,6 +992,13 @@ def _managed_intake_apps(
         apps.add(catalog.require_operation(provider_id, str(operation)).app)
     for candidate in capabilities.get("candidate_actions") or ():
         apps.add(str(candidate.app))
+    # Google Sheets cannot enumerate spreadsheet roots itself. When Drive's
+    # reviewed picker is available, use it as the resource discovery companion.
+    if "google_sheets" in apps and any(
+        row.operation == "google_drive.find_files"
+        for row in catalog.contracts(provider_id)
+    ):
+        apps.add("googledrive")
     return apps, tuple(candidates), capabilities
 
 
@@ -1060,6 +1067,11 @@ def _managed_discover_resources(
                         "pagesize", "perpage", "top",
                     }:
                         inputs[field] = min(20, max(1, 40 - len(result)))
+                if operation == "google_drive.find_files" and "q" in contract.allowed_inputs:
+                    inputs["q"] = (
+                        "mimeType = 'application/vnd.google-apps.spreadsheet' "
+                        "and trashed = false"
+                    )
                 output = provider.execute_action(
                     workspace_id, contract.component_key, contract.component_version,
                     str(accounts[0].get("id") or ""), inputs,

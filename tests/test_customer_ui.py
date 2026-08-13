@@ -75,7 +75,7 @@ def test_creation_connects_apps_before_contextual_questions() -> None:
     assert "api('intake/preflight'" in studio
     assert "connectIntakeApp" in studio
     assert "loadClarificationQuestions" in studio
-    assert "INTAKE_SCHEMA_VERSION=2" in studio
+    assert "INTAKE_SCHEMA_VERSION=3" in studio
     assert "resources:(loadWizard()||{}).resources||[]" in studio
     assert studio.index("api('intake/preflight'") < studio.index("api('questions'")
 

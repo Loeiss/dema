@@ -83,6 +83,44 @@ def _nested_title(value: Any, depth: int = 0) -> str:
     return ""
 
 
+def _resource_kind(
+    value: Mapping[str, Any], *, app: str, operation: str, identifier_key: str,
+) -> str:
+    """Classify a discovered object without guessing across resource families."""
+    app_name = str(app).casefold()
+    operation_name = str(operation).casefold()
+    declared = " ".join(
+        _scalar(value.get(key), maximum=80).casefold()
+        for key in ("object", "type", "resource_type", "resourceType", "mimeType", "mime_type")
+    )
+    if app_name == "slack" and "channel" in operation_name:
+        return "channel"
+    if app_name == "notion":
+        if "database" in declared or identifier_key in {"database_id", "databaseId"}:
+            return "database"
+        if "page" in declared or identifier_key in {"page_id", "pageId"}:
+            return "page"
+        return "notion_resource"
+    if app_name in {"googledrive", "google_drive"}:
+        if "application/vnd.google-apps.spreadsheet" in declared:
+            return "spreadsheet"
+        if "application/vnd.google-apps.folder" in declared or "folder" in operation_name:
+            return "folder"
+        return "file"
+    if app_name in {"google_sheets", "googlesheets"}:
+        return "spreadsheet"
+    if app_name == "linear" and "team" in operation_name:
+        return "team"
+    if app_name == "airtable" and "base" in operation_name:
+        return "base"
+    if app_name == "github" and "repositor" in operation_name:
+        return "repository"
+    if app_name == "gmail" and "label" in operation_name:
+        return "label"
+    kind = str(identifier_key).replace("Id", "_id")
+    return kind.replace("_id", "").strip("_") or "resource"
+
+
 def resource_options(
     output: Any, *, app: str, operation: str, maximum: int = 40,
 ) -> tuple[dict[str, str], ...]:
@@ -109,8 +147,10 @@ def resource_options(
             if identifier_key is not None:
                 label = _nested_title(value)
                 if label:
-                    kind = str(identifier_key).replace("Id", "_id")
-                    kind = kind.replace("_id", "").strip("_") or "resource"
+                    kind = _resource_kind(
+                        value, app=app, operation=operation,
+                        identifier_key=identifier_key,
+                    )
                     identity = (kind, label.casefold())
                     if identity not in seen:
                         seen.add(identity)
@@ -132,20 +172,21 @@ def resource_options(
 
 def resource_prompt_context(resources: Iterable[Mapping[str, Any]]) -> str:
     """Build a bounded, identifier-free context block for clarification models."""
-    grouped: dict[str, list[str]] = {}
+    grouped: dict[tuple[str, str], list[str]] = {}
     for raw in resources:
         app = _scalar(raw.get("app"), maximum=100)
+        kind = _scalar(raw.get("type"), maximum=80) or "resource"
         label = _scalar(raw.get("label"), maximum=160)
         if not app or not label:
             continue
-        labels = grouped.setdefault(app, [])
+        labels = grouped.setdefault((app, kind), [])
         if label not in labels and len(labels) < 20:
             labels.append(label)
     if not grouped:
         return ""
     lines = ["RESSOURCES ACCESSIBLES APRÈS CONNEXION (noms uniquement):"]
-    for app in sorted(grouped):
-        lines.append(f"- {app}: " + ", ".join(grouped[app]))
+    for app, kind in sorted(grouped):
+        lines.append(f"- {app} [{kind}]: " + ", ".join(grouped[(app, kind)]))
     lines.append(
         "Utilise ces noms pour poser des choix concrets. Ne demande jamais un ID technique. "
         "S'il n'existe qu'un choix manifestement adapté, ne repose pas la question."
@@ -187,23 +228,59 @@ def contextualize_questions(
 ) -> list[dict[str, Any]]:
     """Remove resolved questions and use real resource names for the remainder."""
     rows = [dict(row) for row in questions if isinstance(row, Mapping)]
-    choices: dict[str, list[str]] = {}
+    choices: dict[tuple[str, str], list[str]] = {}
     for resource in resources:
         app = _scalar(resource.get("app"), maximum=100)
+        kind = _scalar(resource.get("type"), maximum=80) or "resource"
         label = _scalar(resource.get("label"), maximum=160)
-        if app and label and label not in choices.setdefault(app, []):
-            choices[app].append(label)
-    aliases = {
-        "slack": ("slack", "canal"),
-        "notion": ("notion", "base", "page"),
-        "googledrive": ("drive", "dossier", "fichier"),
-        "linear": ("linear", "équipe", "equipe", "projet"),
-        "gmail": ("gmail", "libellé", "libelle", "label"),
-        "airtable": ("airtable", "base"),
-        "github": ("github", "dépôt", "depot", "repository"),
-    }
+        key = (app, kind)
+        if app and label and label not in choices.setdefault(key, []):
+            choices[key].append(label)
+
+    def target_for(question: str) -> tuple[str, frozenset[str]] | None:
+        if "slack" in question or "canal" in question:
+            return "slack", frozenset({"channel"})
+        if "notion" in question:
+            if "base" in question or "database" in question:
+                return "notion", frozenset({"database"})
+            if "page" in question:
+                return "notion", frozenset({"page"})
+            return "notion", frozenset({"notion_resource", "page", "database"})
+        if any(word in question for word in (
+            "google sheet", "google sheets", "feuille google", "classeur google",
+        )):
+            return "google_sheets", frozenset({"spreadsheet"})
+        if "drive" in question or "dossier" in question or "fichier" in question:
+            return "googledrive", frozenset({"folder", "file"})
+        if "linear" in question or "équipe linear" in question or "equipe linear" in question:
+            return "linear", frozenset({"team"})
+        if "gmail" in question or "libellé" in question or "libelle" in question:
+            return "gmail", frozenset({"label"})
+        if "airtable" in question:
+            return "airtable", frozenset({"base"})
+        if "github" in question or "dépôt" in question or "depot" in question:
+            return "github", frozenset({"repository"})
+        return None
+
+    def labels_for(app: str, kinds: frozenset[str]) -> list[str]:
+        source_apps = {app}
+        if app == "google_sheets":
+            source_apps.update({"googledrive", "google_drive", "googlesheets"})
+        labels: list[str] = []
+        for (source_app, kind), values in choices.items():
+            if source_app not in source_apps or kind not in kinds:
+                continue
+            for value in values:
+                if value not in labels:
+                    labels.append(value)
+        return labels[:12]
     request = str(request_text or "").casefold()
     resolved_apps: set[str] = set()
+    asked_apps: set[str] = set()
+    distinct_destinations = any(word in request for word in (
+        "canaux différents", "canaux differents", "autre canal", "canal différent",
+        "canal different", "destinations différentes", "destinations differentes",
+    ))
     result: list[dict[str, Any]] = []
     for row in rows:
         question = str(row.get("q") or "").casefold()
@@ -222,15 +299,12 @@ def contextualize_questions(
             ))
         ):
             continue
-        matched = [
-            app for app, words in aliases.items()
-            if app in choices and any(word in question for word in words)
-        ]
-        if len(matched) != 1:
+        target = target_for(question)
+        if target is None:
             result.append(row)
             continue
-        app = matched[0]
-        labels = choices[app][:12]
+        app, kinds = target
+        labels = labels_for(app, kinds)
         exact = [
             label for label in labels
             if label.casefold().lstrip("#") in question
@@ -243,9 +317,18 @@ def contextualize_questions(
             "même", "meme", "également", "egalement", "aussi",
         )):
             continue
+        if app in asked_apps and not distinct_destinations:
+            continue
         if len(labels) > 1:
             row["opts"] = labels
             row["multi"] = False
             row["source"] = "connected_resources"
+        else:
+            # A model-generated option is not evidence that the resource exists.
+            # Without a verified picker result the UI must collect free text.
+            row["opts"] = []
+            row["multi"] = False
+            row["source"] = "resource_unresolved"
+        asked_apps.add(app)
         result.append(row)
     return result

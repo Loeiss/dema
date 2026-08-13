@@ -44,8 +44,8 @@ def test_resource_prompt_context_is_identifier_free_and_bounded() -> None:
          "source_operation": "linear.list_teams", "id": "forbidden"},
         {"app": "slack", "type": "channel", "label": "commercial"},
     ])
-    assert "linear: Produit" in context
-    assert "slack: commercial" in context
+    assert "linear [team]: Produit" in context
+    assert "slack [channel]: commercial" in context
     assert "forbidden" not in context
     assert "ID technique" in context
 
@@ -56,8 +56,8 @@ def test_questions_use_real_connected_resource_names() -> None:
         {"key": "frequency", "q": "À quelle fréquence ?", "opts": ["Chaque jour"]},
     ]
     result = contextualize_questions(questions, [
-        {"app": "slack", "label": "commercial"},
-        {"app": "slack", "label": "support"},
+        {"app": "slack", "type": "channel", "label": "commercial"},
+        {"app": "slack", "type": "channel", "label": "support"},
     ])
     assert result[0]["opts"] == ["commercial", "support"]
     assert result[0]["source"] == "connected_resources"
@@ -67,7 +67,7 @@ def test_questions_use_real_connected_resource_names() -> None:
 def test_one_obvious_resource_is_resolved_without_a_question() -> None:
     result = contextualize_questions(
         [{"key": "channel", "q": "Quel canal Slack ?", "opts": []}],
-        [{"app": "slack", "label": "commercial"}],
+        [{"app": "slack", "type": "channel", "label": "commercial"}],
     )
     assert result == []
 
@@ -80,8 +80,8 @@ def test_named_connected_resource_is_resolved_and_duplicate_destination_removed(
              "opts": ["Même canal", "Un autre canal"]},
         ],
         [
-            {"app": "slack", "label": "commercial"},
-            {"app": "slack", "label": "support"},
+            {"app": "slack", "type": "channel", "label": "commercial"},
+            {"app": "slack", "type": "channel", "label": "support"},
         ],
         request_text="Publie le résumé et le bilan dans le canal Slack commercial.",
     )
@@ -129,9 +129,90 @@ def test_reported_complex_intake_keeps_only_the_real_sheet_decision() -> None:
     result = contextualize_questions(
         questions,
         [
-            {"app": "slack", "label": "commercial"},
-            {"app": "slack", "label": "support"},
+            {"app": "slack", "type": "channel", "label": "commercial"},
+            {"app": "slack", "type": "channel", "label": "support"},
         ],
         request_text=request,
     )
-    assert result == [questions[3]]
+    assert result == [{
+        "q": "Dans votre document Google Sheets, où se trouve la liste ?",
+        "opts": [], "multi": False, "source": "resource_unresolved",
+    }]
+
+
+def test_unverified_model_resource_options_are_never_shown() -> None:
+    result = contextualize_questions(
+        [{"q": "Quel canal Slack reçoit le résumé ?", "opts": [
+            "Slack commercial", "Slack général", "Slack équipe",
+        ]}],
+        [],
+    )
+    assert result == [{
+        "q": "Quel canal Slack reçoit le résumé ?", "opts": [],
+        "multi": False, "source": "resource_unresolved",
+    }]
+
+
+def test_notion_pages_are_not_offered_as_databases() -> None:
+    result = contextualize_questions(
+        [{"q": "Quel est le nom de la base Notion à utiliser ?",
+          "opts": ["New doc", "New task", "App Launch"]}],
+        [
+            {"app": "notion", "type": "page", "label": "New doc"},
+            {"app": "notion", "type": "page", "label": "New task"},
+        ],
+    )
+    assert result[0]["opts"] == []
+    assert result[0]["source"] == "resource_unresolved"
+
+
+def test_notion_database_and_drive_spreadsheet_are_typed_choices() -> None:
+    questions = [
+        {"q": "Quelle base Notion utiliser ?", "opts": []},
+        {"q": "Quel est le nom exact du Google Sheet de suivi ?", "opts": []},
+    ]
+    resources = [
+        {"app": "notion", "type": "page", "label": "Wrong page"},
+        {"app": "notion", "type": "database", "label": "Prospects"},
+        {"app": "googledrive", "type": "spreadsheet", "label": "Suivi 2026"},
+        {"app": "googledrive", "type": "file", "label": "Contrat.pdf"},
+        {"app": "googledrive", "type": "spreadsheet", "label": "Archive"},
+    ]
+    result = contextualize_questions(questions, resources)
+    assert len(result) == 1
+    assert result[0]["opts"] == ["Suivi 2026", "Archive"]
+
+
+def test_duplicate_slack_destination_question_is_collapsed() -> None:
+    result = contextualize_questions(
+        [
+            {"q": "Quel canal Slack reçoit le résumé ?", "opts": []},
+            {"q": "Quel canal Slack reçoit le bilan final ?", "opts": []},
+        ],
+        [],
+        request_text="Envoyer le résumé et le bilan final sur Slack.",
+    )
+    assert len(result) == 1
+
+
+def test_resource_reduction_classifies_notion_and_spreadsheets() -> None:
+    notion = resource_options(
+        {"data": [
+            {"id": "page-secret", "object": "page", "title": "New doc"},
+            {"id": "db-secret", "object": "database", "title": "Prospects"},
+        ]},
+        app="notion", operation="notion.search_pages",
+    )
+    drive = resource_options(
+        {"data": [{
+            "id": "sheet-secret", "name": "Suivi 2026",
+            "mimeType": "application/vnd.google-apps.spreadsheet",
+        }]},
+        app="googledrive", operation="google_drive.find_files",
+    )
+    assert [(row["type"], row["label"]) for row in notion] == [
+        ("page", "New doc"), ("database", "Prospects"),
+    ]
+    assert [(row["type"], row["label"]) for row in drive] == [
+        ("spreadsheet", "Suivi 2026"),
+    ]
