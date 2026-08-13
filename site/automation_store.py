@@ -1144,8 +1144,10 @@ class AutomationStore:
                 return None
             run_id = str(row["current_run_id"] or "")
             run = database.execute(
-                "SELECT id FROM managed_graph_runs WHERE id=? AND state='running'", (run_id,),
+                "SELECT id,started_at FROM managed_graph_runs WHERE id=? AND state='running'",
+                (run_id,),
             ).fetchone() if run_id else None
+            resumed = run is not None
             if run is None:
                 run_id = str(uuid.uuid4())
                 database.execute(
@@ -1153,6 +1155,9 @@ class AutomationStore:
                        VALUES(?,?,?,?, 'running',?)""",
                     (run_id, row["id"], row["workspace_id"], row["next_run_at"], now),
                 )
+                run_started_at = now
+            else:
+                run_started_at = int(run["started_at"])
             database.execute(
                 "UPDATE managed_graphs SET lease_until=?,current_run_id=?,updated_at=? WHERE id=?",
                 (now + lease_seconds, run_id, now, row["id"]),
@@ -1161,6 +1166,8 @@ class AutomationStore:
             payload = self._decrypt(str(row["ir_ciphertext"]))
             return {"graph_id": str(row["id"]), "workspace_id": str(row["workspace_id"]),
                     "run_id": run_id, "scheduled_for": int(row["next_run_at"]),
+                    "run_started_at": run_started_at, "claimed_at": now,
+                    "resumed": resumed,
                     "automation": AutomationIR.from_dict(payload["ir"])}
         except Exception:
             try: database.execute("ROLLBACK")
@@ -1185,17 +1192,19 @@ class AutomationStore:
                 """SELECT e.*,g.ir_ciphertext FROM managed_graph_events e
                    JOIN managed_graphs g ON g.id=e.graph_id
                    WHERE g.state='active' AND e.state IN ('queued','running')
+                     AND e.received_at<=?
                      AND (e.state='queued' OR e.lease_until<=?)
-                   ORDER BY e.received_at,e.id LIMIT 1""", (now,),
+                   ORDER BY e.received_at,e.id LIMIT 1""", (now, now),
             ).fetchone()
             if row is None:
                 database.execute("COMMIT")
                 return None
             run_id = str(row["run_id"] or "")
             running = database.execute(
-                "SELECT id FROM managed_graph_runs WHERE id=? AND state='running'",
+                "SELECT id,started_at FROM managed_graph_runs WHERE id=? AND state='running'",
                 (run_id,),
             ).fetchone() if run_id else None
+            resumed = running is not None
             if running is None:
                 run_id = str(uuid.uuid4())
                 scheduled_for = int(row["received_at"])
@@ -1210,6 +1219,9 @@ class AutomationStore:
                        ) VALUES(?,?,?,?, 'running',?)""",
                     (run_id, row["graph_id"], row["workspace_id"], scheduled_for, now),
                 )
+                run_started_at = now
+            else:
+                run_started_at = int(running["started_at"])
             database.execute(
                 """UPDATE managed_graph_events SET state='running',lease_until=?,run_id=?
                    WHERE id=?""", (now + lease_seconds, run_id, row["id"]),
@@ -1220,6 +1232,8 @@ class AutomationStore:
             return {
                 "event_id": str(row["id"]), "graph_id": str(row["graph_id"]),
                 "workspace_id": str(row["workspace_id"]), "run_id": run_id,
+                "run_started_at": run_started_at, "claimed_at": now,
+                "resumed": resumed,
                 "automation": AutomationIR.from_dict(ir_payload["ir"]),
                 "trigger_payload": event_payload["data"],
             }
@@ -1235,8 +1249,9 @@ class AutomationStore:
     def finish_graph_event(
         self, workspace_id: str, graph_id: str, event_id: str, run_id: str,
         *, state: str, result: Mapping[str, Any],
+        retry_delay_seconds: int | None = None,
     ) -> None:
-        """Atomically settle an event and its public-safe run telemetry."""
+        """Settle an event or durably defer its same logical run."""
         workspace = _opaque(workspace_id, "workspace_id")
         graph = _opaque(graph_id, "graph_id")
         event = _opaque(event_id, "event_id")
@@ -1244,6 +1259,8 @@ class AutomationStore:
         normalized = str(state)
         if normalized not in {"succeeded", "failed"}:
             raise AutomationStoreError("état final invalide")
+        if retry_delay_seconds is not None and not 1 <= int(retry_delay_seconds) <= 3600:
+            raise AutomationStoreError("délai retry invalide")
         now = int(self._clock())
         safe_steps = [{
             "step_id": str(item.get("step_id") or "")[:128],
@@ -1256,6 +1273,17 @@ class AutomationStore:
         database = self._connect()
         try:
             database.execute("BEGIN IMMEDIATE")
+            if retry_delay_seconds is not None:
+                cursor = database.execute(
+                    """UPDATE managed_graph_events SET state='queued',received_at=?,
+                           lease_until=NULL WHERE id=? AND graph_id=? AND workspace_id=?
+                           AND run_id=? AND state='running'""",
+                    (now + int(retry_delay_seconds), event, graph, workspace, run),
+                )
+                if cursor.rowcount != 1:
+                    raise LookupError("événement actif introuvable")
+                database.execute("COMMIT")
+                return
             cursor = database.execute(
                 """UPDATE managed_graph_events SET state=?,finished_at=?,lease_until=NULL
                    WHERE id=? AND graph_id=? AND workspace_id=? AND run_id=?
@@ -1324,12 +1352,17 @@ class AutomationStore:
             ).fetchone()
             if row is None:
                 raise LookupError("run actif introuvable")
-            next_run = int(row["next_run_at"])
             if retry_delay_seconds is not None:
-                next_run = now + int(retry_delay_seconds)
-            else:
-                while next_run <= now:
-                    next_run += int(row["interval_seconds"])
+                database.execute(
+                    """UPDATE managed_graphs SET next_run_at=?,lease_until=NULL,updated_at=?
+                       WHERE id=? AND workspace_id=? AND current_run_id=?""",
+                    (now + int(retry_delay_seconds), now, graph, workspace, run),
+                )
+                database.execute("COMMIT")
+                return
+            next_run = int(row["next_run_at"])
+            while next_run <= now:
+                next_run += int(row["interval_seconds"])
             database.execute(
                 """UPDATE managed_graph_runs SET state=?,finished_at=?,error_category=?,result_ciphertext=?
                    WHERE id=? AND workspace_id=? AND state='running'""",

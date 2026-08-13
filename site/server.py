@@ -215,6 +215,7 @@ from pipedream_runtime import (CalledContactsConfig, CalledContactsRunner,  # no
 from managed_runtime import (ManagedRepairWorker, ManagedRuntimeWorker,  # noqa: E402
                              StoreMeteredProvider)
 from managed_repairs import repair_missing_reference_dependency  # noqa: E402
+from temporal_policy import build_temporal_policy, validate_temporal_values  # noqa: E402
 from managed_webhooks import ManagedWebhookError, verify_composio_event  # noqa: E402
 from polyglot_runtime import (Language, ModalSandboxBackend,  # noqa: E402
                               PolyglotExecutionProvider, PolyglotRuntime,
@@ -394,6 +395,14 @@ def _certified_polyglot_runtimes() -> dict[str, str]:
 
 def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None:
     """Preflight exact contracts and tenant account ownership before activation."""
+    temporal_policy = automation.metadata.get("temporal_policy")
+    if temporal_policy is not None:
+        validate_temporal_values({
+            "steps": [{
+                "inputs": step.inputs, "condition": step.condition,
+                "foreach": step.foreach,
+            } for step in automation.steps],
+        }, temporal_policy)
     providers = _managed_runtime_providers()
     if automation.trigger.kind is TriggerKind.EVENT:
         trigger_config = automation.trigger.config
@@ -600,6 +609,7 @@ def _activate_managed_job(workspace_id: str, job_id: str, name: str = "") -> dic
 def _prepare_managed_plan(provider_id: str, payload: dict[str, Any], build_id: str, *,
                           request_text: str = ""):
     """Validate a model plan fully before accounts or provider data are touched."""
+    validate_temporal_values(payload, build_temporal_policy(request_text))
     catalog = _managed_action_catalog()
     if detects_called_contacts_vertical(request_text):
         return build_called_contacts_plan(
@@ -671,6 +681,7 @@ def _compile_and_sandbox_managed_plan(
         planned.logical, trigger=planned.trigger,
         metadata={
             "planner": "managed-v2", "provider": "per-step",
+            "temporal_policy": build_temporal_policy(request_text),
             "recipe": ("called_contacts_hubspot_sheets_gmail.v1"
                        if detects_called_contacts_vertical(request_text)
                        else "gmail_journal_sheets.v1"
@@ -730,10 +741,14 @@ def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
     normalized = re.sub(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", "", str(text).lower())
     aliases = {
         "google sheets": "google_sheets",
+        "google drive": "googledrive",
         "gmail": "gmail",
         "hubspot": "hubspot",
         "slack": "slack",
         "notion": "notion",
+        "airtable": "airtable",
+        "github": "github",
+        "linear": "linear",
     }
     certified = {app for label, app in aliases.items()
                  if re.search(r"\b" + re.escape(label) + r"\b", normalized)}

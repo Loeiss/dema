@@ -7,11 +7,13 @@ provider is called. An ambiguous write is never retried automatically.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 import hashlib
 import json
 import re
 from typing import Any, Callable, Mapping, Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
     from .automation_ir import AutomationIR, AutomationStep, Effect, StepKind
@@ -105,6 +107,10 @@ class ManagedRunResult:
 
 
 _PATH_KEY = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
+_TIME_OPERATIONS = {
+    "current_year", "today", "now_iso", "start_of_year", "start_of_month",
+    "days_ago",
+}
 
 
 def _path(value: Any, outputs: Mapping[str, Any]) -> Any:
@@ -133,26 +139,81 @@ def _path(value: Any, outputs: Mapping[str, Any]) -> Any:
     return current
 
 
-def resolve_value(value: Any, outputs: Mapping[str, Any], item: Any = None) -> Any:
-    """Resolve typed output/item references without evaluating expressions."""
+def _resolve_time(value: Any, now: datetime) -> Any:
+    """Resolve one closed temporal reference from the run's immutable clock."""
+    if not isinstance(value, Mapping) or set(value) - {"op", "timezone", "days"}:
+        raise ManagedExecutionError("invalid_time_reference")
+    operation = str(value.get("op") or "")
+    if operation not in _TIME_OPERATIONS:
+        raise ManagedExecutionError("invalid_time_reference")
+    zone_name = str(value.get("timezone") or "UTC")
+    if not 1 <= len(zone_name) <= 64:
+        raise ManagedExecutionError("invalid_time_reference")
+    try:
+        zone = ZoneInfo(zone_name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ManagedExecutionError("invalid_time_reference") from exc
+    instant = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    local = instant.astimezone(zone)
+    if operation == "current_year":
+        if set(value) - {"op", "timezone"}:
+            raise ManagedExecutionError("invalid_time_reference")
+        return local.year
+    if operation == "today":
+        if set(value) - {"op", "timezone"}:
+            raise ManagedExecutionError("invalid_time_reference")
+        return local.date().isoformat()
+    if operation == "now_iso":
+        if set(value) - {"op", "timezone"}:
+            raise ManagedExecutionError("invalid_time_reference")
+        return local.isoformat()
+    if operation == "start_of_year":
+        if set(value) - {"op", "timezone"}:
+            raise ManagedExecutionError("invalid_time_reference")
+        return local.date().replace(month=1, day=1).isoformat()
+    if operation == "start_of_month":
+        if set(value) - {"op", "timezone"}:
+            raise ManagedExecutionError("invalid_time_reference")
+        return local.date().replace(day=1).isoformat()
+    days = value.get("days")
+    if (set(value) - {"op", "timezone", "days"} or not isinstance(days, int)
+            or isinstance(days, bool) or not 0 <= days <= 3_650):
+        raise ManagedExecutionError("invalid_time_reference")
+    return (local.date() - timedelta(days=days)).isoformat()
+
+
+def resolve_value(
+    value: Any, outputs: Mapping[str, Any], item: Any = None, *, now: datetime | None = None,
+) -> Any:
+    """Resolve typed output/item/time references without evaluating expressions."""
+    run_now = now or datetime.now(timezone.utc)
     if isinstance(value, Mapping):
         if set(value) == {"$ref"}:
             return _path(value, outputs)
         if set(value) == {"$item"} and value["$item"] is True:
             return item
-        return {str(key): resolve_value(child, outputs, item) for key, child in value.items()}
+        if "$time" in value:
+            if set(value) != {"$time"}:
+                raise ManagedExecutionError("invalid_time_reference")
+            return _resolve_time(value["$time"], run_now)
+        return {
+            str(key): resolve_value(child, outputs, item, now=run_now)
+            for key, child in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [resolve_value(child, outputs, item) for child in value]
+        return [resolve_value(child, outputs, item, now=run_now) for child in value]
     return value
 
 
-def _condition_passes(condition: Mapping[str, Any] | None, outputs: Mapping[str, Any]) -> bool:
+def _condition_passes(
+    condition: Mapping[str, Any] | None, outputs: Mapping[str, Any], *, now: datetime,
+) -> bool:
     if condition is None:
         return True
     if set(condition) != {"left", "op", "right"}:
         raise ManagedExecutionError("invalid_condition")
-    left = resolve_value(condition["left"], outputs)
-    right = resolve_value(condition["right"], outputs)
+    left = resolve_value(condition["left"], outputs, now=now)
+    right = resolve_value(condition["right"], outputs, now=now)
     op = condition["op"]
     if op == "eq": return left == right
     if op == "ne": return left != right
@@ -168,13 +229,15 @@ class ManagedGraphExecutor:
     def __init__(self, providers: Mapping[str, ActionProvider], *, workspace_id: str,
                  automation_id: str, mode: ExecutionMode = ExecutionMode.SANDBOX,
                  ledger: IdempotencyLedger | None = None,
-                 output_sink: Callable[[str, Any], None] | None = None):
+                 output_sink: Callable[[str, Any], None] | None = None,
+                 clock: Callable[[], datetime] | None = None):
         self.providers = dict(providers)
         self.workspace_id = str(workspace_id)
         self.automation_id = str(automation_id)
         self.mode = ExecutionMode(mode)
         self.ledger = ledger
         self.output_sink = output_sink
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def execute(
         self, automation: AutomationIR, *, trigger_payload: Mapping[str, Any] | None = None,
@@ -189,6 +252,9 @@ class ManagedGraphExecutor:
         )
         states: dict[str, str] = {}
         results: list[ManagedStepResult] = []
+        run_now = self.clock()
+        if not isinstance(run_now, datetime):
+            raise ManagedExecutionError("invalid_runtime_clock")
         pending = {step.step_id: step for step in automation.steps}
         ordered: list[AutomationStep] = []
         resolved: set[str] = set()
@@ -208,7 +274,7 @@ class ManagedGraphExecutor:
                 results.append(ManagedStepResult(step.step_id, "skipped", "dependency_failed"))
                 continue
             try:
-                if not _condition_passes(step.condition, outputs):
+                if not _condition_passes(step.condition, outputs, now=run_now):
                     states[step.step_id] = "skipped_condition"
                     outputs[step.step_id] = None
                     results.append(ManagedStepResult(step.step_id, "skipped_condition"))
@@ -217,14 +283,16 @@ class ManagedGraphExecutor:
                 if step.foreach is not None:
                     if set(step.foreach) != {"items", "max_items"}:
                         raise ManagedExecutionError("invalid_foreach")
-                    resolved = resolve_value(step.foreach["items"], outputs)
+                    resolved = resolve_value(step.foreach["items"], outputs, now=run_now)
                     maximum = step.foreach["max_items"]
                     if not isinstance(resolved, list) or not isinstance(maximum, int) \
                             or isinstance(maximum, bool) or not 1 <= maximum <= 1000 \
                             or len(resolved) > maximum:
                         raise ManagedExecutionError("foreach_limit")
                     items = resolved
-                step_outputs = [self._execute_once(step, resolve_value(step.inputs, outputs, item))
+                step_outputs = [self._execute_once(
+                    step, resolve_value(step.inputs, outputs, item, now=run_now),
+                )
                                 for item in items]
                 output = step_outputs if step.foreach is not None else step_outputs[0]
                 outputs[step.step_id] = output

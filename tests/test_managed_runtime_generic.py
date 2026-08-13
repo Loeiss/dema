@@ -4,6 +4,7 @@ import json
 import pathlib
 import shutil
 import sys
+from datetime import datetime, timezone
 
 from cryptography.fernet import Fernet
 
@@ -16,6 +17,7 @@ from eval.automation_ir import (AutomationIR, AutomationStep, AutomationTrigger,
 from eval.managed_action_catalog import (ManagedActionCatalog,  # noqa: E402
                                          ManagedActionContract, ManagedCatalogError)
 from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
+from eval.managed_executor import ManagedExecutionError, resolve_value  # noqa: E402
 from eval.managed_compiler import (ManagedCompileContext, ManagedMultiProviderCompiler,  # noqa: E402
                                    ManagedProviderCompiler)
 from eval.runtime_orchestrator import LogicalAutomation, LogicalStep  # noqa: E402
@@ -334,6 +336,32 @@ def test_event_payload_flows_through_typed_trigger_reference():
     assert provider.calls[0][2] == {"value": "mail-42"}
 
 
+def test_temporal_references_are_resolved_once_from_the_run_clock():
+    now = datetime(2026, 1, 2, 23, 30, tzinfo=timezone.utc)
+    value = resolve_value({
+        "year": {"$time": {"op": "current_year", "timezone": "Europe/Paris"}},
+        "today": {"$time": {"op": "today", "timezone": "Europe/Paris"}},
+        "week_start": {
+            "$time": {"op": "days_ago", "timezone": "Europe/Paris", "days": 7},
+        },
+    }, {}, now=now)
+    assert value == {"year": 2026, "today": "2026-01-03", "week_start": "2025-12-27"}
+
+
+def test_temporal_reference_rejects_unknown_or_ambiguous_expressions():
+    for value in (
+        {"$time": {"op": "python", "timezone": "UTC"}},
+        {"$time": {"op": "days_ago", "timezone": "UTC", "days": -1}},
+        {"$time": {"op": "today"}, "literal": "2025"},
+    ):
+        try:
+            resolve_value(value, {})
+        except ManagedExecutionError as exc:
+            assert exc.category == "invalid_time_reference"
+        else:  # pragma: no cover
+            raise AssertionError("unsafe temporal expression accepted")
+
+
 def test_event_is_durable_deduplicated_and_resumed_by_worker(tmp_path):
     store = AutomationStore({
         "FLUXO_AUTOMATION_DB": str(tmp_path / "events.sqlite3"),
@@ -450,6 +478,79 @@ def test_graph_store_worker_leases_recovers_and_persists_no_raw_output(tmp_path)
     raw = (tmp_path / "automation.sqlite3").read_bytes()
     assert b"ca_owned" not in raw and b"workspace-a" in raw
     assert created["state"] == "active"
+
+
+def test_network_outage_gets_a_durable_near_term_read_retry(tmp_path, monkeypatch):
+    class NetworkProvider(FakeProvider):
+        def execute_action(self, workspace, key, version, account, inputs):
+            self.calls.append((workspace, account, dict(inputs)))
+            error = RuntimeError("private wifi details")
+            error.category = "network"
+            raise error
+
+    now = [1_000]
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "network.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: now[0])
+    graph = store.create_graph("workspace-a", "Lecture réseau", _read_graph(), activate=True)
+    provider = NetworkProvider("read")
+    monkeypatch.setattr("managed_runtime.time.sleep", lambda _seconds: None, raising=False)
+    worker = ManagedRuntimeWorker(store, {"composio": provider})
+    worker._stop.wait = lambda _seconds: False
+    assert worker.run_once() is True
+    assert len(provider.calls) == 2
+    rows = store.list_graphs("workspace-a")
+    assert rows[0]["id"] == graph["id"]
+    assert rows[0]["state"] == "active"
+    assert rows[0]["next_run_at"] == 1_010
+    runs = store.list_graph_runs("workspace-a", graph["id"])
+    assert len(runs) == 1 and runs[0]["state"] == "running"
+    now[0] = 1_010
+    assert worker.run_once() is True
+    assert len(provider.calls) == 3
+    assert len(store.list_graph_runs("workspace-a", graph["id"])) == 1
+    assert store.list_graphs("workspace-a")[0]["next_run_at"] == 1_020
+    now[0] = 1_901
+    assert worker.run_once() is True
+    assert len(provider.calls) == 4
+    assert store.graph_dashboard("workspace-a", graph["id"])["failed"] == 1
+
+
+def test_network_event_retry_keeps_the_same_deduplicated_run(tmp_path):
+    now = [1_000]
+
+    class NetworkProvider(FakeProvider):
+        def execute_action(self, workspace, key, version, account, inputs):
+            self.calls.append((workspace, account, dict(inputs)))
+            error = RuntimeError("private wifi details")
+            error.category = "network"
+            raise error
+
+    store = AutomationStore({
+        "FLUXO_AUTOMATION_DB": str(tmp_path / "network-event.sqlite3"),
+        "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+    }, clock=lambda: now[0])
+    graph = store.create_graph("workspace-a", "Événement réseau", _event_graph(), activate=True)
+    store.bind_graph_trigger(
+        "workspace-a", graph["id"], trigger_id="ti-network", provider="composio",
+        operation="gmail.new_message", trigger_slug="GMAIL_NEW_GMAIL_MESSAGE",
+    )
+    store.enqueue_graph_event(
+        message_id="network-message", trigger_id="ti-network",
+        trigger_slug="GMAIL_NEW_GMAIL_MESSAGE", payload={"message_id": "mail-42"},
+    )
+    provider = NetworkProvider("read")
+    worker = ManagedRuntimeWorker(store, {"composio": provider})
+    worker._stop.wait = lambda _seconds: False
+    assert worker.run_once() is True
+    assert worker.run_once() is False
+    assert store.list_graph_runs("workspace-a", graph["id"])[0]["state"] == "running"
+    now[0] = 1_010
+    assert worker.run_once() is True
+    assert len(provider.calls) == 3
+    # The retried event keeps one run row and one message-level dedupe identity.
+    assert len(store.list_graph_runs("workspace-a", graph["id"])) == 1
 
 
 def test_managed_worker_pauses_before_provider_when_tenant_budget_is_exhausted(tmp_path):

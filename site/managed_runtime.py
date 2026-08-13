@@ -70,13 +70,16 @@ class ManagedRuntimeWorker:
 
     def __init__(self, store: AutomationStore, providers: Mapping[str, Any], *,
                  poll_seconds: float = 2.0, lease_seconds: int = 300,
-                 projection_sink: Any = None):
+                 projection_sink: Any = None, recovery_window_seconds: int = 900):
         if not 0.2 <= float(poll_seconds) <= 60:
             raise ValueError("poll_seconds invalide")
         self.store = store
         self.providers = dict(providers)
         self.poll_seconds = float(poll_seconds)
         self.lease_seconds = int(lease_seconds)
+        if not 10 <= int(recovery_window_seconds) <= 3600:
+            raise ValueError("fenêtre de reprise invalide")
+        self.recovery_window_seconds = int(recovery_window_seconds)
         if projection_sink is not None and not callable(projection_sink):
             raise ValueError("projection_sink invalide")
         self.projection_sink = projection_sink
@@ -109,6 +112,7 @@ class ManagedRuntimeWorker:
         automation = claimed["automation"]
         effects = {step.step_id: step.effect for step in automation.steps}
         idempotency = {step.step_id: step.idempotency_key for step in automation.steps}
+        durable_retry_delays: list[int] = []
         try:
             outcome = executor.execute(
                 automation, trigger_payload=claimed.get("trigger_payload"),
@@ -135,7 +139,7 @@ class ManagedRuntimeWorker:
                 if decision.action is RecoveryAction.RETRY_WITH_BACKOFF \
                         and decision.retry_allowed and decision.delay_seconds is not None:
                     retry_delays.append(int(decision.delay_seconds))
-            if retry_delays:
+            if retry_delays and claimed.get("resumed") is not True:
                 self._stop.wait(min(max(retry_delays), 30))
                 if not self._stop.is_set():
                     outcome = executor.execute(
@@ -157,6 +161,34 @@ class ManagedRuntimeWorker:
                     idempotency_key=idempotency[row.step_id],
                 )
                 decision = monitor.observe(observation)
+                # The same-run retry above consumed attempt 1. If the external
+                # dependency is still unavailable, keep the graph active and
+                # persist a near-term retry instead of waiting for its normal
+                # hourly/daily schedule. Writes remain fail-closed unless their
+                # delivery contract and outbox prove replay safety.
+                durable_decision = plan_recovery(ExecutionObservation(
+                    workspace_id=claimed["workspace_id"],
+                    automation_id=claimed["graph_id"], build_id=outcome.build_id,
+                    step_id=row.step_id, provider="managed_runtime",
+                    status=ExecutionStatus.FAILED, effect=effects[row.step_id],
+                    error_category=row.error_category, attempt=2, max_attempts=3,
+                    idempotency_key=idempotency[row.step_id],
+                ))
+                if (durable_decision.action is RecoveryAction.RETRY_WITH_BACKOFF
+                        and durable_decision.retry_allowed
+                        and durable_decision.delay_seconds is not None
+                        and int(claimed.get("claimed_at") or 0)
+                        - int(claimed.get("run_started_at") or 0)
+                        < self.recovery_window_seconds):
+                    elapsed = max(
+                        0, int(claimed.get("claimed_at") or 0)
+                        - int(claimed.get("run_started_at") or 0),
+                    )
+                    delay = 10 if elapsed < 30 else 30 if elapsed < 120 \
+                        else 60 if elapsed < 300 else 300
+                    durable_retry_delays.append(max(
+                        int(durable_decision.delay_seconds), delay,
+                    ))
                 dispatcher = LifecycleDispatcher(
                     pause=lambda _reason: self.store.set_graph_state(
                         claimed["workspace_id"], claimed["graph_id"], "paused",
@@ -175,6 +207,8 @@ class ManagedRuntimeWorker:
             state = "succeeded" if outcome.status == "succeeded" else "failed"
             result = outcome.to_dict()
             result["recovery"] = recovery_summary(dispatches)
+            if durable_retry_delays:
+                result["recovery"]["retry_scheduled"] = True
         except Exception:  # noqa: BLE001 - never persist provider exception strings
             state, result = "failed", {"status": "failed", "steps": [{
                 "step_id": "worker", "status": "failed",
@@ -184,11 +218,19 @@ class ManagedRuntimeWorker:
             self.store.finish_graph_event(
                 claimed["workspace_id"], claimed["graph_id"], claimed["event_id"],
                 claimed["run_id"], state=state, result=result,
+                retry_delay_seconds=(
+                    min(durable_retry_delays) if state == "failed" and durable_retry_delays
+                    else None
+                ),
             )
         else:
             self.store.finish_graph_run(
                 claimed["workspace_id"], claimed["graph_id"], claimed["run_id"],
                 state=state, result=result,
+                retry_delay_seconds=(
+                    min(durable_retry_delays) if state == "failed" and durable_retry_delays
+                    else None
+                ),
             )
         return True
 

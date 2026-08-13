@@ -19,6 +19,15 @@ def test_first_five_direct_apps_are_recognized_without_false_unsupported() -> No
     assert unsupported == set()
 
 
+def test_newly_certified_apps_reach_the_direct_managed_builder() -> None:
+    apps, unsupported = server._managed_request_apps(
+        "Toutes les deux heures, lire Linear et GitHub, rechercher dans Google Drive "
+        "et afficher les bases Airtable."
+    )
+    assert apps == {"linear", "github", "googledrive", "airtable"}
+    assert unsupported == set()
+
+
 def test_legacy_n8n_fallback_is_an_explicit_migration_switch(monkeypatch) -> None:
     monkeypatch.delenv("FLUXO_LEGACY_N8N_FALLBACK", raising=False)
     assert server._legacy_n8n_fallback_enabled() is False

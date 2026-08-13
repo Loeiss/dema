@@ -76,6 +76,9 @@ def test_prompt_distinguishes_safe_table_keys_from_provider_paths():
     assert "operation=data.filter" in prompt
     assert "equals, not_equals, in, exists" in prompt
     assert "valeur optionnelle absente" in prompt
+    assert '"$time"' in prompt
+    assert "current_year" in prompt
+    assert "jamais « 2025 »" in prompt
 
 
 def test_prompt_rejects_validated_capability_missing_from_catalog():
