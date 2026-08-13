@@ -1,6 +1,7 @@
 """Certified Gmail -> isolated code -> Sheets email-journal vertical."""
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 try:
@@ -22,7 +23,48 @@ VERTICAL_ID = "gmail_journal_sheets.v1"
 
 def email_journal_required_operations() -> tuple[str, ...]:
     """Return the exact reviewed external capabilities of this vertical."""
-    return ("gmail.list_messages", "gmail.fetch_message", "google_sheets.upsert_rows")
+    return (
+        "gmail.list_messages", "gmail.fetch_message",
+        "google_drive.find_files", "google_sheets.upsert_rows",
+    )
+
+
+_SHEET_LABEL = re.compile(
+    r"(?i)(?:spreadsheetId|feuille|classeur)(?:\s+de\s+test)?(?:\s+Google\s+Sheets?)?\s+"
+    r"(.+?)(?=\s*,|\s+onglet\s+|\s+et\s+|[.;]|$)"
+)
+_TAB_LABEL = re.compile(r"(?i)onglet\s+(.+?)(?=\s+et\s+|[.,;]|$)")
+
+
+def _label(pattern: re.Pattern[str], text: str) -> str:
+    match = pattern.search(str(text or ""))
+    return match.group(1).strip(" \t\n\r'\"")[:80] if match else ""
+
+
+RESOLVE_SPREADSHEET_SOURCE = r'''import json, sys
+payload = json.load(sys.stdin)
+value = payload.get("files")
+for _ in range(7):
+    if isinstance(value, list):
+        break
+    if not isinstance(value, dict):
+        value = []
+        break
+    for key in ("files", "items", "results", "data", "response", "result"):
+        if key in value:
+            value = value[key]
+            break
+    else:
+        value = []
+        break
+spreadsheet_id = ""
+for row in value if isinstance(value, list) else []:
+    if isinstance(row, dict):
+        spreadsheet_id = str(row.get("id") or row.get("file_id") or "")
+        if spreadsheet_id:
+            break
+print(json.dumps({"spreadsheet_id": spreadsheet_id, "found": bool(spreadsheet_id)}, ensure_ascii=False))
+'''
 
 EXTRACT_MESSAGE_IDS_SOURCE = r'''import json, sys
 payload = json.load(sys.stdin)
@@ -115,11 +157,9 @@ def detects_email_journal_vertical(text: str) -> bool:
 
 def email_journal_planner_instruction() -> str:
     return (
-        "VERTICALE JOURNAL EMAIL CERTIFIÉE. Retourne exactement trois opérations: "
-        "gmail.list_messages, gmail.fetch_message et google_sheets.upsert_rows. "
-        "Extrais une requête Gmail q explicitement demandée, ainsi que spreadsheetId "
-        "et sheetName. Les message_id et rows seront reconstruits par le serveur; "
-        "ne les invente pas. Si q ou la feuille manquent, applicable=false."
+        "VERTICALE JOURNAL EMAIL CERTIFIÉE. Retourne gmail.list_messages avec la "
+        "requête demandée. Fluxo résout lui-même le classeur Google Sheets par son "
+        "nom puis reconstruit message_id et rows; n'invente aucun identifiant fournisseur."
     )
 
 
@@ -132,11 +172,13 @@ def _rows(payload: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
         if not isinstance(row, Mapping):
             raise ManagedPlannerError("valeurs de verticale invalides")
         operation = str(row.get("operation") or "")
-        if operation in {"gmail.list_messages", "gmail.fetch_message", "google_sheets.upsert_rows"}:
+        if operation in {
+            "gmail.list_messages", "gmail.fetch_message", "google_sheets.upsert_rows",
+        }:
             if operation in result:
                 raise ManagedPlannerError("opération dupliquée")
             result[operation] = row
-    if set(result) != {"gmail.list_messages", "gmail.fetch_message", "google_sheets.upsert_rows"}:
+    if "gmail.list_messages" not in result:
         raise ManagedPlannerError("verticale email incomplète")
     return result
 
@@ -159,20 +201,20 @@ def build_email_journal_plan(
     try:
         list_contract = catalog.require_operation(provider, "gmail.list_messages")
         fetch_contract = catalog.require_operation(provider, "gmail.fetch_message")
+        drive_contract = catalog.require_operation(provider, "google_drive.find_files")
         sheets_contract = catalog.require_operation(provider, "google_sheets.upsert_rows")
         list_values = _inputs(rows["gmail.list_messages"])
         query = str(list_values.get("q") or "").strip()
         if not query or query.lower() not in request_text.lower():
             raise ManagedPlannerError("requête Gmail explicite requise")
         list_inputs = list_contract.validate_inputs({"q": query, "max_results": 50})
-        sheet_values = _inputs(rows["google_sheets.upsert_rows"])
-        spreadsheet = str(sheet_values.get("spreadsheetId") or "").strip()
-        sheet = str(sheet_values.get("sheetName") or "").strip()
-        if (not spreadsheet or spreadsheet not in request_text or not sheet
-                or sheet.lower() not in request_text.lower()):
+        spreadsheet = _label(_SHEET_LABEL, request_text)
+        sheet = _label(_TAB_LABEL, request_text)
+        if not spreadsheet or not sheet:
             raise ManagedPlannerError("feuille explicite requise")
         sheets_inputs = sheets_contract.validate_inputs({
-            "spreadsheetId": spreadsheet, "sheetName": sheet,
+            "spreadsheetId": {"$ref": {"step": "resolve_spreadsheet", "path": ["spreadsheet_id"]}},
+            "sheetName": sheet,
             "headers": ["message_id", "timestamp", "sender", "recipient", "subject", "preview", "labels"],
             "keyColumn": "message_id", "strictMode": True,
             "rows": {"$ref": {"step": "normalize_messages", "path": ["sheet_rows"]}},
@@ -216,10 +258,26 @@ def build_email_journal_plan(
             depends_on=("fetch_messages",),
         ),
         LogicalStep(
+            step_id="find_spreadsheet", kind=TaskKind.INTEGRATION_ACTION, effect=Effect.READ,
+            operation=drive_contract.operation, service=drive_contract.app,
+            inputs=drive_contract.validate_inputs({
+                "q": f"name = '{spreadsheet}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false",
+                "pageSize": 10,
+            }), component_key=drive_contract.component_key,
+            component_version=drive_contract.component_version,
+        ),
+        LogicalStep(
+            step_id="resolve_spreadsheet", kind=TaskKind.CODE, effect=Effect.READ,
+            operation="compute.transform", runtime="python", runtime_version=python_runtime_version,
+            source=RESOLVE_SPREADSHEET_SOURCE,
+            inputs={"files": {"$ref": {"step": "find_spreadsheet", "path": []}}},
+            depends_on=("find_spreadsheet",),
+        ),
+        LogicalStep(
             step_id="upsert_email_journal", kind=TaskKind.INTEGRATION_ACTION,
             effect=Effect.WRITE, operation=sheets_contract.operation,
             service=sheets_contract.app, inputs=sheets_inputs,
-            depends_on=("normalize_messages",),
+            depends_on=("normalize_messages", "resolve_spreadsheet"),
             condition={"left": {"$ref": {"step": "normalize_messages", "path": ["count"]}},
                        "op": "gt", "right": 0},
             component_key=sheets_contract.component_key,

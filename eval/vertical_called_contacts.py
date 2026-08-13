@@ -27,6 +27,12 @@ except ImportError:  # pragma: no cover - legacy flat imports
 
 VERTICAL_ID = "called_contacts_hubspot_sheets_gmail.v1"
 _EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
+_SHEET_LABEL_RE = re.compile(
+    r"(?i)(?:feuille(?:\s+de\s+test)?|classeur|spreadsheet(?:Id)?)\s+"
+    r"(?:Google\s+Sheets?\s+)?[\"«]?([^,;\n\"»]+?)[\"»]?"
+    r"(?=\s*,\s*onglet|\s+onglet|[.;\n]|$)"
+)
+_SHEET_TAB_RE = re.compile(r"(?i)\bonglet\s+[\"«]?([^,;.\n\"»]+)")
 _REQUIRED_OPERATIONS = {
     "hubspot.search_calls",
     "hubspot.read_call_contact_associations",
@@ -40,7 +46,8 @@ def called_contacts_required_operations() -> tuple[str, ...]:
     """Return the exact reviewed external capabilities of this vertical."""
     return (
         "hubspot.search_calls", "hubspot.read_call_contact_associations",
-        "hubspot.read_contacts_batch", "google_sheets.upsert_rows",
+        "hubspot.read_contacts_batch", "google_drive.find_files",
+        "google_sheets.upsert_rows",
         "gmail.send_email",
     )
 
@@ -219,11 +226,53 @@ def called_contacts_planner_instruction() -> str:
         "Pour les trois lectures HubSpot, mets inputs={} : le serveur possède leur "
         "configuration certifiée. Extrais seulement les valeurs explicitement données "
         "par le client. Pour "
-        "Sheets, exige spreadsheetId et sheetName explicites. Pour Gmail, exige "
+        "Sheets, exige seulement le nom humain de la feuille et l'onglet : le serveur "
+        "résoudra l'identifiant Google Drive. Pour Gmail, exige "
         "recipient_email explicite. Les champs rows et body peuvent être des valeurs "
         "vides: le serveur les reconstruira avec un programme certifié. Si une de ces "
         "valeurs Sheets ou Gmail manque, retourne applicable=false."
     )
+
+
+RESOLVE_TRACKING_SPREADSHEET_SOURCE = r'''import json, sys
+payload = json.load(sys.stdin)
+label = str(payload.get("label") or "").strip().casefold()
+
+def rows(value, depth=0):
+    if depth > 7:
+        return []
+    if isinstance(value, list):
+        return value
+    if not isinstance(value, dict):
+        return []
+    for key in ("files", "items", "results"):
+        if isinstance(value.get(key), list):
+            return value[key]
+    for key in ("data", "response", "result"):
+        found = rows(value.get(key), depth + 1)
+        if found:
+            return found
+    return []
+
+selected = ""
+for row in rows(payload.get("files"))[:100]:
+    if not isinstance(row, dict):
+        continue
+    name = str(row.get("name") or row.get("title") or "").strip()
+    if name.casefold() == label:
+        selected = str(row.get("id") or row.get("file_id") or "").strip()
+        break
+print(json.dumps({"spreadsheet_id": selected, "found": bool(selected)}))
+'''
+
+
+READY_TO_DELIVER_SOURCE = r'''import json, sys
+payload = json.load(sys.stdin)
+print(json.dumps({
+    "ready": bool(payload.get("spreadsheet_found"))
+             and int(payload.get("contact_count") or 0) > 0
+}))
+'''
 
 
 def _operation_rows(payload: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -264,6 +313,7 @@ def build_called_contacts_plan(
             provider, "hubspot.read_call_contact_associations",
         )
         contacts_contract = catalog.require_operation(provider, "hubspot.read_contacts_batch")
+        drive_contract = catalog.require_operation(provider, "google_drive.find_files")
         sheets_contract = catalog.require_operation(provider, "google_sheets.upsert_rows")
         gmail_contract = catalog.require_operation(provider, "gmail.send_email")
 
@@ -282,24 +332,24 @@ def build_called_contacts_plan(
             "sorts": [{"propertyName": "hs_timestamp", "direction": "DESCENDING"}],
         })
 
-        sheet_values = _inputs(rows["google_sheets.upsert_rows"])
-        spreadsheet_id = str(sheet_values.get("spreadsheetId") or "").strip()
-        sheet_name = str(sheet_values.get("sheetName") or "").strip()
-        if (not spreadsheet_id or spreadsheet_id not in request_text or not sheet_name
-                or sheet_name.lower() not in request_text.lower()):
+        sheet_match = _SHEET_LABEL_RE.search(request_text)
+        tab_match = _SHEET_TAB_RE.search(request_text)
+        sheet_label = sheet_match.group(1).strip() if sheet_match else ""
+        sheet_name = tab_match.group(1).strip() if tab_match else ""
+        if not sheet_label or not sheet_name:
             raise ManagedPlannerError("feuille client explicite requise")
         sheets_inputs = {
-            key: value for key, value in sheet_values.items()
-            if key in {"spreadsheetId", "sheetName", "tableStart"}
-        }
-        sheets_inputs.update({
+            "spreadsheetId": {
+                "$ref": {"step": "resolve_tracking_spreadsheet", "path": ["spreadsheet_id"]},
+            },
+            "sheetName": sheet_name,
             "keyColumn": "contact_id",
             "headers": [
                 "contact_id", "name", "email", "phone", "call_status", "last_modified",
             ],
             "rows": {"$ref": {"step": "normalize_contacts", "path": ["sheet_rows"]}},
             "strictMode": True,
-        })
+        }
         sheets_inputs = sheets_contract.validate_inputs(sheets_inputs)
 
         gmail_values = _inputs(rows["gmail.send_email"])
@@ -384,13 +434,53 @@ def build_called_contacts_plan(
             depends_on=("read_called_contacts",),
         ),
         LogicalStep(
+            step_id="find_tracking_spreadsheet", kind=TaskKind.INTEGRATION_ACTION,
+            effect=Effect.READ, operation=drive_contract.operation,
+            service=drive_contract.app,
+            inputs=drive_contract.validate_inputs({
+                "q": (
+                    "mimeType='application/vnd.google-apps.spreadsheet' and "
+                    f"name='{sheet_label.replace(chr(39), chr(92) + chr(39))}' and trashed=false"
+                ),
+                "pageSize": 20,
+            }),
+            component_key=drive_contract.component_key,
+            component_version=drive_contract.component_version,
+        ),
+        LogicalStep(
+            step_id="resolve_tracking_spreadsheet", kind=TaskKind.CODE,
+            effect=Effect.READ, operation="compute.transform",
+            runtime="python", runtime_version=python_runtime_version,
+            source=RESOLVE_TRACKING_SPREADSHEET_SOURCE,
+            inputs={
+                "label": sheet_label,
+                "files": {"$ref": {"step": "find_tracking_spreadsheet", "path": []}},
+            },
+            depends_on=("find_tracking_spreadsheet",),
+        ),
+        LogicalStep(
+            step_id="ready_to_deliver", kind=TaskKind.CODE,
+            effect=Effect.READ, operation="compute.transform",
+            runtime="python", runtime_version=python_runtime_version,
+            source=READY_TO_DELIVER_SOURCE,
+            inputs={
+                "spreadsheet_found": {
+                    "$ref": {"step": "resolve_tracking_spreadsheet", "path": ["found"]},
+                },
+                "contact_count": {
+                    "$ref": {"step": "normalize_contacts", "path": ["count"]},
+                },
+            },
+            depends_on=("normalize_contacts", "resolve_tracking_spreadsheet"),
+        ),
+        LogicalStep(
             step_id="upsert_tracking_sheet", kind=TaskKind.INTEGRATION_ACTION,
             effect=Effect.WRITE, operation=sheets_contract.operation,
             service=sheets_contract.app, inputs=sheets_inputs,
-            depends_on=("normalize_contacts",),
+            depends_on=("normalize_contacts", "resolve_tracking_spreadsheet", "ready_to_deliver"),
             condition={
-                "left": {"$ref": {"step": "normalize_contacts", "path": ["count"]}},
-                "op": "gt", "right": 0,
+                "left": {"$ref": {"step": "ready_to_deliver", "path": ["ready"]}},
+                "op": "eq", "right": True,
             },
             component_key=sheets_contract.component_key,
             component_version=sheets_contract.component_version,
@@ -400,10 +490,10 @@ def build_called_contacts_plan(
             step_id="send_summary", kind=TaskKind.INTEGRATION_ACTION,
             effect=Effect.WRITE, operation=gmail_contract.operation,
             service=gmail_contract.app, inputs=gmail_inputs,
-            depends_on=("normalize_contacts", "upsert_tracking_sheet"),
+            depends_on=("normalize_contacts", "upsert_tracking_sheet", "ready_to_deliver"),
             condition={
-                "left": {"$ref": {"step": "normalize_contacts", "path": ["count"]}},
-                "op": "gt", "right": 0,
+                "left": {"$ref": {"step": "ready_to_deliver", "path": ["ready"]}},
+                "op": "eq", "right": True,
             },
             component_key=gmail_contract.component_key,
             component_version=gmail_contract.component_version,

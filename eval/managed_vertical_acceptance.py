@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the five reviewed Fluxo verticals against real tenant reads.
+"""Run the ten reviewed Fluxo verticals against real tenant reads.
 
 All provider writes are captured by the sandbox executor. Provider outputs,
 account identifiers and customer values are never serialized in the report.
@@ -67,16 +67,14 @@ def _cases() -> tuple[AcceptanceCase, ...]:
     python = REVIEWED_RUNTIMES[Language.PYTHON]
     called_request = (
         "Toutes les 30 minutes, dans HubSpot cherche les contacts appelés. Mets-les dans "
-        "Google Sheets spreadsheetId fluxo-acceptance-sheet, onglet Contacts, puis envoie "
+        "le fichier Google Sheets fluxo-acceptance-sheet, onglet Contacts, puis envoie "
         "le résumé Gmail à acceptance@example.test."
     )
     called_payload = {"steps": [
         {"operation": "hubspot.search_calls", "inputs": {}},
         {"operation": "hubspot.read_call_contact_associations", "inputs": {}},
         {"operation": "hubspot.read_contacts_batch", "inputs": {}},
-        {"operation": "google_sheets.upsert_rows", "inputs": {
-            "spreadsheetId": "fluxo-acceptance-sheet", "sheetName": "Contacts",
-        }},
+        {"operation": "google_sheets.upsert_rows", "inputs": {}},
         {"operation": "gmail.send_email", "inputs": {
             "recipient_email": "acceptance@example.test", "subject": "Acceptation Fluxo",
         }},
@@ -105,6 +103,24 @@ def _cases() -> tuple[AcceptanceCase, ...]:
         "hubspot_report": (
             "Chaque jour, liste dans un rapport les entreprises HubSpot sans domaine ou "
             "site internet et récupère leurs contacts."
+        ),
+        "gmail_draft_review": (
+            "Chaque matin, trouve les fils Gmail sans réponse depuis deux jours et prépare "
+            "un brouillon de relance pour chacun."
+        ),
+        "hubspot_deal_digest": (
+            "Chaque soir, liste les transactions HubSpot encore ouvertes et prépare un résumé par étape."
+        ),
+        "notion_database_digest": (
+            "Chaque lundi, interroge la base Notion Projets et résume les lignes dont le statut est Bloqué."
+        ),
+        "slack_thread_digest": (
+            "Toutes les deux heures, récupère les nouveaux fils du canal Slack general et résume "
+            "les conversations sans réponse."
+        ),
+        "sheets_quality_report": (
+            "Chaque nuit, lis la feuille Google Sheets fluxo-acceptance-sheet, onglet Commandes, "
+            "et compte les lignes sans email."
         ),
     }
     return (

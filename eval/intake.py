@@ -434,11 +434,11 @@ def ensure_resource_questions(ask: str, questions: list) -> list:
         and any(token in text for token in ("appelé", "appele", "appel", "called"))
     )
     if called_contacts and not any(token in asked for token in (
-        "spreadsheet id", "spreadsheetid", "identifiant du fichier",
+        "nom exact du fichier", "nom de la feuille", "identifiant du fichier",
     )):
         out.append({
-            "q": ("Quel est le spreadsheetId du fichier Google Sheets et le nom exact "
-                  "de l’onglet de suivi ? Le spreadsheetId se trouve dans l’URL du fichier."),
+            "q": ("Quel est le nom exact du fichier Google Sheets et le nom exact "
+                  "de l’onglet de suivi ? Fluxo retrouvera automatiquement son identifiant."),
             "opts": [],
             "multi": False,
         })

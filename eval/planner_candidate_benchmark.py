@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import json
 import os
 import pathlib
+import re
 import tempfile
 from typing import Any
 
@@ -377,6 +378,79 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
             prompt += "\n\n" + called_contacts_planner_instruction()
         elif detects_email_journal_vertical(request):
             prompt += "\n\n" + email_journal_planner_instruction()
+        if detects_called_contacts_vertical(request):
+            sheet_match = re.search(
+                r"(?i)(?:feuille(?:\s+de\s+test)?|classeur)\s+"
+                r"[\"«]?([^,;\n\"»]+?)[\"»]?(?=\s*,\s*onglet|\s+onglet|[.;\n]|$)",
+                answers,
+            )
+            tab_match = re.search(r"(?i)\bonglet\s+[\"«]?([^,;.\n\"»]+)", answers)
+            recipient_match = re.search(
+                r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", answers,
+            )
+            if sheet_match and tab_match and recipient_match:
+                resolved_request = (
+                    f"{request} Feuille {sheet_match.group(1).strip()}, "
+                    f"onglet {tab_match.group(1).strip()}, destinataire "
+                    f"{recipient_match.group(0).lower()}."
+                )
+                deterministic_payload = {"steps": [
+                    {"operation": "hubspot.search_calls", "inputs": {}},
+                    {"operation": "hubspot.read_call_contact_associations", "inputs": {}},
+                    {"operation": "hubspot.read_contacts_batch", "inputs": {}},
+                    {"operation": "google_sheets.upsert_rows", "inputs": {}},
+                    {"operation": "gmail.send_email", "inputs": {
+                        "recipient_email": recipient_match.group(0).lower(),
+                    }},
+                ]}
+                try:
+                    build_called_contacts_plan(
+                        deterministic_payload, managed, provider,
+                        build_id=case_id, request_text=resolved_request,
+                        python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
+                    )
+                    status = "certified_plan"
+                except ValueError:
+                    status = "capabilities_certified_plan_invalid"
+                results.append({
+                    "case_id": case_id, **case_metadata, "status": status,
+                    "latency_seconds": round(latency, 3), "attempts": 0,
+                    "selected_actions": [],
+                    "certified_operations": capability["certified_operations"],
+                    "missing_capabilities": capability["missing_capabilities"],
+                    **usage.report(),
+                })
+                continue
+        if detects_email_journal_vertical(request):
+            query_match = re.search(
+                r"(?i)requ[êe]te\s+(.+?)(?=\s+dans\s+Google\s+Sheets|[.;]|$)",
+                request,
+            )
+            query = query_match.group(1).strip() if query_match else ""
+            deterministic_payload = {
+                "steps": [{
+                    "operation": "gmail.list_messages", "inputs": {"q": query},
+                }],
+            }
+            try:
+                _validate_plan(
+                    deterministic_payload, managed, provider, case_id,
+                    f"{request}\n{answers}",
+                )
+                status, selected, plan_latency, attempts = "certified_plan", [], 0.0, 0
+            except ValueError:
+                status, selected, plan_latency, attempts = (
+                    "capabilities_certified_plan_invalid", [], 0.0, 0,
+                )
+            results.append({
+                "case_id": case_id, **case_metadata, "status": status,
+                "latency_seconds": round(latency, 3), "attempts": attempts,
+                "selected_actions": selected,
+                "certified_operations": capability["certified_operations"],
+                "missing_capabilities": capability["missing_capabilities"],
+                **usage.report(),
+            })
+            continue
         if common_vertical_required_operations(f"{request}\n{answers}"):
             try:
                 _validate_plan(

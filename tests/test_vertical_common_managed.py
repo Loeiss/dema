@@ -34,6 +34,11 @@ HUBSPOT = (
     "Chaque jour, cherche les entreprises HubSpot sans domaine et récupère leurs "
     "contacts pour un rapport. Rapport en lecture seule, limite 50."
 )
+GMAIL_DRAFT = "Chaque matin, trouve les fils Gmail sans réponse depuis deux jours et prépare un brouillon de relance."
+HUBSPOT_DEALS = "Chaque soir, liste les transactions HubSpot encore ouvertes et prépare un résumé par étape."
+NOTION_DATABASE = "Chaque lundi, interroge la base Notion Projets et résume les lignes dont le statut est Bloqué."
+SLACK_THREADS = "Toutes les deux heures, récupère les nouveaux fils du canal Slack support et résume les conversations sans réponse."
+SHEETS_QUALITY = "Chaque nuit, lis la feuille Google Sheets test-sheet, onglet Commandes, et compte les lignes sans email."
 
 
 def _catalog(tmp_path: pathlib.Path) -> ManagedActionCatalog:
@@ -78,6 +83,28 @@ def test_common_families_select_exact_server_owned_operations(tmp_path):
     assert [step.step_id for step in _plan(tmp_path, HUBSPOT).logical.steps] == [
         "read_companies", "read_contacts", "build_report",
     ]
+
+
+@pytest.mark.parametrize(("request_text", "operations", "step_ids"), [
+    (GMAIL_DRAFT,
+     ("gmail.get_profile", "gmail.list_threads", "gmail.fetch_thread", "gmail.create_draft"),
+     ["read_profile", "list_threads", "normalize_threads", "fetch_threads", "build_drafts", "create_drafts"]),
+    (HUBSPOT_DEALS, ("hubspot.list_deals",), ["read_deals", "build_digest"]),
+    (NOTION_DATABASE, ("notion.search_pages", "notion.query_database"),
+     ["search_database", "resolve_database", "query_database", "build_digest"]),
+    (SLACK_THREADS, ("slack.find_channels", "slack.conversation_history"),
+     ["find_channel", "resolve_channel", "read_history", "build_digest"]),
+    (SHEETS_QUALITY, ("google_drive.find_files", "google_sheets.get_values"),
+     ["find_spreadsheet", "resolve_spreadsheet", "read_values", "build_report"]),
+])
+def test_additional_common_families_compile_without_provider_ids(
+    tmp_path, request_text, operations, step_ids,
+):
+    assert common_vertical_required_operations(request_text) == operations
+    plan = _plan(tmp_path, request_text)
+    assert [step.step_id for step in plan.logical.steps] == step_ids
+    assert common_vertical_missing_values(request_text) == ()
+    assert common_vertical_mini_software_spec(request_text) is not None
 
 
 def test_human_channel_name_is_resolved_instead_of_requesting_provider_id(tmp_path):

@@ -20,6 +20,8 @@ from eval.intake import ensure_resource_questions  # noqa: E402
 from eval.vertical_called_contacts import (EXTRACT_CALL_IDS_SOURCE,  # noqa: E402
                                             EXTRACT_CONTACT_IDS_SOURCE,
                                             NORMALIZE_CONTACTS_SOURCE,
+                                            READY_TO_DELIVER_SOURCE,
+                                            RESOLVE_TRACKING_SPREADSHEET_SOURCE,
                                             build_called_contacts_plan,
                                             called_contacts_mini_software_spec,
                                             detects_called_contacts_vertical)
@@ -68,6 +70,7 @@ def _compile(tmp_path: pathlib.Path, workspace: str):
     compiler = ManagedProviderCompiler(_catalog(tmp_path), ManagedCompileContext(
         "composio", {
             "hubspot": f"{workspace}-hubspot",
+            "googledrive": f"{workspace}-drive",
             "google_sheets": f"{workspace}-sheets",
             "gmail": f"{workspace}-gmail",
         },
@@ -85,7 +88,7 @@ class VerticalProvider:
         self.calls: list[tuple[str, str, str, dict]] = []
 
     def effect_for_action(self, key, version):
-        return "read" if key.startswith("hubspot.") else "write"
+        return "read" if key.startswith(("hubspot.", "google_drive.")) else "write"
 
     def action_is_idempotent(self, key, version):
         return key == "google_sheets.upsert_rows"
@@ -117,6 +120,8 @@ class VerticalProvider:
                     "email": f"{workspace}@example.test",
                 },
             }]}}
+        if key == "google_drive.find_files":
+            return {"files": [{"id": "sheet123", "name": "sheet123"}]}
         if key == "gmail.send_email" and self.fail_gmail:
             raise RuntimeError("simulated post-send uncertainty")
         return {"ok": True}
@@ -129,7 +134,8 @@ class CertifiedCodeProvider:
     def execute_code(self, workspace, runtime, version, source, inputs):
         assert source in {
             EXTRACT_CALL_IDS_SOURCE.strip(), EXTRACT_CONTACT_IDS_SOURCE.strip(),
-            NORMALIZE_CONTACTS_SOURCE.strip(),
+            NORMALIZE_CONTACTS_SOURCE.strip(), RESOLVE_TRACKING_SPREADSHEET_SOURCE.strip(),
+            READY_TO_DELIVER_SOURCE.strip(),
         }
         result = subprocess.run(
             [sys.executable, "-I", "-c", source],
@@ -157,15 +163,17 @@ def test_recipe_rebuilds_exact_certified_dataflow(tmp_path):
     assert [step.step_id for step in plan.logical.steps] == [
         "read_completed_calls", "extract_call_ids", "read_call_contacts",
         "extract_contact_ids", "read_called_contacts", "normalize_contacts",
+        "find_tracking_spreadsheet", "resolve_tracking_spreadsheet",
+        "ready_to_deliver",
         "upsert_tracking_sheet", "send_summary",
     ]
     assert plan.logical.steps[1].source == EXTRACT_CALL_IDS_SOURCE.strip()
     assert plan.logical.steps[3].source == EXTRACT_CONTACT_IDS_SOURCE.strip()
     assert plan.logical.steps[5].source == NORMALIZE_CONTACTS_SOURCE.strip()
-    assert plan.logical.steps[6].inputs["rows"]["$ref"] == {
+    assert plan.logical.steps[9].inputs["rows"]["$ref"] == {
         "step": "normalize_contacts", "path": ("sheet_rows",),
     }
-    assert plan.logical.steps[7].depends_on[-1] == "upsert_tracking_sheet"
+    assert "upsert_tracking_sheet" in plan.logical.steps[10].depends_on
     assert plan.logical.steps[0].inputs["objectType"] == "calls"
     assert plan.logical.steps[0].inputs["filterGroups"][0]["filters"][0] == {
         "propertyName": "hs_call_status", "operator": "EQ", "value": "COMPLETED",
@@ -183,14 +191,17 @@ def test_called_contacts_dashboard_binds_to_normalized_read_output(tmp_path):
 def test_intake_collects_only_the_two_customer_owned_values():
     questions = ensure_resource_questions(REQUEST, [])
     text = " ".join(row["q"].lower() for row in questions)
-    assert "spreadsheetid" in text and "nom exact de l’onglet" in text
+    assert "nom exact du fichier google sheets" in text and "nom exact de l’onglet" in text
     assert "adresse e-mail exacte" in text
     assert len(questions) == 2
 
 
 def test_recipe_rejects_model_invented_business_values(tmp_path):
     for payload, request in (
-        (PAYLOAD, REQUEST.replace("sheet123", "un identifiant inconnu")),
+        (PAYLOAD, REQUEST.replace(
+            "Google Sheets spreadsheetId sheet123, onglet Suivi",
+            "Google Sheets sans nom de fichier ni onglet",
+        )),
         (PAYLOAD, REQUEST.replace("pilot@example.test", "une adresse inconnue")),
     ):
         try:
@@ -215,11 +226,12 @@ def test_sandbox_reads_real_data_and_captures_both_writes(tmp_path):
     assert result.status == "succeeded"
     assert [row.status for row in result.steps] == [
         "succeeded", "succeeded", "succeeded", "succeeded",
-        "succeeded", "succeeded", "captured", "captured",
+        "succeeded", "succeeded", "succeeded", "succeeded", "succeeded",
+        "captured", "captured",
     ]
     assert [call[1] for call in provider.calls] == [
-        "hubspot.search_calls", "hubspot.read_call_contact_associations",
-        "hubspot.read_contacts_batch",
+        "hubspot.search_calls", "google_drive.find_files",
+        "hubspot.read_call_contact_associations", "hubspot.read_contacts_batch",
     ]
 
 
@@ -233,10 +245,13 @@ def test_zero_completed_calls_is_a_clean_success_without_writes(tmp_path):
     ).execute(automation)
     assert result.status == "succeeded"
     assert [row.status for row in result.steps] == [
-        "succeeded", "succeeded", "skipped_condition", "succeeded",
-        "skipped_condition", "succeeded", "skipped_condition", "skipped_condition",
+        "succeeded", "succeeded", "succeeded", "succeeded",
+        "skipped_condition", "succeeded", "skipped_condition", "succeeded", "succeeded",
+        "skipped_condition", "skipped_condition",
     ]
-    assert [call[1] for call in provider.calls] == ["hubspot.search_calls"]
+    assert [call[1] for call in provider.calls] == [
+        "hubspot.search_calls", "google_drive.find_files",
+    ]
 
 
 def test_two_tenants_and_repeated_run_never_cross_or_duplicate_writes(tmp_path):
@@ -259,7 +274,9 @@ def test_two_tenants_and_repeated_run_never_cross_or_duplicate_writes(tmp_path):
                 ledger=ledger,
             ).execute(automation)
             assert outcome.status == "succeeded"
-    writes = [call for call in provider.calls if not call[1].startswith("hubspot.")]
+    writes = [call for call in provider.calls if call[1] in {
+        "google_sheets.upsert_rows", "gmail.send_email",
+    }]
     assert [(call[0], call[1]) for call in writes] == [
         ("workspace-a", "google_sheets.upsert_rows"),
         ("workspace-a", "gmail.send_email"),

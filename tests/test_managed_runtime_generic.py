@@ -416,6 +416,30 @@ def test_dataflow_condition_foreach_and_production_idempotence():
     assert again.status == "succeeded" and len(writer.calls) == 2
 
 
+def test_foreach_can_select_one_bounded_field_from_the_current_item():
+    read = FakeProvider("read")
+    automation = AutomationIR(build_id="graph-item-path", steps=(
+        _read_graph(trigger=False).steps[0],
+        AutomationStep(
+            step_id="write", kind=StepKind.INTEGRATION_ACTION, effect=Effect.WRITE,
+            provider="writer", component_key="sheet.upsert", component_version="1.0.0",
+            account_ref="sheet-owned",
+            inputs={"value": {"$item": {"path": ["nested", "value"]}}},
+            depends_on=("read",),
+            foreach={"items": [
+                {"nested": {"value": "a"}}, {"nested": {"value": "b"}},
+            ], "max_items": 10}, idempotency_key="upsert-field",
+        ),
+    ))
+    writer, ledger = FakeProvider("write", True, "idempotent"), MemoryLedger()
+    result = ManagedGraphExecutor(
+        {"composio": read, "writer": writer}, workspace_id="workspace-a",
+        automation_id="auto-item-path", mode=ExecutionMode.PRODUCTION, ledger=ledger,
+    ).execute(automation)
+    assert result.status == "succeeded"
+    assert [call[2]["value"] for call in writer.calls] == ["a", "b"]
+
+
 def test_production_read_output_reaches_private_projection_sink_only():
     captured = []
     result = ManagedGraphExecutor(

@@ -190,8 +190,26 @@ def resolve_value(
     if isinstance(value, Mapping):
         if set(value) == {"$ref"}:
             return _path(value, outputs)
-        if set(value) == {"$item"} and value["$item"] is True:
-            return item
+        if set(value) == {"$item"}:
+            selector = value["$item"]
+            if selector is True:
+                return item
+            if not isinstance(selector, Mapping) or set(selector) != {"path"}:
+                raise ManagedExecutionError("invalid_item_reference")
+            parts = selector["path"]
+            if not isinstance(parts, (list, tuple)) or len(parts) > 20:
+                raise ManagedExecutionError("invalid_item_reference")
+            current = item
+            for part in parts:
+                if isinstance(current, Mapping) and isinstance(part, str) \
+                        and _PATH_KEY.fullmatch(part) and part in current:
+                    current = current[part]
+                elif isinstance(current, (list, tuple)) and isinstance(part, int) \
+                        and not isinstance(part, bool) and 0 <= part < len(current):
+                    current = current[part]
+                else:
+                    raise ManagedExecutionError("missing_item_path")
+            return current
         if "$time" in value:
             if set(value) != {"$time"}:
                 raise ManagedExecutionError("invalid_time_reference")

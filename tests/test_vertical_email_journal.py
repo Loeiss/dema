@@ -15,6 +15,7 @@ from eval.managed_compiler import ManagedCompileContext, ManagedProviderCompiler
 from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from eval.vertical_email_journal import (EXTRACT_MESSAGE_IDS_SOURCE,  # noqa: E402
                                          NORMALIZE_MESSAGES_SOURCE,
+                                         RESOLVE_SPREADSHEET_SOURCE,
                                          build_email_journal_plan,
                                          detects_email_journal_vertical,
                                          email_journal_mini_software_spec)
@@ -50,6 +51,7 @@ def _automation(tmp_path):
     return plan, ManagedProviderCompiler(
         catalog, ManagedCompileContext("composio", {
             "gmail": "gmail-owned", "google_sheets": "sheets-owned",
+            "googledrive": "drive-owned",
         }),
     ).compile(plan.logical, trigger=plan.trigger)
 
@@ -71,13 +73,18 @@ class Provider:
                     "sender": "sender@example.test", "to": "pilot@example.test",
                     "subject": "Lead", "preview": {"body": "Bonjour"},
                     "labelIds": ["INBOX"]}
+        if key == "google_drive.find_files":
+            return {"files": [{"id": "sheet123", "name": "sheet123"}]}
         return {"ok": True}
 
 
 class Code:
     def effect_for_code(self, runtime, version): return "read"
     def execute_code(self, workspace, runtime, version, source, inputs):
-        assert source in {EXTRACT_MESSAGE_IDS_SOURCE.strip(), NORMALIZE_MESSAGES_SOURCE.strip()}
+        assert source in {
+            EXTRACT_MESSAGE_IDS_SOURCE.strip(), NORMALIZE_MESSAGES_SOURCE.strip(),
+            RESOLVE_SPREADSHEET_SOURCE.strip(),
+        }
         result = subprocess.run(
             [sys.executable, "-I", "-c", source], input=json.dumps(dict(inputs)),
             text=True, capture_output=True, timeout=5,
@@ -86,17 +93,19 @@ class Code:
         return json.loads(result.stdout)
 
 
-def test_recipe_is_a_fixed_five_step_foreach_graph(tmp_path):
+def test_recipe_is_a_fixed_seven_step_foreach_graph(tmp_path):
     assert detects_email_journal_vertical(REQUEST)
     plan, automation = _automation(tmp_path)
     assert plan.trigger.config["interval_seconds"] == 900
     assert [step.step_id for step in automation.steps] == [
         "list_messages", "extract_message_ids", "fetch_messages",
-        "normalize_messages", "upsert_email_journal",
+        "normalize_messages", "find_spreadsheet", "resolve_spreadsheet",
+        "upsert_email_journal",
     ]
     assert automation.steps[2].foreach["max_items"] == 100
     assert automation.steps[2].inputs["format"] == "metadata"
-    assert automation.steps[4].inputs["rows"]["$ref"]["path"] == ("sheet_rows",)
+    assert automation.steps[6].inputs["rows"]["$ref"]["path"] == ("sheet_rows",)
+    assert automation.steps[6].inputs["spreadsheetId"]["$ref"]["step"] == "resolve_spreadsheet"
 
 
 def test_sandbox_reads_each_message_and_captures_sheet_write(tmp_path):
@@ -108,10 +117,12 @@ def test_sandbox_reads_each_message_and_captures_sheet_write(tmp_path):
     ).execute(automation)
     assert result.status == "succeeded"
     assert [row.status for row in result.steps] == [
-        "succeeded", "succeeded", "succeeded", "succeeded", "captured",
+        "succeeded", "succeeded", "succeeded", "succeeded", "succeeded",
+        "succeeded", "captured",
     ]
     assert [call[0] for call in provider.calls] == [
-        "gmail.list_messages", "gmail.fetch_message", "gmail.fetch_message",
+        "gmail.list_messages", "google_drive.find_files",
+        "gmail.fetch_message", "gmail.fetch_message",
     ]
     normalized = Code().execute_code(
         "workspace-a", "python", "1.0.0", NORMALIZE_MESSAGES_SOURCE.strip(),
@@ -141,14 +152,16 @@ def test_empty_mailbox_is_success_without_write(tmp_path):
     ).execute(automation)
     assert result.status == "succeeded"
     assert result.steps[-1].status == "skipped_condition"
-    assert [call[0] for call in provider.calls] == ["gmail.list_messages"]
+    assert [call[0] for call in provider.calls] == [
+        "gmail.list_messages", "google_drive.find_files",
+    ]
 
 
-def test_rejects_query_or_sheet_invented_by_planner(tmp_path):
+def test_rejects_sheet_name_or_tab_absent_from_request(tmp_path):
     catalog = _catalog(tmp_path)
     for request in (
-        REQUEST.replace("is:unread label:inbox", "une requête à définir"),
-        REQUEST.replace("sheet123", "une feuille à définir"),
+        "Toutes les 15 minutes, journalise dans Google Sheets les emails Gmail correspondant à is:unread.",
+        "Toutes les 15 minutes, journalise dans la feuille Google Sheets test-sheet les emails Gmail correspondant à is:unread.",
     ):
         try:
             build_email_journal_plan(
