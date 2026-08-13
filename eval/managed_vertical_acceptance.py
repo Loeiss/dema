@@ -38,12 +38,28 @@ except ImportError:  # pragma: no cover
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+_BOUNDARY_CATEGORIES = {
+    "plan": "acceptance_plan_boundary",
+    "compile": "acceptance_compile_boundary",
+    "execution": "acceptance_execution_boundary",
+}
 
 
 @dataclass(frozen=True)
 class AcceptanceCase:
     case_id: str
     build: Callable[[ManagedActionCatalog], ManagedLogicalPlan]
+
+
+def _boundary_failure(case_id: str, phase: str) -> dict[str, Any]:
+    """Return a phase-only failure row without serializing exception data."""
+    category = _BOUNDARY_CATEGORIES[phase]
+    return {
+        "case_id": case_id, "status": "failed", "steps": 0,
+        "reads_succeeded": 0, "writes_captured": 0,
+        "conditions_skipped": 0, "failures": 1,
+        "failure_categories": [category],
+    }
 
 
 def _cases() -> tuple[AcceptanceCase, ...]:
@@ -141,13 +157,21 @@ def run_acceptance(workspace_id: str, catalog: ManagedActionCatalog,
                 catalog.require_operation("composio", step.operation).app
                 for step in planned.logical.steps if step.kind.value == "integration_action"
             }
-            missing = required_apps - set(accounts)
-            if missing:
-                state = "account_ambiguous" if missing & ambiguous else "account_missing"
-                results.append({"case_id": case.case_id, "status": state,
-                                "required_apps": len(required_apps)})
-                continue
+        except Exception:  # noqa: BLE001 - never expose planner/customer data
+            results.append(_boundary_failure(case.case_id, "plan"))
+            continue
+        missing = required_apps - set(accounts)
+        if missing:
+            state = "account_ambiguous" if missing & ambiguous else "account_missing"
+            results.append({"case_id": case.case_id, "status": state,
+                            "required_apps": len(required_apps)})
+            continue
+        try:
             automation = compiler.compile(planned.logical, trigger=planned.trigger)
+        except Exception:  # noqa: BLE001 - never expose compiler/customer data
+            results.append(_boundary_failure(case.case_id, "compile"))
+            continue
+        try:
             outcome = ManagedGraphExecutor(
                 providers, workspace_id=workspace_id, automation_id=case.case_id,
                 mode=ExecutionMode.SANDBOX,
@@ -158,7 +182,8 @@ def run_acceptance(workspace_id: str, catalog: ManagedActionCatalog,
                 "status": "passed" if outcome.status == "succeeded" else "failed",
                 "steps": len(statuses),
                 "reads_succeeded": sum(
-                    row.status == "succeeded" and step.effect is Effect.READ
+                    row.status == "succeeded"
+                    and getattr(step.effect, "value", None) == Effect.READ.value
                     for row, step in zip(outcome.steps, automation.steps)
                 ),
                 "writes_captured": statuses.count("captured"),
@@ -169,11 +194,8 @@ def run_acceptance(workspace_id: str, catalog: ManagedActionCatalog,
                     for row in outcome.steps if row.status == "failed"
                 }),
             })
-        except Exception:  # noqa: BLE001 - provider/customer output must never escape
-            results.append({"case_id": case.case_id, "status": "failed",
-                            "steps": 0, "reads_succeeded": 0,
-                            "writes_captured": 0, "conditions_skipped": 0,
-                            "failures": 1, "failure_categories": ["acceptance_boundary"]})
+        except Exception:  # noqa: BLE001 - never expose provider/customer data
+            results.append(_boundary_failure(case.case_id, "execution"))
     return {
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(),

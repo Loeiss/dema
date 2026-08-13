@@ -378,11 +378,15 @@ class MiniSoftwareStore:
         if view["type"] == "table":
             table = next(item for item in manifest["tables"]
                          if item["table_id"] == view["table_id"])
-            labels = {column["key"]: column["label"] for column in table["columns"]}
+            columns = {column["key"]: column for column in table["columns"]}
             return {
                 "view_id": view_name, "type": "table", "label": view["label"],
                 "fields": fields,
-                "columns": [{"key": field, "label": labels[field]} for field in fields],
+                "columns": [{
+                    "key": field,
+                    "label": columns[field]["label"],
+                    "type": columns[field]["type"],
+                } for field in fields],
                 "rows": [{field: row.get(field) for field in fields} for row in rows],
             }
         values = [row.get(fields[-1]) for row in rows]

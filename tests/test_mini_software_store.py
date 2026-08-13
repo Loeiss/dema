@@ -22,7 +22,7 @@ def _env(tmp_path):
     }
 
 
-def _compiled():
+def _compiled(*, fields=None):
     automation = AutomationIR("build-1", (AutomationStep(
         step_id="contacts", kind=StepKind.INTEGRATION_ACTION, effect=Effect.READ,
         provider="composio", component_key="hubspot.search_contacts",
@@ -41,7 +41,7 @@ def _compiled():
         }],
         "views": [{
             "view_id": "contacts_table", "label": "Contacts", "type": "table",
-            "table_id": "contacts", "fields": ["contact_id", "score"],
+            "table_id": "contacts", "fields": fields or ["contact_id", "score"],
         }],
     })
     return compile_mini_software(spec, automation)
@@ -122,8 +122,8 @@ def test_generic_renderer_exposes_only_declared_fields(tmp_path):
     rendered = store.render_view("workspace-a", app_id, "contacts_table")
     assert rendered["rows"] == [{"contact_id": "contact-1", "score": 10}]
     assert rendered["columns"] == [
-        {"key": "contact_id", "label": "Contact"},
-        {"key": "score", "label": "Score"},
+        {"key": "contact_id", "label": "Contact", "type": "string"},
+        {"key": "score", "label": "Score", "type": "number"},
     ]
     assert "qualified" not in rendered["rows"][0]
     described = store.describe_app("workspace-a", app_id)
@@ -133,6 +133,22 @@ def test_generic_renderer_exposes_only_declared_fields(tmp_path):
     }
     with pytest.raises(MiniSoftwareStoreError, match="introuvable"):
         store.describe_app("workspace-b", app_id)
+
+
+def test_generic_renderer_preserves_safe_display_types_for_the_frontend(tmp_path):
+    store = MiniSoftwareStore(_env(tmp_path))
+    compiled = _compiled(fields=["contact_id", "score", "qualified", "updated_at"])
+    app_id = store.publish("workspace-a", "graph-a", compiled)["app_id"]
+    store.upsert_rows("workspace-a", app_id, "contacts", [_row()])
+
+    rendered = store.render_view("workspace-a", app_id, "contacts_table")
+
+    assert rendered["columns"] == [
+        {"key": "contact_id", "label": "Contact", "type": "string"},
+        {"key": "score", "label": "Score", "type": "number"},
+        {"key": "qualified", "label": "Qualifié", "type": "boolean"},
+        {"key": "updated_at", "label": "Mis à jour", "type": "datetime"},
+    ]
 
 
 def test_successful_step_output_materializes_only_matching_active_app(tmp_path):

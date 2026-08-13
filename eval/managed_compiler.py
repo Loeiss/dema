@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Mapping
 
 try:
@@ -22,6 +23,23 @@ class ManagedCompileContext:
     accounts_by_app: Mapping[str, str]
 
 
+def _canonical_effect(value: Any) -> Effect:
+    """Normalize the closed effect enum across package/flat import paths."""
+    raw = value.value if isinstance(value, Enum) else value
+    try:
+        return Effect(raw)
+    except (TypeError, ValueError) as exc:
+        raise ManagedCatalogError("effet logique incompatible") from exc
+
+
+def _same_effect(left: Any, right: Any) -> bool:
+    """Compare validated effects by their closed value, not module identity."""
+    try:
+        return _canonical_effect(left) is _canonical_effect(right)
+    except ManagedCatalogError:
+        return False
+
+
 class ManagedProviderCompiler:
     """Compile only operations explicitly present in a reviewed catalog."""
 
@@ -36,7 +54,9 @@ class ManagedProviderCompiler:
             self.context.provider, str(step.component_key or ""),
             str(step.component_version or ""),
         )
-        if contract.operation != step.operation or contract.effect is not step.effect:
+        if contract.operation != step.operation or not _same_effect(
+            contract.effect, step.effect,
+        ):
             raise ManagedCatalogError("contrat logique incompatible")
         return contract
 
@@ -49,7 +69,8 @@ class ManagedProviderCompiler:
                 foreach=step.foreach,
             )
         if step.kind.value == "code":
-            if step.operation != "compute.transform" or step.effect is not Effect.READ:
+            if (step.operation != "compute.transform"
+                    or not _same_effect(step.effect, Effect.READ)):
                 raise ManagedCatalogError("code logique non certifié")
             return AutomationStep(
                 step_id=step.step_id, kind=StepKind.CODE, effect=Effect.READ,
@@ -62,16 +83,17 @@ class ManagedProviderCompiler:
         account = self.context.accounts_by_app.get(contract.app)
         if not account:
             raise ManagedCatalogError("compte client requis")
+        effect = _canonical_effect(contract.effect)
         return AutomationStep(
             step_id=step.step_id, kind=StepKind.INTEGRATION_ACTION,
-            effect=contract.effect, provider=contract.provider,
+            effect=effect, provider=contract.provider,
             component_key=contract.component_key,
             component_version=contract.component_version,
             account_ref=account, inputs=dict(step.inputs),
             depends_on=step.depends_on,
             condition=step.condition, foreach=step.foreach,
             idempotency_key=(step.idempotency_key or
-                             (f"{step.step_id}:v1" if contract.effect.value == "write" else None)),
+                             (f"{step.step_id}:v1" if effect is Effect.WRITE else None)),
         )
 
     def compile(self, logical: LogicalAutomation, *, trigger: AutomationTrigger,
@@ -98,7 +120,8 @@ class ManagedMultiProviderCompiler:
         for contract in self.catalog.contracts():
             context = self.contexts.get(contract.provider)
             account = context.accounts_by_app.get(contract.app) if context else None
-            if (contract.operation == step.operation and contract.effect is step.effect
+            if (contract.operation == step.operation
+                    and _same_effect(contract.effect, step.effect)
                     and account):
                 rows.append((contract, str(account)))
         return tuple(sorted(rows, key=lambda row: (
@@ -122,15 +145,16 @@ class ManagedMultiProviderCompiler:
         # Revalidate against the selected provider; schemas must be compatible
         # with the portable business inputs chosen during planning.
         inputs = contract.validate_inputs(step.inputs)
+        effect = _canonical_effect(contract.effect)
         return AutomationStep(
             step_id=step.step_id, kind=StepKind.INTEGRATION_ACTION,
-            effect=contract.effect, provider=contract.provider,
+            effect=effect, provider=contract.provider,
             component_key=contract.component_key,
             component_version=contract.component_version,
             account_ref=account, inputs=inputs, depends_on=step.depends_on,
             condition=step.condition, foreach=step.foreach,
             idempotency_key=(step.idempotency_key or
-                             (f"{step.step_id}:v1" if contract.effect.value == "write" else None)),
+                             (f"{step.step_id}:v1" if effect is Effect.WRITE else None)),
         )
 
     def compile(self, logical: LogicalAutomation, *, trigger: AutomationTrigger,

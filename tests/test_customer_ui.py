@@ -64,3 +64,18 @@ def test_studio_never_prompts_customer_for_runtime_credentials() -> None:
     assert 'id="n8nKey"' not in studio
     assert "Depuis mon n8n" not in studio
     assert "L’installation gérée par Fluxo est momentanément indisponible" in studio
+
+
+def test_generated_dashboard_formats_values_without_html_injection() -> None:
+    dashboard = _read("tableau.html")
+
+    assert "table-scroll" in dashboard
+    assert "grid-template-columns:repeat(12,minmax(0,1fr))" in dashboard
+    assert "new Intl.DateTimeFormat('fr-FR'" in dashboard
+    assert "new Intl.NumberFormat('fr-FR'" in dashboard
+    assert "safeHttpUrl" in dashboard
+    assert "['http:','https:'].includes(url.protocol)" in dashboard
+    assert "link.rel='noopener noreferrer'" in dashboard
+    assert "link.referrerPolicy='no-referrer'" in dashboard
+    assert "td.append(cellContent(c,row[c.key]))" in dashboard
+    assert "td.innerHTML" not in dashboard
