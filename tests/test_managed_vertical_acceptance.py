@@ -60,6 +60,9 @@ def test_acceptance_plan_boundary_is_phase_only_and_secret_free(monkeypatch):
     assert report["results"][0]["failure_categories"] == [
         "acceptance_plan_boundary",
     ]
+    assert report["results"][0]["failed_steps"] == [{
+        "step_id": "plan", "error_category": "acceptance_plan_boundary",
+    }]
     assert secret not in json.dumps(report)
 
 
@@ -85,6 +88,9 @@ def test_acceptance_compile_boundary_is_phase_only_and_secret_free(monkeypatch):
     assert report["results"][0]["failure_categories"] == [
         "acceptance_compile_boundary",
     ]
+    assert report["results"][0]["failed_steps"] == [{
+        "step_id": "compile", "error_category": "acceptance_compile_boundary",
+    }]
     assert secret not in json.dumps(report)
 
 
@@ -118,6 +124,9 @@ def test_acceptance_execution_boundary_is_phase_only_and_secret_free(monkeypatch
     assert report["results"][0]["failure_categories"] == [
         "acceptance_execution_boundary",
     ]
+    assert report["results"][0]["failed_steps"] == [{
+        "step_id": "execution", "error_category": "acceptance_execution_boundary",
+    }]
     assert secret not in json.dumps(report)
 
 

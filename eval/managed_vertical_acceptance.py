@@ -59,6 +59,7 @@ def _boundary_failure(case_id: str, phase: str) -> dict[str, Any]:
         "reads_succeeded": 0, "writes_captured": 0,
         "conditions_skipped": 0, "failures": 1,
         "failure_categories": [category],
+        "failed_steps": [{"step_id": phase, "error_category": category}],
     }
 
 
@@ -193,6 +194,13 @@ def run_acceptance(workspace_id: str, catalog: ManagedActionCatalog,
                     str(row.error_category or "unknown")
                     for row in outcome.steps if row.status == "failed"
                 }),
+                "failed_steps": [
+                    {
+                        "step_id": str(row.step_id),
+                        "error_category": str(row.error_category or "unknown"),
+                    }
+                    for row in outcome.steps if row.status == "failed"
+                ],
             })
         except Exception:  # noqa: BLE001 - never expose provider/customer data
             results.append(_boundary_failure(case.case_id, "execution"))

@@ -227,6 +227,50 @@ def test_composio_executes_an_exact_reviewed_long_tail_contract():
     ) == {"bases": []}
 
 
+def test_reviewed_read_can_execute_with_broad_oauth_scope() -> None:
+    """Broad scopes quarantine discovery, not an exact reviewed contract."""
+    contract = ManagedActionContract(
+        provider="composio", operation="gmail.list_messages", app="gmail",
+        component_key="gmail.list_messages", component_version="1.0.0",
+        provider_action="GMAIL_LIST_MESSAGES", provider_version="20260721_00",
+        effect=Effect.READ, allowed_inputs=frozenset({"max_results"}),
+        required_inputs=frozenset(),
+    )
+
+    class BroadScopeTransport:
+        def __call__(self, method, url, headers, body, timeout):
+            if method == "GET" and "/connected_accounts?" in url:
+                user_id = parse_qs(urlsplit(url).query)["user_ids"][0]
+                return 200, {"items": [{
+                    "id": "ca_gmail", "user_id": user_id, "status": "ACTIVE",
+                    "toolkit": {"slug": "gmail"},
+                }]}
+            if method == "GET" and "/tools/GMAIL_LIST_MESSAGES?" in url:
+                return 200, {
+                    "slug": "GMAIL_LIST_MESSAGES", "version": "20260721_00",
+                    "toolkit": {"slug": "gmail"},
+                    "input_parameters": {"type": "object", "properties": {
+                        "max_results": {"type": "integer"},
+                    }},
+                    "output_parameters": {"type": "object", "properties": {
+                        "messages": {"type": "array"},
+                    }},
+                    "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+                }
+            if method == "POST" and "/tools/execute/GMAIL_LIST_MESSAGES" in url:
+                return 200, {"successful": True, "data": {"messages": []}}
+            raise AssertionError(f"unexpected Composio call {method} {url}")
+
+    provider = ComposioProvider.from_env(
+        _composio_env(), transport=BroadScopeTransport(),
+        catalog=ManagedActionCatalog([contract]),
+    )
+    assert provider.execute_action(
+        "workspace-a", "gmail.list_messages", "1.0.0", "ca_gmail",
+        {"max_results": 1},
+    ) == {"messages": []}
+
+
 def test_composio_execution_rejects_live_app_or_version_drift_before_call():
     contract = ManagedActionContract(
         provider="composio", operation="airtable.list_bases", app="airtable",

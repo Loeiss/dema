@@ -501,7 +501,6 @@ class ComposioProvider:
             or metadata["app"] != native_app
             or metadata["version"] != contract.provider_version
             or metadata["effect"] != contract.effect.value
-            or (contract.effect is Effect.READ and metadata["strict_read"] is not True)
             or not contract.allowed_inputs <= live_inputs
             or not live_required <= contract.required_inputs
         ):

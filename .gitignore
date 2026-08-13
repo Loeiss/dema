@@ -29,6 +29,8 @@ data/managed_hidden_holdout.jsonl
 data/managed_hidden_holdout_results.jsonl
 data/managed_hidden_holdout_report.json
 data/managed_vertical_acceptance_report.json
+data/planner_candidate_pilot_*.json
+data/managed_vertical_pilot_*.json
 # Privacy-safe operational telemetry is local runtime state, not training data.
 data/client_build_telemetry.jsonl
 data/repair_pairs.jsonl

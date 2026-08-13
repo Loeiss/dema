@@ -59,6 +59,72 @@ except ImportError:  # pragma: no cover
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# Reviewed fallbacks are used only when OpenRouter omits its billable ``cost``
+# field.  The benchmark still records whether the total came from provider
+# usage or this estimate, so a campaign can never silently claim a zero cost.
+_USD_PER_MILLION = {
+    "deepseek/deepseek-v4-flash-0731": (0.09, 0.18),
+    "openai/gpt-5.6-luna": (0.10, 0.60),
+    "openai/gpt-5.6-terra": (1.00, 6.00),
+}
+
+
+class _CaseUsage:
+    """Collect provider usage without retaining prompts or completions."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.provider_usd = 0.0
+        self.estimated_usd = 0.0
+        self.provider_cost_calls = 0
+
+    def callbacks(self, model: str) -> tuple[Any, Any]:
+        def on_usage(_model: str, input_tokens: int, output_tokens: int) -> None:
+            pin, pout = max(0, int(input_tokens or 0)), max(0, int(output_tokens or 0))
+            self.calls += 1
+            self.input_tokens += pin
+            self.output_tokens += pout
+            price = _USD_PER_MILLION.get(model)
+            if price is not None:
+                self.estimated_usd += (pin * price[0] + pout * price[1]) / 1_000_000
+
+        def on_details(details: Any) -> None:
+            if not isinstance(details, dict):
+                return
+            try:
+                cost = float(details.get("cost") or 0)
+            except (TypeError, ValueError):
+                return
+            if cost > 0:
+                self.provider_cost_calls += 1
+                self.provider_usd += cost
+
+        return on_usage, on_details
+
+    def report(self) -> dict[str, Any]:
+        fully_measured = self.calls > 0 and self.provider_cost_calls == self.calls
+        usd = self.provider_usd if fully_measured else self.estimated_usd
+        return {
+            "llm_calls": self.calls,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "provider_usd": round(usd, 6),
+            "cost_source": "provider_usage" if fully_measured else "catalog_estimate",
+        }
+
+
+def _generate(prompt: str, model: str, *, max_tokens: int,
+              usage: _CaseUsage) -> tuple[str, float]:
+    on_usage, on_details = usage.callbacks(model)
+    return gen_openrouter(
+        prompt, model, max_tokens=max_tokens, timeout_s=120, max_attempts=2,
+        on_usage=on_usage, on_usage_details=on_details,
+    )
+
+
 @dataclass(frozen=True)
 class BenchmarkCase:
     """One authored development case, never an unseen marketing holdout."""
@@ -107,6 +173,43 @@ WORKFLOWS = (
     BenchmarkCase("delayed_followup", "composition", "email_assistance", "Quand un contact HubSpot devient qualifié, attends 48 heures, vérifie qu'il n'a pas répondu puis prépare un email de suivi.", "Aucun envoi si le statut a changé ; brouillon seulement."),
     BenchmarkCase("mini_dashboard", "composition", "reporting", "Chaque jour, combine les nouveaux contacts HubSpot, les emails Gmail traités et les alertes Slack dans un tableau de bord consultable.", "Tableau par jour et par source, conservation 90 jours."),
 )
+
+
+def load_market_workflows(path: pathlib.Path, *, limit: int = 110) -> tuple[BenchmarkCase, ...]:
+    """Load a bounded authored market corpus without retaining source metadata.
+
+    The original prompts are used transiently for capability selection. Reports
+    contain only the case id, family and selected contract metadata; marketplace
+    source labels and prompts are never copied to the campaign output.
+    """
+    if path.is_symlink() or not path.is_file() or not 1 <= int(limit) <= 200:
+        raise ValueError("corpus marché invalide")
+    cases: list[BenchmarkCase] = []
+    for line_number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("corpus marché invalide") from exc
+        if not isinstance(row, dict):
+            raise ValueError("corpus marché invalide")
+        case_id = str(row.get("id") or "").strip()
+        family = str(row.get("domain") or "market").strip()[:80]
+        request = str(row.get("prompt") or "").strip()
+        if (not case_id or len(case_id) > 80 or not family or not request
+                or len(request) > 12_000):
+            raise ValueError(f"cas marché invalide ligne {line_number}")
+        cases.append(BenchmarkCase(
+            f"market-{case_id}", "market_discovery", family, request,
+            "Ne rien exécuter. Sélectionner seulement les capacités exactes et "
+            "signaler toute valeur propre au client qui manque.",
+        ))
+        if len(cases) >= int(limit):
+            break
+    if not cases or len({case.case_id for case in cases}) != len(cases):
+        raise ValueError("lot marché invalide")
+    return tuple(cases)
 
 
 def _load_dotenv(path: pathlib.Path) -> None:
@@ -175,6 +278,7 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
         raise ValueError("lot benchmark invalide")
     for case in workflows:
         case_id, request, answers = case.case_id, case.request, case.answers
+        usage = _CaseUsage()
         case_metadata = {"stratum": case.stratum, "family": case.family}
         shortlist = candidates.shortlist(request, answers, limit=60)
         capability_prompt = capability_selection_prompt(
@@ -208,9 +312,9 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
         else:
             capability, latency = None, 0.0
             for candidate_model in models:
-                raw, current_latency = gen_openrouter(
+                raw, current_latency = _generate(
                     capability_prompt, candidate_model, max_tokens=1200,
-                    timeout_s=120, max_attempts=2,
+                    usage=usage,
                 )
                 latency += current_latency
                 capability_payload = extract_json(raw)
@@ -226,7 +330,8 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
         if capability is None:
             results.append({"case_id": case_id, **case_metadata,
                             "status": "capability_selection_invalid", "attempts": 1,
-                            "latency_seconds": round(latency, 3), "selected_actions": []})
+                            "latency_seconds": round(latency, 3), "selected_actions": [],
+                            **usage.report()})
             continue
         if capability["candidate_actions"]:
             selected = [{
@@ -246,6 +351,7 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 "latency_seconds": round(latency, 3), "selected_actions": selected,
                 "certified_operations": capability["certified_operations"],
                 "missing_capabilities": capability["missing_capabilities"],
+                **usage.report(),
             })
             continue
         if capability["covered"] is not True:
@@ -255,6 +361,7 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 "latency_seconds": round(latency, 3), "selected_actions": [],
                 "certified_operations": capability["certified_operations"],
                 "missing_capabilities": capability["missing_capabilities"],
+                **usage.report(),
             })
             continue
         prompt = planner_prompt(
@@ -285,12 +392,13 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 "selected_actions": selected,
                 "certified_operations": capability["certified_operations"],
                 "missing_capabilities": capability["missing_capabilities"],
+                **usage.report(),
             })
             continue
         status, selected, plan_latency, attempts = "invalid", [], 0.0, 0
         for attempts, candidate_model in enumerate(models, 1):
-            raw, current_latency = gen_openrouter(
-                prompt, candidate_model, max_tokens=1800, timeout_s=120, max_attempts=2,
+            raw, current_latency = _generate(
+                prompt, candidate_model, max_tokens=1800, usage=usage,
             )
             plan_latency += current_latency
             payload = extract_json(raw)
@@ -318,6 +426,7 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
             "selected_actions": selected,
             "certified_operations": capability["certified_operations"],
             "missing_capabilities": capability["missing_capabilities"],
+            **usage.report(),
         })
     status_counts: dict[str, int] = {}
     stratum_counts: dict[str, dict[str, Any]] = {}
@@ -363,6 +472,12 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
             "selected_actions": sum(len(row["selected_actions"]) for row in results),
             "status_counts": status_counts,
             "by_stratum": stratum_counts,
+            "llm_calls": sum(int(row.get("llm_calls") or 0) for row in results),
+            "input_tokens": sum(int(row.get("input_tokens") or 0) for row in results),
+            "output_tokens": sum(int(row.get("output_tokens") or 0) for row in results),
+            "provider_usd": round(sum(
+                float(row.get("provider_usd") or 0) for row in results
+            ), 6),
         },
         "results": results,
     }
@@ -381,6 +496,11 @@ def main() -> int:
         "--stratum", choices=("all", "certified_core", "long_tail_candidate", "composition"),
         default="all",
     )
+    parser.add_argument(
+        "--market-corpus", type=pathlib.Path,
+        help="Corpus JSONL de demandes réelles simulées, sélection uniquement.",
+    )
+    parser.add_argument("--limit", type=int, default=110)
     args = parser.parse_args()
     _load_dotenv(ROOT / ".env")
     managed = args.managed
@@ -389,9 +509,13 @@ def main() -> int:
     fallbacks = tuple(value.strip() for value in args.fallback_models.split(",")
                       if value.strip())
     models = tuple(dict.fromkeys((args.model, *fallbacks)))
-    workflows = tuple(
-        case for case in WORKFLOWS
-        if args.stratum == "all" or case.stratum == args.stratum
+    workflows = (
+        load_market_workflows(args.market_corpus, limit=args.limit)
+        if args.market_corpus is not None
+        else tuple(
+            case for case in WORKFLOWS
+            if args.stratum == "all" or case.stratum == args.stratum
+        )
     )
     report = run(models, args.candidates, managed, workflows=workflows)
     _write_private(args.output, report)
