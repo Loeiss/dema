@@ -20,6 +20,7 @@ data/managed_actions.local.json
 data/managed_action_candidates.json
 data/managed_action_catalog_sync_report.json
 data/planner_candidate_benchmark_report.json
+data/planner_candidate_benchmark_report_*.json
 data/planner_composition_benchmark_report.json
 data/planner_table_output_report.json
 data/composio_certification_fixture.json
@@ -29,6 +30,7 @@ data/managed_hidden_holdout.jsonl
 data/managed_hidden_holdout_results.jsonl
 data/managed_hidden_holdout_report.json
 data/managed_vertical_acceptance_report.json
+data/managed_vertical_acceptance_report_*.json
 data/planner_candidate_pilot_*.json
 data/managed_vertical_pilot_*.json
 # Privacy-safe operational telemetry is local runtime state, not training data.

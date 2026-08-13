@@ -66,6 +66,31 @@ journal Gmail : seuls les en-têtes nécessaires sont désormais transmis au
 runtime isolé, jamais le corps complet. Cette acceptation prouve les cinq
 verticales et leurs frontières, pas un taux général de 97–98 %.
 
+### Rejeu du 13 août 2026
+
+Les cinq verticales ont été rejouées trois fois avec les neuf connexions du
+workspace pilote disponibles. Les trois passages ont donné **15/15 cas
+réussis**, soit à chaque passage :
+
+- 19 lectures OAuth réelles réussies ;
+- 4 écritures capturées en sandbox ;
+- 0 étape en échec ;
+- 0 donnée client, sortie fournisseur ou identifiant de compte persisté dans
+  les rapports.
+
+Le benchmark de développement du planner a ensuite traité 30 demandes pour
+**0,021828 $** : 30/30 sélections de capacités valides, 6 plans compilés
+immédiatement, 14 plans encore en attente de valeurs ou de compilation, 8 cas
+nécessitant une certification et 2 sans candidat exact. Ce benchmark est un
+outil de développement authored et non un holdout : il mesure précisément les
+prochains verrous mais ne constitue pas un taux client-prêt.
+
+Les tests d'incident couvrent aussi la coupure réseau : une lecture reçoit un
+retry durable borné, une écriture non rejouable reste bloquée, et le même
+événement fournisseur conserve un run dédupliqué. Les références temporelles
+relatives sont résolues depuis l'horloge immuable du run ; une année fixe non
+demandée (par exemple 2025 pour « cette année ») est refusée avant exécution.
+
 Les événements Gmail et Slack ont des contrats Composio revus. Les triggers
 HubSpot actuellement exposés demandent en plus un `app_id` et une clé développeur ;
 ils restent donc fermés tant qu'un flux de secrets serveur dédié et audité n'est
