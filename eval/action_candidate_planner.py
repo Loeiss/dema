@@ -67,6 +67,17 @@ def _tokens(value: Any) -> frozenset[str]:
         "cree": {"create"}, "creer": {"create"}, "modifie": {"update"},
         "modifier": {"update"}, "email": {"mail", "message"},
         "courriel": {"email", "mail", "message"},
+        # Provider registries overwhelmingly describe actions in English. Keep
+        # this mapping semantic and bounded so French customer requests retrieve
+        # exact candidates instead of asking the model to guess outside its list.
+        "paiement": {"payment", "charge"}, "paiements": {"payment", "charges"},
+        "commande": {"order"}, "commandes": {"orders"},
+        "facture": {"invoice"}, "factures": {"invoices"},
+        "carte": {"card"}, "cartes": {"cards"},
+        "tableau": {"board"}, "tache": {"task"}, "taches": {"tasks"},
+        "projet": {"project"}, "projets": {"projects"},
+        "prospect": {"lead"}, "prospects": {"leads"},
+        "retard": {"overdue", "due"}, "echec": {"failed", "failure"},
     }
     for token in tuple(tokens):
         tokens.update(translations.get(token, ()))

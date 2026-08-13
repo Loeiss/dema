@@ -253,3 +253,34 @@ def test_pure_compute_detector_unlocks_only_local_transformations():
     ) is False
     assert detects_pure_compute_request("Trouve des restaurants sur le web") is False
     assert detects_pure_compute_request("Lis mes contacts HubSpot") is False
+
+
+def test_french_business_terms_retrieve_long_tail_reads():
+    rows = [
+        CandidateAction(
+            "composio", "trello", "TRELLO_GET_BOARDS_CARDS_BY_ID_BOARD", "v1",
+            "Get board cards", "read", "read_sandbox_candidate", True, True,
+            ("idBoard",),
+        ),
+        CandidateAction(
+            "composio", "stripe", "STRIPE_LIST_PAYMENT_INTENTS", "v1",
+            "List payment intents", "read", "read_sandbox_candidate", True, True, (),
+        ),
+        CandidateAction(
+            "composio", "shopify", "SHOPIFY_GET_ORDERS_WITH_FILTERS", "v1",
+            "Get orders", "read", "read_sandbox_candidate", True, True, (),
+        ),
+        CandidateAction(
+            "composio", "quickbooks", "QUICKBOOKS_LIST_INVOICES", "v1",
+            "List invoices", "read", "read_sandbox_candidate", True, True, (),
+        ),
+    ]
+    catalog = CandidateActionCatalog(rows)
+    cases = {
+        "Liste les cartes ouvertes du tableau Trello": rows[0].action,
+        "Liste les paiements Stripe récents": rows[1].action,
+        "Liste les commandes Shopify": rows[2].action,
+        "Liste les factures QuickBooks en retard": rows[3].action,
+    }
+    for request, expected_action in cases.items():
+        assert expected_action in {row.action for row in catalog.shortlist(request)}

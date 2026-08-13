@@ -286,7 +286,17 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
             request, answers, managed, provider, shortlist,
             internal_capabilities=("compute.transform",),
         )
-        if detects_pure_compute_request(request, answers):
+        # A request can contain words such as "CSV", "agrège" or "tableau"
+        # while still naming an external application (Sheets, HubSpot, Gmail…).
+        # Production already passes this guard; the benchmark must exercise the
+        # same route instead of incorrectly reducing such cases to local code.
+        requested_apps = candidates.requested_apps(
+            request, answers,
+            extra_apps=(contract.app for contract in managed.contracts(provider)),
+        )
+        if detects_pure_compute_request(
+            request, answers, external_apps_present=bool(requested_apps),
+        ):
             capability = {"covered": True, "certified_operations": [],
                           "candidate_actions": (),
                           "internal_capabilities": ["compute.transform"],
@@ -470,6 +480,7 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
             })
             continue
         status, selected, plan_latency, attempts = "invalid", [], 0.0, 0
+        deferred_status = ""
         for attempts, candidate_model in enumerate(models, 1):
             raw, current_latency = _generate(
                 prompt, candidate_model, max_tokens=1800, usage=usage,
@@ -486,14 +497,18 @@ def run(models: tuple[str, ...], candidates_path: pathlib.Path,
                 if isinstance(payload, dict) and payload.get("applicable") is False:
                     try:
                         parse_missing_values(payload)
-                        status = "capabilities_certified_needs_input"
+                        deferred_status = "capabilities_certified_needs_input"
                     except ValueError:
-                        status = "capabilities_certified_plan_pending"
-                    break
+                        deferred_status = "capabilities_certified_plan_pending"
+                    # A weaker model often asks for an identifier even when the
+                    # certified catalogue contains a list/search discovery step.
+                    # Do not terminate the cascade on that non-executable answer:
+                    # give the stronger models a chance to produce the graph.
+                    continue
             except ValueError:
                 continue
         if status == "invalid":
-            status = "capabilities_certified_plan_invalid"
+            status = deferred_status or "capabilities_certified_plan_invalid"
         results.append({
             "case_id": case_id, **case_metadata, "status": status,
             "latency_seconds": round(latency + plan_latency, 3), "attempts": attempts,
