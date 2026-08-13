@@ -55,6 +55,9 @@ class FakeProvider:
         self.calls.append(("apps", search, limit))
         return [{"app": "github", "native_app": "github", "label": "GitHub"}]
 
+    def create_api_key_account(self, workspace_id, app, secret):
+        self.calls.append(("connect_secret", workspace_id, app, secret))
+
     def list_accounts(self, workspace_id):
         self.calls.append(("list", workspace_id))
         native = "googledrive" if self.provider in {"composio", "oomol"} else "google_drive"
@@ -162,6 +165,37 @@ def test_http_boundary_rejects_provider_redirect_subdomain_attack(monkeypatch):
             "provider": "composio", "app": "gmail",
         })
         assert status == 502 and "connect_link_url" not in result
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_telegram_secret_route_is_tenant_scoped_and_never_echoes_token(monkeypatch):
+    srv = _server()
+    providers = {name: FakeProvider(name) for name in ("composio", "oomol", "pipedream")}
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_managed_auth_statuses", _statuses)
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda name: providers[name])
+    httpd, base = _serve(srv)
+    token = "123456789:" + "A" * 35
+    try:
+        status, headers, result = _post(base, "/api/integrations/connect-secret", {
+            "provider": "composio", "app": "telegram", "secret": token,
+            "workspace_id": "workspace-attacker",
+        })
+        assert status == 200 and result == {
+            "ok": True, "provider": "composio", "app": "telegram",
+        }
+        assert headers["Cache-Control"] == "no-store"
+        assert providers["composio"].calls[-1] == (
+            "connect_secret", "workspace-a", "telegram", token,
+        )
+        assert token not in str(result)
+
+        status, _headers, result = _post(base, "/api/integrations/connect-secret", {
+            "provider": "composio", "app": "gmail", "secret": token,
+        })
+        assert status == 400 and "secret" not in str(result).lower()
     finally:
         httpd.shutdown()
         httpd.server_close()

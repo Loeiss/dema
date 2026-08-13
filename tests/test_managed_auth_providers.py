@@ -48,7 +48,8 @@ class ComposioTransport:
         self.calls.append((method, url, dict(headers), payload, timeout))
         if method == "GET" and "/toolkits?" in url:
             return 200, {"items": [
-                {"slug": "github", "name": "GitHub", "auth_schemes": ["oauth2"]},
+                {"slug": "github", "name": "GitHub", "auth_schemes": ["oauth2"],
+                 "composio_managed_auth_schemes": ["OAUTH2"]},
                 {"slug": "custom_app", "name": "Custom App", "auth_schemes": ["api_key"]},
                 {"slug": "bad slug", "name": "Bad", "auth_schemes": ["oauth2"]},
             ]}
@@ -108,11 +109,66 @@ def test_composio_long_tail_apps_are_discoverable_but_only_exact_toolkit_connect
     transport = ComposioTransport()
     provider = ComposioProvider.from_env(_composio_env(), transport=transport)
     assert provider.list_apps("git") == [
-        {"app": "github", "native_app": "github", "label": "GitHub"},
-        {"app": "custom_app", "native_app": "custom_app", "label": "Custom App"},
+        {"app": "github", "native_app": "github", "label": "GitHub", "auth_mode": "oauth"},
+        {"app": "custom_app", "native_app": "custom_app", "label": "Custom App", "auth_mode": "unavailable"},
     ]
     provider.create_connect_link("workspace-a", "github")
     assert any("/toolkits/github" in call[1] for call in transport.calls)
+
+
+def test_composio_telegram_uses_validated_bot_token_without_returning_it():
+    token = "123456789:" + "A" * 35
+
+    class TelegramTransport:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, method, url, headers, body, timeout):
+            payload = json.loads(body) if body else None
+            self.calls.append((method, url, payload))
+            if method == "GET" and "/toolkits/telegram" in url:
+                return 200, {"slug": "telegram"}
+            if method == "GET" and "/connected_accounts?" in url:
+                return 200, {"items": []}
+            if method == "GET" and "/auth_configs?" in url:
+                return 200, {"items": []}
+            if method == "POST" and url.endswith("/api/v3/auth_configs"):
+                assert payload["auth_config"] == {
+                    "type": "use_custom_auth", "authScheme": "API_KEY",
+                    "name": "Fluxo Telegram Bot", "credentials": {},
+                }
+                return 201, {"auth_config": {"id": "ac_telegram"}}
+            if method == "POST" and url.endswith("/api/v3/connected_accounts"):
+                assert payload["connection"]["state"]["val"]["generic_api_key"] == token
+                return 201, {"id": "ca_telegram"}
+            raise AssertionError(f"unexpected Telegram call {method} {url}")
+
+    validated = []
+    transport = TelegramTransport()
+    provider = ComposioProvider.from_env(
+        _composio_env(), transport=transport,
+        telegram_validator=lambda value, timeout: validated.append((value, timeout)) or {"valid": True},
+    )
+    assert provider.create_api_key_account("workspace-a", "telegram", token) is None
+    assert validated == [(token, 20.0)]
+    assert token not in repr(provider)
+
+
+def test_composio_telegram_catalog_exposes_token_help_not_a_fake_oauth():
+    class TelegramCatalog:
+        def __call__(self, method, url, headers, body, timeout):
+            assert method == "GET" and "/toolkits?" in url
+            return 200, {"items": [{
+                "slug": "telegram", "name": "Telegram", "auth_schemes": ["API_KEY"],
+                "composio_managed_auth_schemes": [],
+            }]}
+
+    provider = ComposioProvider.from_env(_composio_env(), transport=TelegramCatalog())
+    assert provider.list_apps("telegram") == [{
+        "app": "telegram", "native_app": "telegram", "label": "Telegram",
+        "auth_mode": "token", "credential_label": "Jeton du bot Telegram",
+        "credential_help": "Créez ou copiez ce jeton auprès de @BotFather.",
+    }]
 
 
 def test_composio_status_and_connect_link_never_expose_or_accept_secrets_hosts():

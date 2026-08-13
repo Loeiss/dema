@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import os
+import re
 import ssl
 import threading
 from typing import Any, Callable, Mapping, Sequence
@@ -28,6 +29,9 @@ from .managed_auth import canonical_from_provider, composio_app, provider_app
 API_ORIGIN = "https://backend.composio.dev"
 MAX_RESPONSE_BYTES = 2_000_000
 Transport = Callable[[str, str, Mapping[str, str], bytes | None, float], tuple[int, Any]]
+SecretValidator = Callable[[str, float], Mapping[str, Any]]
+
+_TELEGRAM_TOKEN_RE = re.compile(r"^[1-9][0-9]{4,19}:[A-Za-z0-9_-]{20,200}$")
 
 
 class ComposioConfigurationError(RuntimeError):
@@ -133,6 +137,44 @@ def _transport(method: str, url: str, headers: Mapping[str, str], body: bytes | 
         raise ComposioAPIError("network") from None
 
 
+def _validate_telegram_token(token: str, timeout: float) -> Mapping[str, Any]:
+    """Validate a BotFather token without persisting or reflecting it.
+
+    Telegram necessarily places the bot token in the API path.  The request is
+    made directly over verified TLS, without redirects, and neither the URL nor
+    Telegram's response is ever logged or returned to the browser.
+    """
+    if not _TELEGRAM_TOKEN_RE.fullmatch(token):
+        raise ComposioAPIError("invalid_credentials", 400)
+    try:
+        import certifi
+        context = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        context = ssl.create_default_context()
+    request = Request(
+        f"https://api.telegram.org/bot{token}/getMe",
+        data=b"",
+        method="POST",
+        headers={"Accept": "application/json"},
+    )
+    opener = build_opener(_NoRedirect(), HTTPSHandler(context=context))
+    try:
+        with opener.open(request, timeout=timeout) as response:  # nosec B310: pinned HTTPS host
+            raw = response.read(100_001)
+            if len(raw) > 100_000:
+                raise ComposioAPIError("invalid_credentials", 400)
+            payload = json.loads(raw or b"{}")
+    except HTTPError as exc:
+        raise ComposioAPIError("invalid_credentials", int(exc.code)) from None
+    except (URLError, TimeoutError, OSError, json.JSONDecodeError):
+        raise ComposioAPIError("network") from None
+    result = payload.get("result") if isinstance(payload, Mapping) else None
+    if payload.get("ok") is not True or not isinstance(result, Mapping) \
+            or not isinstance(result.get("id"), int) or result.get("is_bot") is not True:
+        raise ComposioAPIError("invalid_credentials", 400)
+    return {"valid": True}
+
+
 def _external_user_id(workspace_id: str) -> str:
     value = str(workspace_id or "").strip()
     if not value or len(value) > 200:
@@ -158,7 +200,8 @@ class ComposioProvider:
     """Small REST client for the documented v3.1 Managed Auth lifecycle."""
 
     def __init__(self, config: ComposioConfig, *, transport: Transport | None = None,
-                 timeout: float = 20.0, catalog: ManagedActionCatalog | None = None):
+                 timeout: float = 20.0, catalog: ManagedActionCatalog | None = None,
+                 telegram_validator: SecretValidator | None = None):
         self.config = config
         self._transport = transport or _transport
         self._timeout = timeout
@@ -166,6 +209,7 @@ class ComposioProvider:
         self._auth_config_lock = threading.Lock()
         self._catalog = catalog or ManagedActionCatalog()
         self._catalog_lock = threading.RLock()
+        self._telegram_validator = telegram_validator or _validate_telegram_token
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, **kwargs: Any) -> "ComposioProvider":
@@ -261,7 +305,7 @@ class ComposioProvider:
             return config_id
 
     def list_apps(self, search: str = "", *, limit: int = 50) -> list[dict[str, str]]:
-        """Return a small secret-free page of OAuth-capable native toolkits."""
+        """Return a small secret-free page with the correct connection method."""
         query = str(search or "").strip()[:120]
         page_size = max(1, min(int(limit), 100))
         response = self._request("GET", "/api/v3.1/toolkits", query={
@@ -280,13 +324,29 @@ class ComposioProvider:
             except ValueError:
                 continue
             schemes = {str(value).lower() for value in (row.get("auth_schemes") or [])}
+            managed_schemes = {
+                str(value).lower()
+                for value in (row.get("composio_managed_auth_schemes") or [])
+            }
             if schemes and not schemes.intersection({"oauth2", "oauth_2", "api_key", "bearer_token", "basic"}):
                 continue
-            result.append({
+            auth_mode = (
+                "token" if slug == "telegram"
+                else "oauth" if managed_schemes or schemes.intersection({"oauth2", "oauth_2"})
+                else "unavailable"
+            )
+            item = {
                 "app": canonical_from_provider("composio", slug) or slug,
                 "native_app": slug,
                 "label": str(row.get("name") or slug.replace("_", " ").title())[:160],
-            })
+                "auth_mode": auth_mode,
+            }
+            if auth_mode == "token":
+                item.update({
+                    "credential_label": "Jeton du bot Telegram",
+                    "credential_help": "Créez ou copiez ce jeton auprès de @BotFather.",
+                })
+            result.append(item)
         return result
 
     def require_app(self, app: str) -> str:
@@ -307,6 +367,86 @@ class ComposioProvider:
             "callback_url": f"{self.config.public_base_url}/profil.html?integration=connected&vault=composio",
         })
         return _safe_link(response.get("redirect_url") if isinstance(response, Mapping) else None)
+
+    def _custom_api_key_auth_config(self, native_app: str) -> str:
+        """Create/reuse a server-owned empty API-key config for one reviewed app."""
+        cache_key = f"custom-api-key:{native_app}"
+        cached = self._auth_configs.get(cache_key)
+        if cached:
+            return cached
+        with self._auth_config_lock:
+            cached = self._auth_configs.get(cache_key)
+            if cached:
+                return cached
+            response = self._request("GET", "/api/v3.1/auth_configs", query={
+                "toolkit_slug": native_app, "is_composio_managed": "false", "limit": 50,
+            })
+            rows = response.get("items") if isinstance(response, Mapping) else None
+            candidates: list[str] = []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, Mapping):
+                    continue
+                toolkit = row.get("toolkit") if isinstance(row.get("toolkit"), Mapping) else {}
+                name = str(row.get("name") or "")
+                if (
+                    str(toolkit.get("slug") or "") == native_app
+                    and row.get("is_composio_managed") is False
+                    and str(row.get("auth_scheme") or row.get("authScheme") or "").upper() == "API_KEY"
+                    and name == "Fluxo Telegram Bot"
+                    and str(row.get("status") or "ENABLED").upper() == "ENABLED"
+                    and str(row.get("id") or "")
+                ):
+                    candidates.append(str(row["id"]))
+            if len(candidates) > 1:
+                raise ComposioAPIError("ambiguous_auth_config")
+            if candidates:
+                config_id = candidates[0]
+            else:
+                created = self._request("POST", "/api/v3/auth_configs", payload={
+                    "toolkit": {"slug": native_app},
+                    "auth_config": {
+                        "type": "use_custom_auth", "authScheme": "API_KEY",
+                        "name": "Fluxo Telegram Bot", "credentials": {},
+                    },
+                })
+                auth_config = created.get("auth_config") if isinstance(created, Mapping) else None
+                config_id = str(auth_config.get("id") or "") if isinstance(auth_config, Mapping) else ""
+            if not config_id or len(config_id) > 240:
+                raise ComposioAPIError("invalid_auth_config")
+            self._auth_configs[cache_key] = config_id
+            return config_id
+
+    def create_api_key_account(self, workspace_id: str, app: str, secret: str) -> None:
+        """Connect Telegram via BotFather while keeping the token out of Fluxo storage."""
+        native = self.require_app(app)
+        if native != "telegram":
+            raise ValueError("cette application nécessite sa fenêtre d’autorisation")
+        token = str(secret or "").strip()
+        if not _TELEGRAM_TOKEN_RE.fullmatch(token):
+            raise ValueError("format du jeton Telegram invalide")
+        healthy = [row for row in self.list_accounts(workspace_id, native)
+                   if row.get("healthy") is True]
+        if healthy:
+            raise ValueError("Telegram est déjà connecté dans cet espace")
+        self._telegram_validator(token, self._timeout)
+        config_id = self._custom_api_key_auth_config(native)
+        response = self._request("POST", "/api/v3/connected_accounts", payload={
+            "auth_config": {"id": config_id},
+            "connection": {
+                "user_id": _external_user_id(workspace_id),
+                "state": {
+                    "authScheme": "API_KEY",
+                    "val": {"status": "ACTIVE", "generic_api_key": token},
+                },
+            },
+            "validate_credentials": True,
+        })
+        account = response.get("connected_account") if isinstance(response, Mapping) else None
+        if not isinstance(account, Mapping):
+            account = response if isinstance(response, Mapping) else {}
+        account_id = str(account.get("id") or "")
+        if not account_id or len(account_id) > 240:
+            raise ComposioAPIError("invalid_account_response")
 
     def list_accounts(self, workspace_id: str, app: str | None = None) -> list[dict[str, Any]]:
         user_id = _external_user_id(workspace_id)

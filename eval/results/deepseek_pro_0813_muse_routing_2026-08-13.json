@@ -1,0 +1,452 @@
+[
+ {
+  "role": "generation",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "routing_review",
+  "avg": 75,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 373,
+   "output": 6321,
+   "reasoning": 0
+  },
+  "usd": 0.001134,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 142.6,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 4.6
+   },
+   {
+    "task": "moyen",
+    "score": 54,
+    "note": "1 défaut(s) prod haut",
+    "secs": 59.7
+   },
+   {
+    "task": "gros",
+    "score": 85,
+    "note": "propre",
+    "secs": 78.3
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "profile": "routing_review",
+  "avg": 58,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 373,
+   "output": 9375,
+   "reasoning": 0
+  },
+  "usd": 0.033274,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 91.7,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 10.3
+   },
+   {
+    "task": "moyen",
+    "score": 30,
+    "note": "7 défaut(s) prod haut",
+    "secs": 45.9
+   },
+   {
+    "task": "gros",
+    "score": 60,
+    "note": "propre",
+    "secs": 35.5
+   }
+  ]
+ },
+ {
+  "role": "generation",
+  "model": "meta/muse-spark-1.2",
+  "profile": "routing_review",
+  "avg": 75,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 348,
+   "output": 13949,
+   "reasoning": 7308
+  },
+  "usd": 0.05968,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 76.1,
+  "cells": [
+   {
+    "task": "simple",
+    "score": 85,
+    "note": "propre",
+    "secs": 17.6
+   },
+   {
+    "task": "moyen",
+    "score": 85,
+    "note": "propre",
+    "secs": 26.0
+   },
+   {
+    "task": "gros",
+    "score": 54,
+    "note": "1 défaut(s) prod haut",
+    "secs": 32.5
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "routing_review",
+  "avg": 100,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 281,
+   "output": 422,
+   "reasoning": 0
+  },
+  "usd": 0.000133,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 20.1,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 3.6
+   },
+   {
+    "task": "agregateur",
+    "score": 100,
+    "note": "exécute et produit 1 item(s)",
+    "secs": 15.6
+   },
+   {
+    "task": "dedup",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 0.9
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "profile": "routing_review",
+  "avg": 73,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 280,
+   "output": 392,
+   "reasoning": 0
+  },
+  "usd": 0.001851,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 13.0,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 1 item(s)",
+    "secs": 4.9
+   },
+   {
+    "task": "agregateur",
+    "score": 100,
+    "note": "exécute et produit 1 item(s)",
+    "secs": 4.0
+   },
+   {
+    "task": "dedup",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 4.1
+   }
+  ]
+ },
+ {
+  "role": "code",
+  "model": "meta/muse-spark-1.2",
+  "profile": "routing_review",
+  "avg": 47,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 271,
+   "output": 3289,
+   "reasoning": 2791
+  },
+  "usd": 0.014317,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 19.4,
+  "cells": [
+   {
+    "task": "parser_llm",
+    "score": 100,
+    "note": "exécute et produit 3 item(s)",
+    "secs": 6.4
+   },
+   {
+    "task": "agregateur",
+    "score": 20,
+    "note": "crash: all is not iterable",
+    "secs": 8.4
+   },
+   {
+    "task": "dedup",
+    "score": 20,
+    "note": "crash: items is not defined",
+    "secs": 4.6
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "routing_review",
+  "avg": 87,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 184,
+   "output": 1198,
+   "reasoning": 0
+  },
+  "usd": 0.000232,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 35.5,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 87,
+    "note": "17 lignes de contrat",
+    "secs": 35.5
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "profile": "routing_review",
+  "avg": 100,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 184,
+   "output": 1125,
+   "reasoning": 0
+  },
+  "usd": 0.004235,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 17.2,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 100,
+    "note": "15 lignes de contrat",
+    "secs": 17.2
+   }
+  ]
+ },
+ {
+  "role": "plan",
+  "model": "meta/muse-spark-1.2",
+  "profile": "routing_review",
+  "avg": 100,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 174,
+   "output": 2636,
+   "reasoning": 1162
+  },
+  "usd": 0.011421,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 15.5,
+  "cells": [
+   {
+    "task": "mega",
+    "score": 100,
+    "note": "16 lignes de contrat",
+    "secs": 15.5
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "routing_review",
+  "avg": 50,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 215,
+   "output": 16,
+   "reasoning": 0
+  },
+  "usd": 2.7e-05,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 3.7,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: <MANQUE>.",
+    "secs": 2.7
+   },
+   {
+    "task": "complet",
+    "score": 0,
+    "note": "CREUX: <MANQUE>.",
+    "secs": 1.0
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "profile": "routing_review",
+  "avg": 100,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 215,
+   "output": 17,
+   "reasoning": 0
+  },
+  "usd": 0.000433,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 6.8,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: COMMANDE #, TRANSPORTEUR, STATUT:",
+    "secs": 3.7
+   },
+   {
+    "task": "complet",
+    "score": 100,
+    "note": "COMPLET",
+    "secs": 3.1
+   }
+  ]
+ },
+ {
+  "role": "judge",
+  "model": "meta/muse-spark-1.2",
+  "profile": "routing_review",
+  "avg": 50,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 206,
+   "output": 1677,
+   "reasoning": 1614
+  },
+  "usd": 0.007385,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 12.5,
+  "cells": [
+   {
+    "task": "creux",
+    "score": 100,
+    "note": "CREUX: COMMANDE # VIDE, TRANSPORTEUR VID",
+    "secs": 4.9
+   },
+   {
+    "task": "complet",
+    "score": 0,
+    "note": "CREUX: 3 TITRES SEULS SANS LIENS CLIQUAB",
+    "secs": 7.6
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "profile": "routing_review",
+  "avg": 100,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 84,
+   "output": 492,
+   "reasoning": 0
+  },
+  "usd": 0.00017,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 7.8,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "6 questions propres",
+    "secs": 7.8
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "profile": "routing_review",
+  "avg": 100,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 84,
+   "output": 506,
+   "reasoning": 0
+  },
+  "usd": 0.001907,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 8.9,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "5 questions propres",
+    "secs": 8.9
+   }
+  ]
+ },
+ {
+  "role": "questions",
+  "model": "meta/muse-spark-1.2",
+  "profile": "routing_review",
+  "avg": 100,
+  "reasoning_effort": null,
+  "tokens": {
+   "input": 78,
+   "output": 1218,
+   "reasoning": 941
+  },
+  "usd": 0.005274,
+  "price_source": "openrouter-live",
+  "cost_source": "provider-usage",
+  "secs": 8.7,
+  "cells": [
+   {
+    "task": "factures",
+    "score": 100,
+    "note": "5 questions propres",
+    "secs": 8.7
+   }
+  ]
+ }
+]

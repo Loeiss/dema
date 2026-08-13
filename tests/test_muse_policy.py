@@ -16,6 +16,7 @@ import server  # noqa: E402
 
 def test_deepseek_production_checkpoint_is_pinned_to_0731():
     assert server.FLASH == "deepseek/deepseek-v4-flash-0731"
+    assert server.DSPRO == "deepseek/deepseek-v4-pro-0813"
     assert server.BUILD_LADDER[:2] == [server.FLASH, server.FLASH]
 
 
@@ -131,13 +132,15 @@ def test_muse_policy_does_not_change_full_graph_ladder():
 
 
 def test_muse_policy_routes_only_proven_specialist_roles():
-    for role in ("plan", "code_repair", "config_repair", "critic"):
-        assert server._role_model("muse_roles_v1", role, server.FLASH) == server.MUSE
+    assert server._role_model("muse_roles_v1", "config_repair", server.FLASH) == server.MUSE
+    assert server._role_model("muse_roles_v1", "code_repair", server.DSPRO) == server.FLASH
+    assert server._role_model("muse_roles_v1", "critic", server.FLASH) == server.DSPRO
+    assert server._role_model("muse_roles_v1", "plan", server.FLASH, "hard") == server.DSPRO
     assert server._role_model("muse_roles_v1", "full_generation", server.FLASH) == server.FLASH
-    assert server._role_model("current", "plan", server.FLASH) == server.FLASH
+    assert server._role_model("current", "plan", server.FLASH, "medium") == server.FLASH
 
 
-def test_code_gap_uses_muse_only_under_experimental_policy(monkeypatch):
+def test_code_gap_uses_flash_after_role_benchmark(monkeypatch):
     calls: list[str] = []
 
     def fake_gen(_prompt, model, **_kwargs):
@@ -162,4 +165,4 @@ def test_code_gap_uses_muse_only_under_experimental_policy(monkeypatch):
         role_policy="muse_roles_v1",
     )
     assert (filled, changed) == (1, True)
-    assert calls == [server.MUSE]
+    assert calls == [server.FLASH]

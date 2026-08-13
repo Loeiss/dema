@@ -64,10 +64,12 @@ def _write_results(out_path: str, results: list[dict]) -> None:
 # USD / million tokens (entrée, sortie).  Snapshot is intentionally only a
 # fallback: OpenRouter prices and routes change, so a paid run fetches the
 # official public model catalogue once at its start and records its source.
-# Snapshot refreshed from https://openrouter.ai/api/v1/models on 26/07/2026.
+# Snapshot refreshed from https://openrouter.ai/api/v1/models on 13/08/2026.
 PRICES = {
-    "deepseek/deepseek-v4-flash-0731": (0.09, 0.18),
+    "deepseek/deepseek-v4-flash-0731": (0.08, 0.18),
+    "deepseek/deepseek-v4-pro-0813": (0.435, 0.87),
     "meta/muse-spark-1.2": (1.25, 4.25),
+    "meta/muse-glimmer-30b": (0.35, 1.50),
     "muse-spark-1.2-contributor": (0.10, 0.20),
     "openai/gpt-5.6-luna": (0.10, 0.60),
     "openai/gpt-5.6-terra": (1.00, 6.00),
@@ -78,7 +80,10 @@ PRICES = {
     "moonshotai/kimi-k3": (3.00, 15.00),
     "anthropic/claude-sonnet-5": (2.00, 10.00),
     "anthropic/claude-opus-4.8": (5.00, 25.00),
-    "deepseek/deepseek-v4-pro": (0.435, 0.87),
+    # The moving alias became substantially more expensive. Production must
+    # use the immutable 0813 checkpoint above; the alias remains here only so
+    # historical benchmark files are costed honestly.
+    "deepseek/deepseek-v4-pro": (1.168, 2.336),
     "poolside/laguna-xs-2.1": (0.06, 0.12),
     "mistralai/devstral-2512": (0.40, 2.00),
     "z-ai/glm-5.2": (0.6692, 2.1032),
@@ -139,9 +144,9 @@ def load_live_prices(timeout: int = 12) -> tuple[dict[str, tuple[float, float]],
 # quels modèles concourent par rôle (les chers seulement là où ils visent)
 CANDIDATES = {
     "generation": ["deepseek/deepseek-v4-flash-0731", "minimax/minimax-m3",
-               "deepseek/deepseek-v4-pro", "poolside/laguna-xs-2.1",
+               "deepseek/deepseek-v4-pro-0813", "poolside/laguna-xs-2.1",
                "mistralai/devstral-2512", "z-ai/glm-5.2", "qwen/qwen3.7-max"],   # k2.7-code: écarté (contenus vides mesurés)
-    "code": ["deepseek/deepseek-v4-flash-0731", "deepseek/deepseek-v4-pro",
+    "code": ["deepseek/deepseek-v4-flash-0731", "deepseek/deepseek-v4-pro-0813",
          "poolside/laguna-xs-2.1", "mistralai/devstral-2512", "z-ai/glm-5.2", "qwen/qwen3.7-max"],
     "plan": ["deepseek/deepseek-v4-flash-0731", "moonshotai/kimi-k2.5",
              "moonshotai/kimi-k3", "anthropic/claude-sonnet-5"],
@@ -195,6 +200,7 @@ EFFICIENCY_CANDIDATES = {
 MUSE_CANDIDATES = {
     role: [
         "deepseek/deepseek-v4-flash-0731",
+        "deepseek/deepseek-v4-pro-0813",
         "meta/muse-spark-1.2",
         "anthropic/claude-sonnet-5",
     ]

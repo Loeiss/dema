@@ -258,6 +258,7 @@ _INTEGRATION_RATE_LOG: dict[tuple[str, str], list[float]] = {}
 _INTEGRATION_RATE_LOCK = threading.Lock()
 _INTEGRATION_LIMITS = {
     "connect": (20, 3600, 300),
+    "connect_secret": (10, 3600, 100),
     "accounts": (300, 3600, 3000),
     "disconnect": (30, 3600, 300),
 }
@@ -1652,7 +1653,10 @@ GPT56_SOL = "openai/gpt-5.6-sol"
 K27_CODE = "moonshotai/kimi-k2.7-code"
 K25 = "moonshotai/kimi-k2.5"
 GLM = "z-ai/glm-5.2"
-DSPRO = "deepseek/deepseek-v4-pro"  # banc: 100/100 role code en 11s/0,1c   # banc final: 85/100 generation en 145s (K2.5=85 en 24min)   # BANC INTERNE 17/07 : 85/100 sur les 3
+# Immutable checkpoint: the moving ``deepseek-v4-pro`` alias became much more
+# expensive. Our 13/08 role bench promotes 0813 only for planning/critique; it
+# lost to Flash on full generation and executable Code nodes.
+DSPRO = "deepseek/deepseek-v4-pro-0813"
 # épreuves de génération (y compris la grosse), 0,04 € — K2.7-Code rend des
 # contenus vides par OpenRouter (vu banc + build réel) : écarté de la génération.
 KIMI_K3 = "moonshotai/kimi-k3"
@@ -1731,19 +1735,23 @@ def _build_ladder(big: bool, campaign: bool, policy: str = "current",
 def _role_model(policy: str, role: str, default: str,
                 difficulty: str = "medium") -> str:
     """Select an experimental specialist without changing full-graph generation."""
-    if policy == "muse_roles_v1" and role in {
-        "plan", "code_repair", "config_repair", "critic",
-    }:
+    # These three role results are strong enough to apply to every policy. They
+    # change only bounded micro-calls, never the full generation ladder.
+    if role == "code_repair":
+        return FLASH
+    if role == "critic":
+        return DSPRO
+    if role == "plan" and difficulty == "hard":
+        return DSPRO
+    if policy == "muse_roles_v1" and role == "config_repair":
         return MUSE
     if policy in _ADAPTIVE_POLICIES:
-        # Les micro-rôles ne justifient pas Terra/Sol : Luna medium a fait 100 au
-        # code et au juge, 94 au plan. Sur plan difficile Muse garde le même 94,
-        # mais termine nettement plus vite sous le plafond interactif de 45 s.
-        if role == "plan" and difficulty == "hard":
-            return MUSE
+        # Bench role-level 13/08: Flash wins executable Code (100), Pro 0813
+        # wins judge (100) and ties Muse on hard planning (100). Muse remains a
+        # deliberately different fallback for hard plans; never full generation.
         if role == "assembly":
             return FLASH
-        if role in {"plan", "code_repair", "config_repair", "critic"}:
+        if role in {"plan", "config_repair"}:
             return GPT56_LUNA
     return default
 
@@ -1752,9 +1760,9 @@ def _managed_planner_models(request_text: str) -> tuple[str, ...]:
     """Return a short quality ladder for small structured planning responses."""
     tier = assess_workflow_difficulty(request_text).get("tier")
     if tier == "hard":
-        return (GPT56_TERRA, FLASH, GPT56_LUNA)
+        return (DSPRO, MUSE, FLASH)
     if tier == "medium":
-        return (FLASH, GPT56_LUNA, GPT56_TERRA)
+        return (FLASH, DSPRO, GPT56_LUNA)
     return (FLASH, GPT56_LUNA)
 
 
@@ -10725,9 +10733,17 @@ class H(BaseHTTPRequestHandler):
                     }, headers={"Cache-Control": "no-store"})
                     return
                 try:
-                    apps = _managed_auth_provider(provider_id).list_apps(
-                        str(body.get("search") or ""), limit=50,
-                    )
+                    provider = _managed_auth_provider(provider_id)
+                    search = str(body.get("search") or "")
+                    apps = provider.list_apps(search, limit=50)
+                    # Telegram uses a BotFather token rather than OAuth and is
+                    # not always present in Composio's usage-ranked first page.
+                    # Keep it visible without making the customer guess its name.
+                    if not search.strip() and not any(
+                        str(item.get("native_app") or item.get("app")) == "telegram"
+                        for item in apps if isinstance(item, dict)
+                    ):
+                        apps.extend(provider.list_apps("telegram", limit=10))
                 except Exception:
                     self._send({"error": "catalogue d’applications indisponible"}, code=502,
                                headers={"Cache-Control": "no-store"})
@@ -10767,6 +10783,42 @@ class H(BaseHTTPRequestHandler):
                                code=502, headers={"Cache-Control": "no-store"})
                     return
                 self._send({"connect_link_url": link, "provider": provider_id},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/connect-secret":
+                try:
+                    provider_id = provider_name(body.get("provider"))
+                    app = composio_app(body.get("app"))
+                except ValueError as exc:
+                    self._send({"error": str(exc)}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                if provider_id != "composio" or app != "telegram":
+                    self._send({"error": "connexion par jeton non disponible pour cette application"},
+                               code=400, headers={"Cache-Control": "no-store"})
+                    return
+                if not _integration_rate_check(session["workspace_id"], "connect_secret"):
+                    self._send({"error": "trop de tentatives de connexion, réessayez plus tard"},
+                               code=429, headers={"Cache-Control": "no-store"})
+                    return
+                status = next(item for item in _managed_auth_statuses()
+                              if item["provider"] == provider_id)
+                if status.get("ready") is not True:
+                    self._send({"error": "ce coffre d’intégrations n’est pas configuré"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    _managed_auth_provider(provider_id).create_api_key_account(
+                        session["workspace_id"], app, str(body.get("secret") or ""),
+                    )
+                except ValueError as exc:
+                    self._send({"error": str(exc)}, code=400,
+                               headers={"Cache-Control": "no-store"})
+                    return
+                except Exception:  # noqa: BLE001 - never reflect provider/token data
+                    self._send({"error": "le jeton Telegram n’a pas pu être vérifié"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "provider": provider_id, "app": app},
                            headers={"Cache-Control": "no-store"})
             elif p == "/api/integrations/accounts":
                 try:
@@ -11410,10 +11462,11 @@ class H(BaseHTTPRequestHandler):
                 self._send({"nights": sb, "skeletons": nsk, "fragments": nfrag,
                             "certification": cert})
             elif p == "/api/questions":
-                # Demande complexe -> modèle plus solide (Flash sous-questionne, Léo
-                # 23/07) ; demande simple -> Flash (rapide, pas cher).
+                # Bench 13/08: Flash, Pro 0813 and Muse all score 100 here.
+                # Keep Flash for both simple and deep intake; complexity is handled
+                # by the deterministic resource-question pass below.
                 def _questions_response():
-                    _qm = SONNET if wants_deep_questions(body.get("ask", "")) else FLASH
+                    _qm = FLASH
                     raw = _gen_capped(Q_JSON_PROMPT.format(ask=_ctx(body)), _qm, cap=90)
                     arr = extract_json_array(raw)
                     arr = ensure_resource_questions(_ctx(body), arr)

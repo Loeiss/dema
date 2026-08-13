@@ -1820,4 +1820,4 @@ def test_question_calibration_and_free_text():
     # 4) côté serveur : le build injecte la même règle et /api/questions route le modèle
     src = (HERE / "site" / "server.py").read_text(encoding="utf-8")
     assert "f\"({FREE_TEXT_RULE})\\n\\n\"" in src              # build honore le champ libre
-    assert "wants_deep_questions" in src and "SONNET if wants_deep_questions" in src
+    assert "wants_deep_questions" in src and "_qm = FLASH" in src

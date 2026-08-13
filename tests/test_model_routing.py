@@ -193,16 +193,21 @@ def test_adaptive_v2_is_quality_stratified_without_anthropic():
 
 def test_adaptive_policy_routes_micro_roles_by_measured_strength():
     for policy in ("adaptive_v1", "adaptive_v2"):
-        for role in ("code_repair", "config_repair", "critic"):
-            assert server._role_model(
-                policy, role, server.FLASH, "hard"
-            ) == server.GPT56_LUNA
+        assert server._role_model(
+            policy, "code_repair", server.FLASH, "hard"
+        ) == server.FLASH
+        assert server._role_model(
+            policy, "config_repair", server.FLASH, "hard"
+        ) == server.GPT56_LUNA
+        assert server._role_model(
+            policy, "critic", server.FLASH, "hard"
+        ) == server.DSPRO
         assert server._role_model(
             policy, "plan", server.FLASH, "simple"
         ) == server.GPT56_LUNA
         assert server._role_model(
             policy, "plan", server.FLASH, "hard"
-        ) == server.MUSE
+        ) == server.DSPRO
         assert server._role_model(
             policy, "assembly", server.GPT56_TERRA, "hard"
         ) == server.FLASH

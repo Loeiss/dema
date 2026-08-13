@@ -49,11 +49,14 @@ def test_efficiency_profile_uses_paid_recent_candidates_with_price_fallbacks():
 def test_muse_profile_compares_openrouter_muse_with_deepseek_and_sonnet():
     expected = [
         "deepseek/deepseek-v4-flash-0731",
+        "deepseek/deepseek-v4-pro-0813",
         "meta/muse-spark-1.2",
         "anthropic/claude-sonnet-5",
     ]
     assert all(models == expected for models in model_bench.MUSE_CANDIDATES.values())
-    assert model_bench.PRICES["deepseek/deepseek-v4-flash-0731"] == (0.09, 0.18)
+    assert model_bench.PRICES["deepseek/deepseek-v4-flash-0731"] == (0.08, 0.18)
+    assert model_bench.PRICES["deepseek/deepseek-v4-pro-0813"] == (0.435, 0.87)
+    assert model_bench.PRICES["deepseek/deepseek-v4-pro"] == (1.168, 2.336)
     assert model_bench.PRICES["meta/muse-spark-1.2"] == (1.25, 4.25)
 
 
