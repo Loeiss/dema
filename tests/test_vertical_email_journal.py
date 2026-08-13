@@ -13,8 +13,8 @@ sys.path.insert(0, str(ROOT / "site"))
 from eval.managed_action_catalog import ManagedActionCatalog  # noqa: E402
 from eval.managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # noqa: E402
 from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
+from eval.fluxo_primitives import execute_instant_primitive  # noqa: E402
 from eval.vertical_email_journal import (EXTRACT_MESSAGE_IDS_SOURCE,  # noqa: E402
-                                         NORMALIZE_MESSAGES_SOURCE,
                                          RESOLVE_SPREADSHEET_SOURCE,
                                          build_email_journal_plan,
                                          detects_email_journal_vertical,
@@ -82,8 +82,7 @@ class Code:
     def effect_for_code(self, runtime, version): return "read"
     def execute_code(self, workspace, runtime, version, source, inputs):
         assert source in {
-            EXTRACT_MESSAGE_IDS_SOURCE.strip(), NORMALIZE_MESSAGES_SOURCE.strip(),
-            RESOLVE_SPREADSHEET_SOURCE.strip(),
+            EXTRACT_MESSAGE_IDS_SOURCE.strip(), RESOLVE_SPREADSHEET_SOURCE.strip(),
         }
         result = subprocess.run(
             [sys.executable, "-I", "-c", source], input=json.dumps(dict(inputs)),
@@ -104,6 +103,8 @@ def test_recipe_is_a_fixed_seven_step_foreach_graph(tmp_path):
     ]
     assert automation.steps[2].foreach["max_items"] == 100
     assert automation.steps[2].inputs["format"] == "metadata"
+    assert automation.steps[3].kind.value == "control"
+    assert automation.steps[3].operation == "data.gmail_journal_rows"
     assert automation.steps[6].inputs["rows"]["$ref"]["path"] == ("sheet_rows",)
     assert automation.steps[6].inputs["spreadsheetId"]["$ref"]["step"] == "resolve_spreadsheet"
 
@@ -124,9 +125,8 @@ def test_sandbox_reads_each_message_and_captures_sheet_write(tmp_path):
         "gmail.list_messages", "google_drive.find_files",
         "gmail.fetch_message", "gmail.fetch_message",
     ]
-    normalized = Code().execute_code(
-        "workspace-a", "python", "1.0.0", NORMALIZE_MESSAGES_SOURCE.strip(),
-        {"messages": [Provider().execute_action(
+    normalized = execute_instant_primitive(
+        "data.gmail_journal_rows", {"messages": [Provider().execute_action(
             "workspace-a", "gmail.fetch_message", "1", "gmail-owned",
             {"message_id": "m1"},
         )]},

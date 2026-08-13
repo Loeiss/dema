@@ -319,7 +319,8 @@ class AutomationStep:
         else:
             operation = _identifier(self.operation, "step.operation")
             if operation not in {
-                "data.aggregate", "data.filter", "data.paginate", "data.project_table",
+                "data.aggregate", "data.filter", "data.gmail_draft_candidates",
+                "data.gmail_journal_rows", "data.paginate", "data.project_table",
                 "flow.wait", "flow.subworkflow",
             }:
                 raise IRValidationError("control operation is not certified")

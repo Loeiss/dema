@@ -860,9 +860,8 @@ def build_common_vertical_plan(text: str, catalog: ManagedActionCatalog, provide
                              "max_items": 5},
                 ),
                 LogicalStep(
-                    step_id="build_drafts", kind=TaskKind.CODE, effect=Effect.READ,
-                    operation="compute.transform", runtime="python",
-                    runtime_version=python_runtime_version, source=BUILD_GMAIL_DRAFTS,
+                    step_id="build_drafts", kind=TaskKind.CONTROL, effect=Effect.READ,
+                    operation="data.gmail_draft_candidates",
                     inputs={"profile": {"$ref": {"step": "read_profile", "path": []}},
                             "threads": {"$ref": {"step": "fetch_threads", "path": []}}},
                     depends_on=("read_profile", "fetch_threads"),

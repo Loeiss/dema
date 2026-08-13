@@ -13,7 +13,8 @@ class PrimitiveError(ValueError):
 
 
 PRIMITIVES = frozenset({
-    "data.aggregate", "data.filter", "data.paginate", "data.project_table",
+    "data.aggregate", "data.filter", "data.gmail_draft_candidates",
+    "data.gmail_journal_rows", "data.paginate", "data.project_table",
     "flow.wait", "flow.subworkflow",
 })
 _FIELD = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
@@ -26,6 +27,139 @@ _FILTER_OPERATORS = {
 _FILTER_MAX_CONDITIONS = 20
 _FILTER_MAX_IN_VALUES = 100
 _FILTER_MAX_STRING_LENGTH = 4_096
+
+
+def _gmail_nested_mapping(value: Any, *, depth: int = 0) -> Mapping[str, Any]:
+    """Find one Gmail object through known provider envelope keys only."""
+    if depth > 7 or not isinstance(value, Mapping):
+        return {}
+    if any(key in value for key in (
+        "messageId", "threadId", "payload", "emailAddress", "labelIds",
+    )):
+        return value
+    for key in ("message", "profile", "data", "response", "result", "thread"):
+        nested = _gmail_nested_mapping(value.get(key), depth=depth + 1)
+        if nested:
+            return nested
+    return value
+
+
+def _gmail_nested_rows(value: Any, *, depth: int = 0) -> list[Any]:
+    """Extract bounded Gmail rows without traversing arbitrary response fields."""
+    if depth > 7:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value[:100])
+    if not isinstance(value, Mapping):
+        return []
+    for key in ("messages", "threads", "items", "results"):
+        rows = value.get(key)
+        if isinstance(rows, (list, tuple)):
+            return list(rows[:100])
+    for key in ("data", "response", "result", "thread"):
+        rows = _gmail_nested_rows(value.get(key), depth=depth + 1)
+        if rows:
+            return rows
+    return []
+
+
+def _gmail_header(message: Mapping[str, Any], name: str) -> str:
+    """Read one bounded header from either normalized or raw Gmail shapes."""
+    payload = message.get("payload")
+    headers = payload.get("headers") if isinstance(payload, Mapping) else None
+    wanted = name.casefold()
+    if isinstance(headers, (list, tuple)):
+        for row in headers[:100]:
+            if (isinstance(row, Mapping)
+                    and str(row.get("name") or "").casefold() == wanted):
+                return str(row.get("value") or "")[:4_096]
+    aliases = {
+        "from": ("sender", "from", "from_"),
+        "to": ("to", "recipient"),
+        "subject": ("subject",),
+    }.get(wanted, (wanted,))
+    for key in aliases:
+        if key in message:
+            return str(message.get(key) or "")[:4_096]
+    return ""
+
+
+def _gmail_journal_rows(messages: Any) -> dict[str, Any]:
+    """Project verbose Gmail fetch envelopes into the journal business schema."""
+    if messages is None:
+        messages = []
+    if not isinstance(messages, (list, tuple)) or len(messages) > 100:
+        raise PrimitiveError("messages Gmail invalides")
+    headers = [
+        "message_id", "timestamp", "sender", "recipient", "subject", "preview", "labels",
+    ]
+    rows = []
+    for envelope in messages:
+        message = _gmail_nested_mapping(envelope)
+        identifier = str(message.get("messageId") or message.get("id") or "").strip()
+        if not identifier:
+            continue
+        preview = message.get("preview")
+        preview = preview.get("body") if isinstance(preview, Mapping) else preview
+        labels = message.get("labelIds")
+        rows.append({
+            "message_id": identifier[:320],
+            "timestamp": str(message.get("messageTimestamp") or "")[:160],
+            "sender": _gmail_header(message, "from")[:320],
+            "recipient": _gmail_header(message, "to")[:320],
+            "subject": _gmail_header(message, "subject")[:500],
+            "preview": str(preview or message.get("snippet") or "")[:1_000],
+            "labels": ",".join(str(item)[:80] for item in labels[:20])
+            if isinstance(labels, (list, tuple)) else "",
+        })
+    return {
+        "headers": headers,
+        "rows": rows,
+        "sheet_rows": [[row[key] for key in headers] for row in rows],
+        "count": len(rows),
+    }
+
+
+def _gmail_draft_candidates(profile: Any, threads: Any) -> dict[str, Any]:
+    """Build bounded draft metadata from fetched threads without forwarding bodies."""
+    if not isinstance(threads, (list, tuple)) or len(threads) > 20:
+        raise PrimitiveError("fils Gmail invalides")
+    profile_row = _gmail_nested_mapping(profile)
+    own = str(profile_row.get("emailAddress") or profile_row.get("email") or "").casefold()
+    drafts = []
+    for envelope in threads:
+        messages = _gmail_nested_rows(envelope)
+        if not messages:
+            continue
+        first = _gmail_nested_mapping(messages[0])
+        last = _gmail_nested_mapping(messages[-1])
+        sender = _gmail_header(last, "from")
+        if own and own in sender.casefold():
+            continue
+        recipient = sender
+        if "<" in sender and ">" in sender:
+            recipient = sender.rsplit("<", 1)[1].split(">", 1)[0]
+        recipient = recipient.strip()
+        if "@" not in recipient:
+            continue
+        subject = _gmail_header(first, "subject").strip() or "Votre précédent message"
+        if not subject.casefold().startswith("re:"):
+            subject = f"Re: {subject}"
+        thread_id = str(
+            last.get("threadId") or last.get("thread_id") or last.get("id") or ""
+        ).strip()
+        if not thread_id:
+            continue
+        drafts.append({
+            "thread_id": thread_id[:320],
+            "recipient_email": recipient[:320],
+            "subject": subject[:240],
+            "body": (
+                "Bonjour,\n\nJe me permets de revenir vers vous concernant notre précédent "
+                "échange.\n\nBien cordialement,"
+            ),
+        })
+    return {"drafts": drafts[:20], "count": len(drafts[:20])}
 
 
 def _normalize_source_path(path: Any, error: str) -> list[str]:
@@ -116,6 +250,8 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
     allowed = {
         "data.aggregate": {"items", "function", "field"},
         "data.filter": {"items", "conditions", "combinator", "max_items"},
+        "data.gmail_draft_candidates": {"profile", "threads"},
+        "data.gmail_journal_rows": {"messages"},
         "data.paginate": {"items", "page_size", "page_number"},
         "data.project_table": {"items", "columns", "max_rows"},
         "flow.wait": {"seconds"},
@@ -126,6 +262,8 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
     required = {
         "data.aggregate": {"items", "function"},
         "data.filter": {"items", "conditions"},
+        "data.gmail_draft_candidates": {"profile", "threads"},
+        "data.gmail_journal_rows": {"messages"},
         "data.paginate": {"items", "page_size"},
         "data.project_table": {"items", "columns"},
         "flow.wait": {"seconds"},
@@ -224,6 +362,10 @@ def execute_instant_primitive(operation: str, inputs: Mapping[str, Any]) -> Any:
     value = validate_primitive(operation, inputs)
     if operation in {"flow.wait", "flow.subworkflow"}:
         raise PrimitiveError("primitive durable requise")
+    if operation == "data.gmail_journal_rows":
+        return _gmail_journal_rows(value["messages"])
+    if operation == "data.gmail_draft_candidates":
+        return _gmail_draft_candidates(value["profile"], value["threads"])
     items = value["items"]
     if not isinstance(items, (list, tuple)) or len(items) > 10_000:
         raise PrimitiveError("collection primitive invalide")

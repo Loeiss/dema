@@ -355,3 +355,32 @@ def test_durable_controls_are_proved_in_sandbox_but_never_block_a_worker() -> No
     assert sandbox.status == "succeeded"
     assert production.status == "failed"
     assert production.steps[0].error_category == "durable_control_required"
+
+
+def test_gmail_journal_projection_discards_verbose_provider_fields() -> None:
+    result = execute_instant_primitive("data.gmail_journal_rows", {"messages": [{
+        "data": {"messageId": "m1", "messageTimestamp": "2026-08-13T08:00:00Z",
+                 "sender": "client@example.test", "to": "owner@example.test",
+                 "subject": "Question", "preview": {"body": "Bonjour"},
+                 "labelIds": ["INBOX"], "body": "contenu non transmis" * 10_000},
+    }]})
+    assert result["count"] == 1
+    assert result["rows"][0]["message_id"] == "m1"
+    assert "body" not in result["rows"][0]
+
+
+def test_gmail_draft_candidates_use_headers_without_forwarding_thread_bodies() -> None:
+    result = execute_instant_primitive("data.gmail_draft_candidates", {
+        "profile": {"data": {"emailAddress": "owner@example.test"}},
+        "threads": [{"data": {"messages": [{
+            "id": "m1", "threadId": "t1", "body": "privé" * 100_000,
+            "payload": {"headers": [
+                {"name": "From", "value": "Client <client@example.test>"},
+                {"name": "Subject", "value": "Question"},
+            ]},
+        }]}}],
+    })
+    assert result["count"] == 1
+    assert result["drafts"][0]["thread_id"] == "t1"
+    assert result["drafts"][0]["recipient_email"] == "client@example.test"
+    assert "privé" not in result["drafts"][0]["body"]

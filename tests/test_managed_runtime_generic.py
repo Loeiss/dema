@@ -753,6 +753,21 @@ def test_provider_errors_are_normalized_without_leaking_messages():
     assert "private upstream response" not in str(result.to_dict())
 
 
+def test_runtime_input_contract_has_a_closed_repair_category():
+    class ContractProvider(FakeProvider):
+        def execute_action(self, workspace, key, version, account, inputs):
+            error = RuntimeError("private oversized payload detail")
+            error.category = "input_contract"
+            raise error
+
+    result = ManagedGraphExecutor(
+        {"composio": ContractProvider()}, workspace_id="workspace-a",
+        automation_id="input-contract", mode=ExecutionMode.SANDBOX,
+    ).execute(_read_graph())
+    assert result.steps[0].error_category == "runtime_input_contract"
+    assert "private oversized payload detail" not in str(result.to_dict())
+
+
 class ExecuteComposioTransport:
     def __init__(self): self.user = ""
     def __call__(self, method, url, headers, body, timeout):

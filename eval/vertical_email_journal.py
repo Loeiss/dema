@@ -251,9 +251,8 @@ def build_email_journal_plan(
             component_version=fetch_contract.component_version,
         ),
         LogicalStep(
-            step_id="normalize_messages", kind=TaskKind.CODE, effect=Effect.READ,
-            operation="compute.transform", runtime="python", runtime_version=python_runtime_version,
-            source=NORMALIZE_MESSAGES_SOURCE,
+            step_id="normalize_messages", kind=TaskKind.CONTROL, effect=Effect.READ,
+            operation="data.gmail_journal_rows",
             inputs={"messages": {"$ref": {"step": "fetch_messages", "path": []}}},
             depends_on=("fetch_messages",),
         ),

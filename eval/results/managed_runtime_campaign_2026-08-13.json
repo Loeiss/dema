@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "date": "2026-08-13",
+  "scope": "managed_runtime_core10",
+  "provider": "composio",
+  "real_reads_captured_writes": {
+    "cases": 10,
+    "repetitions": 3,
+    "executions": 30,
+    "passed_before_fix": 24,
+    "passed_after_fix": 30,
+    "failed_after_fix": 0
+  },
+  "controlled_real_writes": {
+    "selected_cases": 4,
+    "passed_cases": 4,
+    "provider_write_attempts": 3,
+    "successful_write_calls": 3,
+    "replay_provider_writes": 0,
+    "operations_exercised": [
+      "google_sheets.upsert_rows",
+      "slack.send_message",
+      "gmail.create_draft"
+    ]
+  },
+  "closed_failure_class": {
+    "category": "oversized_gmail_provider_envelope",
+    "previous_boundary": "isolated_runtime_input_contract",
+    "resolution": "bounded credential-free projection before isolated compute",
+    "raw_message_bodies_forwarded_to_compute": false
+  },
+  "evidence_limits": [
+    "This is a development campaign on ten reviewed verticals, not a hidden holdout.",
+    "Provider reads were real; writes were captured for the 30-run campaign.",
+    "The separate production gate performed three real writes on disposable resources.",
+    "Reports persist statuses and counts only, never provider outputs or account identifiers.",
+    "This evidence does not justify a general 97-98 percent product claim."
+  ]
+}

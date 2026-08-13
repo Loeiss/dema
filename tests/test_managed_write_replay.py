@@ -16,8 +16,7 @@ from automation_store import AutomationStore  # noqa: E402
 from eval.managed_action_catalog import ManagedActionCatalog  # noqa: E402
 from eval.managed_compiler import ManagedCompileContext, ManagedProviderCompiler  # noqa: E402
 from eval.managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
-from eval.vertical_common_managed import (BUILD_GMAIL_DRAFTS,  # noqa: E402
-                                          NORMALIZE_GMAIL_THREAD_REFS,
+from eval.vertical_common_managed import (NORMALIZE_GMAIL_THREAD_REFS,  # noqa: E402
                                           build_common_vertical_plan)
 from managed_runtime import StoreIdempotencyLedger  # noqa: E402
 
@@ -65,7 +64,7 @@ class Code:
         return "read"
 
     def execute_code(self, workspace, runtime, version, source, inputs):
-        assert source in {NORMALIZE_GMAIL_THREAD_REFS.strip(), BUILD_GMAIL_DRAFTS.strip()}
+        assert source == NORMALIZE_GMAIL_THREAD_REFS.strip()
         result = subprocess.run(
             [sys.executable, "-I", "-c", source], input=json.dumps(dict(inputs)),
             text=True, capture_output=True, timeout=5,

@@ -38,6 +38,7 @@ _PROVIDER_ERROR_CATEGORIES = {
     "ambiguous_account": "client_resource",
     "auth": "provider_auth",
     "execution_failed": "external_dependency",
+    "input_contract": "runtime_input_contract",
     "network": "network",
     "provider_unavailable": "provider_unavailable",
     "rate_limit": "provider_rate_limit",
