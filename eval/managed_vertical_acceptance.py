@@ -93,12 +93,12 @@ def _cases() -> tuple[AcceptanceCase, ...]:
     ]}
     requests = {
         "slack_alert": (
-            "Chaque heure, recherche dans Slack les messages contenant fluxo acceptance "
-            "puis envoie une alerte dans le canal general."
+            "Chaque heure, recherche dans Slack les messages contenant FLUXO-CERT "
+            "puis envoie une alerte dans le canal fluxo-certification."
         ),
         "notion_digest": (
             "Chaque matin, liste les pages Notion modifiées hier et envoie un résumé "
-            "dans le canal Slack general."
+            "dans le canal Slack fluxo-certification."
         ),
         "hubspot_report": (
             "Chaque jour, liste dans un rapport les entreprises HubSpot sans domaine ou "
@@ -115,7 +115,7 @@ def _cases() -> tuple[AcceptanceCase, ...]:
             "Chaque lundi, interroge la base Notion Projets et résume les lignes dont le statut est Bloqué."
         ),
         "slack_thread_digest": (
-            "Toutes les deux heures, récupère les nouveaux fils du canal Slack general et résume "
+            "Toutes les deux heures, récupère les nouveaux fils du canal Slack fluxo-certification et résume "
             "les conversations sans réponse."
         ),
         "sheets_quality_report": (

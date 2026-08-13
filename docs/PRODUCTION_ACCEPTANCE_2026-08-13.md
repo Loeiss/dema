@@ -29,17 +29,17 @@ refusé avant l'appel fournisseur.
 - Sonde Gmail statique : un brouillon `[FLUXO-CERT]` a été créé au premier
   passage ; un nouvel exécuteur a rejoué le même graphe avec **zéro second appel
   d'écriture**. Le statut final des deux passages est `succeeded`.
-- Google Sheets : la tentative vers le classeur d'acceptation inexistant a été
-  refusée par le fournisseur. L'outbox l'a classée ambiguë et a bloqué tout
-  second appel au rejeu.
-- Slack : l'écriture dans le canal demandé a été refusée par le fournisseur
-  (canal non accessible à l'application ou ressource absente). L'outbox a aussi
-  bloqué tout second appel.
+- Google Sheets : après création du classeur `fluxo-acceptance-sheet`, l'upsert
+  réel dans l'onglet `Emails` a réussi. Le rejeu a effectué **zéro** second
+  appel d'écriture.
+- Slack : après création du canal `fluxo-certification`, un résumé réel a été
+  écrit dans le canal. Le rejeu a effectué **zéro** second appel d'écriture.
+- L'alerte conditionnelle portant sur le marqueur `FLUXO-CERT` n'a pas trouvé
+  de résultat via la recherche Slack pendant le passage et a donc été ignorée
+  proprement ; aucune alerte vide n'a été envoyée.
 
-Ainsi, le moteur prouve déjà l'exécution réelle et l'absence de double effet sur
-un brouillon Gmail. Il ne prouve pas encore les sorties Sheets et Slack de bout
-en bout sans les ressources de test correspondantes. Ce n'est pas maquillé en
-succès : ces deux cas restent non certifiés en production.
+Ainsi, le moteur prouve l'exécution réelle et l'absence de double effet sur les
+trois frontières principales du pilote : Gmail, Google Sheets et Slack.
 
 ## Résilience déjà exercée automatiquement
 
@@ -66,8 +66,8 @@ de `--case`. Il ne doit être lancé que sur un espace pilote et après préflig
 
 ## Prochaine fermeture
 
-Pour certifier les dix recettes réellement de bout en bout, il manque seulement
-des cibles jetables et non ambiguës : un classeur Google Sheets d'acceptation et
-un canal Slack accessible à l'application. Une base Notion jetable sera ensuite
-nécessaire pour certifier les futures écritures Notion, qui ne sont pas encore
-autorisées par ce banc.
+Une base Notion jetable sera ensuite nécessaire pour certifier les futures
+écritures Notion, qui ne sont pas encore autorisées par ce banc. Il reste aussi
+à rendre le test de recherche Slack immédiatement observable malgré le délai
+d'indexation de Slack ; ce point ne remet pas en cause l'écriture Slack déjà
+réussie par la recette Notion → Slack.
