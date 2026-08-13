@@ -66,6 +66,7 @@ _ENGINE_CATEGORIES = {
     "code_side_effect_blocked", "effect_not_certified",
     "destructive_action_blocked", "durable_control_required",
     "write_delivery_not_certified", "idempotency_ledger_required",
+    "runtime_input_contract",
 }
 _WRITE_LOCK = threading.Lock()
 

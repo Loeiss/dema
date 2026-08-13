@@ -90,6 +90,13 @@ def current_build_id() -> str | None:
     return str(trace["build_id"]) if trace else None
 
 
+def discard_build(build_id: str) -> None:
+    """End an active trace whose final verdict will arrive in a later worker run."""
+    trace = getattr(_LOCAL, "trace", None)
+    if trace and trace.get("build_id") == str(build_id):
+        _LOCAL.trace = None
+
+
 def _append(path: pathlib.Path, row: dict[str, Any]) -> None:
     """Append private telemetry without following a pre-created symlink."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -111,6 +118,34 @@ def _append(path: pathlib.Path, row: dict[str, Any]) -> None:
 
 def _structural_snapshot(workflow: dict) -> dict[str, Any]:
     """Return a non-reversible workflow shape without customer-owned values."""
+    # Provider-neutral managed automations use ``steps`` rather than n8n
+    # ``nodes``.  Keep only coarse kinds/effects: operation names, inputs,
+    # account references and provider outputs are deliberately excluded.
+    steps = workflow.get("steps")
+    if isinstance(steps, list):
+        kind_counts: dict[str, int] = {}
+        effect_counts: dict[str, int] = {}
+        dependency_count = 0
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            kind = str(step.get("kind") or "unknown").lower()
+            if not re.fullmatch(r"[a-z0-9_-]{1,40}", kind):
+                kind = "unknown"
+            effect = str(step.get("effect") or "unknown").lower()
+            if effect not in {"read", "write", "destructive"}:
+                effect = "unknown"
+            kind_counts[kind] = kind_counts.get(kind, 0) + 1
+            effect_counts[effect] = effect_counts.get(effect, 0) + 1
+            dependencies = step.get("depends_on") or []
+            if isinstance(dependencies, list):
+                dependency_count += len(dependencies)
+        return {
+            "step_count": sum(kind_counts.values()),
+            "dependency_count": dependency_count,
+            "step_kinds": dict(sorted(kind_counts.items())),
+            "effects": dict(sorted(effect_counts.items())),
+        }
     type_counts: dict[str, int] = {}
     for node in workflow.get("nodes") or []:
         node_type = str(node.get("type") or "unknown")
@@ -216,6 +251,29 @@ def record_outcome(build_id: str, final_outcome: str, *, deliverable: bool,
         _append(OUTCOMES, row)
         trace["finalized"] = True
         _LOCAL.trace = None
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def record_detached_outcome(
+    build_id: str, final_outcome: str, *, deliverable: bool, repair_count: int = 1,
+) -> bool:
+    """Persist the later production verdict of a previously recorded managed repair."""
+    try:
+        identifier = str(build_id).strip()
+        outcome = str(final_outcome).strip().lower()
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,128}", identifier):
+            return False
+        if outcome not in {"ready", "failed"}:
+            return False
+        _append(OUTCOMES, {
+            "ts": int(time.time()), "build_id": identifier,
+            "kind": "managed_repair", "final_outcome": outcome,
+            "deliverable": bool(deliverable), "red_nodes": 0 if deliverable else 1,
+            "repair_count": max(0, int(repair_count)),
+            "model": "deterministic", "policy": "managed", "error": None,
+        })
         return True
     except Exception:  # noqa: BLE001
         return False

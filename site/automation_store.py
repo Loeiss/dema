@@ -225,6 +225,8 @@ class AutomationStore:
                   step_id TEXT,
                   error_category TEXT,
                   state TEXT NOT NULL CHECK(state IN ('queued','processing','resolved','failed')),
+                  verification_state TEXT CHECK(verification_state IN ('pending','succeeded','failed')),
+                  verification_run_id TEXT,
                   created_at INTEGER NOT NULL,
                   updated_at INTEGER NOT NULL,
                   UNIQUE(graph_id,run_id)
@@ -288,6 +290,14 @@ class AutomationStore:
             if "error_category" not in repair_columns:
                 database.execute(
                     "ALTER TABLE managed_graph_repairs ADD COLUMN error_category TEXT"
+                )
+            if "verification_state" not in repair_columns:
+                database.execute(
+                    "ALTER TABLE managed_graph_repairs ADD COLUMN verification_state TEXT"
+                )
+            if "verification_run_id" not in repair_columns:
+                database.execute(
+                    "ALTER TABLE managed_graph_repairs ADD COLUMN verification_run_id TEXT"
                 )
         finally:
             database.close()
@@ -1097,16 +1107,21 @@ class AutomationStore:
                 (graph, workspace),
             ).fetchone()
             repair_rows = database.execute(
-                """SELECT state,COUNT(*) AS count,MAX(updated_at) AS latest_at
+                """SELECT state,verification_state,COUNT(*) AS count,
+                          MAX(updated_at) AS latest_at
                    FROM managed_graph_repairs WHERE graph_id=? AND workspace_id=?
-                   GROUP BY state""", (graph, workspace),
+                   GROUP BY state,verification_state""", (graph, workspace),
             ).fetchall()
             repair_counts = {
                 "queued": 0, "processing": 0, "resolved": 0, "failed": 0,
             }
+            verification_counts = {"pending": 0, "succeeded": 0, "failed": 0}
             repair_latest_at = None
             for repair_row in repair_rows:
-                repair_counts[str(repair_row["state"])] = int(repair_row["count"] or 0)
+                repair_counts[str(repair_row["state"])] += int(repair_row["count"] or 0)
+                verification = str(repair_row["verification_state"] or "")
+                if verification in verification_counts:
+                    verification_counts[verification] += int(repair_row["count"] or 0)
                 latest_at = int(repair_row["latest_at"] or 0) or None
                 if latest_at is not None:
                     repair_latest_at = max(repair_latest_at or 0, latest_at)
@@ -1117,6 +1132,7 @@ class AutomationStore:
             "last_finished_at": int(row["last_finished_at"] or 0) or None,
             "repairs_pending": repair_counts["queued"] + repair_counts["processing"],
             "repairs": repair_counts,
+            "repair_verifications": verification_counts,
             "last_repair_at": repair_latest_at,
             "provider_actions": self.provider_usage_status(workspace),
         }
@@ -1250,7 +1266,7 @@ class AutomationStore:
         self, workspace_id: str, graph_id: str, event_id: str, run_id: str,
         *, state: str, result: Mapping[str, Any],
         retry_delay_seconds: int | None = None,
-    ) -> None:
+    ) -> dict[str, str] | None:
         """Settle an event or durably defer its same logical run."""
         workspace = _opaque(workspace_id, "workspace_id")
         graph = _opaque(graph_id, "graph_id")
@@ -1283,7 +1299,7 @@ class AutomationStore:
                 if cursor.rowcount != 1:
                     raise LookupError("événement actif introuvable")
                 database.execute("COMMIT")
-                return
+                return None
             cursor = database.execute(
                 """UPDATE managed_graph_events SET state=?,finished_at=?,lease_until=NULL
                    WHERE id=? AND graph_id=? AND workspace_id=? AND run_id=?
@@ -1299,9 +1315,13 @@ class AutomationStore:
                 (normalized, now,
                  next((row["error_category"] for row in safe_steps
                        if row["error_category"]), None),
-                 self._encrypt(safe_result), run, graph, workspace),
+                self._encrypt(safe_result), run, graph, workspace),
+            )
+            verification = self._settle_repair_verification(
+                database, graph, run, normalized, now,
             )
             database.execute("COMMIT")
+            return verification
         except Exception:
             try:
                 database.execute("ROLLBACK")
@@ -1313,7 +1333,7 @@ class AutomationStore:
 
     def finish_graph_run(self, workspace_id: str, graph_id: str, run_id: str,
                          *, state: str, result: Mapping[str, Any],
-                         retry_delay_seconds: int | None = None) -> None:
+                         retry_delay_seconds: int | None = None) -> dict[str, str] | None:
         """Atomically settle a run and move the next schedule forward."""
         workspace = _opaque(workspace_id, "workspace_id")
         graph = _opaque(graph_id, "graph_id")
@@ -1359,7 +1379,7 @@ class AutomationStore:
                     (now + int(retry_delay_seconds), now, graph, workspace, run),
                 )
                 database.execute("COMMIT")
-                return
+                return None
             next_run = int(row["next_run_at"])
             while next_run <= now:
                 next_run += int(row["interval_seconds"])
@@ -1373,13 +1393,41 @@ class AutomationStore:
                 """UPDATE managed_graphs SET next_run_at=?,lease_until=NULL,current_run_id=NULL,
                        updated_at=? WHERE id=?""", (next_run, now, graph),
             )
+            verification = self._settle_repair_verification(
+                database, graph, run, normalized, now,
+            )
             database.execute("COMMIT")
+            return verification
         except Exception:
             try: database.execute("ROLLBACK")
             except sqlite3.OperationalError: pass
             raise
         finally:
             database.close()
+
+    @staticmethod
+    def _settle_repair_verification(
+        database: sqlite3.Connection, graph_id: str, run_id: str,
+        state: str, now: int,
+    ) -> dict[str, str] | None:
+        """Link the first completed production run to one validated repair."""
+        row = database.execute(
+            """SELECT id,repair_class FROM managed_graph_repairs
+               WHERE graph_id=? AND state='resolved' AND verification_state='pending'
+               ORDER BY updated_at,id LIMIT 1""", (graph_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        database.execute(
+            """UPDATE managed_graph_repairs SET verification_state=?,verification_run_id=?,
+                   updated_at=? WHERE id=? AND verification_state='pending'""",
+            (state, run_id, now, row["id"]),
+        )
+        return {
+            "repair_id": str(row["id"]),
+            "repair_class": str(row["repair_class"] or "unknown"),
+            "state": state,
+        }
 
     def enqueue_graph_repair(
         self, workspace_id: str, graph_id: str, run_id: str,
@@ -1479,14 +1527,21 @@ class AutomationStore:
             if row is None:
                 raise LookupError("réparation active introuvable")
             if resolved:
+                latest_slot = database.execute(
+                    "SELECT MAX(scheduled_for) FROM managed_graph_runs WHERE graph_id=?",
+                    (row["graph_id"],),
+                ).fetchone()[0]
+                verification_slot = max(now, int(latest_slot or 0) + 1)
                 database.execute(
                     """UPDATE managed_graphs SET ir_ciphertext=?,state='active',next_run_at=?,
                            lease_until=NULL,current_run_id=NULL,updated_at=? WHERE id=?""",
-                    (ciphertext, now, now, row["graph_id"]),
+                    (ciphertext, verification_slot, now, row["graph_id"]),
                 )
             database.execute(
-                "UPDATE managed_graph_repairs SET state=?,updated_at=? WHERE id=?",
-                ("resolved" if resolved else "failed", now, repair),
+                """UPDATE managed_graph_repairs SET state=?,verification_state=?,
+                       verification_run_id=NULL,updated_at=? WHERE id=?""",
+                ("resolved" if resolved else "failed",
+                 "pending" if resolved else "failed", now, repair),
             )
             database.execute("COMMIT")
         except Exception:

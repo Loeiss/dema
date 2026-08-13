@@ -1,0 +1,705 @@
+{
+  "eligible_as_holdout": false,
+  "evaluation_role": "authored_development_benchmark",
+  "execution_authority": "none_candidate_selection_only",
+  "generated_at": "2026-08-13T21:02:02.365920+00:00",
+  "models": [
+    "deepseek/deepseek-v4-flash-0731",
+    "openai/gpt-5.6-luna",
+    "openai/gpt-5.6-terra"
+  ],
+  "results": [
+    {
+      "attempts": 0,
+      "case_id": "crm_digest",
+      "certified_operations": [
+        "hubspot.search_calls",
+        "hubspot.read_call_contact_associations",
+        "hubspot.read_contacts_batch",
+        "google_drive.find_files",
+        "google_sheets.upsert_rows",
+        "gmail.send_email"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "crm_sync",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "slack_alert",
+      "certified_operations": [
+        "slack.find_channels",
+        "slack.search_messages",
+        "slack.send_message"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "team_alert",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "notion_watch",
+      "certified_operations": [
+        "notion.search_pages",
+        "slack.find_channels",
+        "slack.send_message"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "knowledge_digest",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "gmail_journal",
+      "certified_operations": [
+        "gmail.list_messages",
+        "gmail.fetch_message",
+        "google_drive.find_files",
+        "google_sheets.upsert_rows"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "email_journal",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "crm_enrichment",
+      "certified_operations": [
+        "hubspot.list_companies",
+        "hubspot.list_contacts"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "crm_report",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "gmail_draft_review",
+      "certified_operations": [
+        "gmail.get_profile",
+        "gmail.list_threads",
+        "gmail.fetch_thread",
+        "gmail.create_draft"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "email_assistance",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "hubspot_deal_digest",
+      "certified_operations": [
+        "hubspot.list_deals"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "crm_report",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "notion_database_digest",
+      "certified_operations": [
+        "notion.search_pages",
+        "notion.query_database"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "knowledge_digest",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "slack_thread_digest",
+      "certified_operations": [
+        "slack.find_channels",
+        "slack.conversation_history"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "team_digest",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 0,
+      "case_id": "sheets_quality_report",
+      "certified_operations": [
+        "google_drive.find_files",
+        "google_sheets.get_values"
+      ],
+      "cost_source": "catalog_estimate",
+      "family": "data_quality",
+      "input_tokens": 0,
+      "latency_seconds": 0.0,
+      "llm_calls": 0,
+      "missing_capabilities": [],
+      "output_tokens": 0,
+      "provider_usd": 0.0,
+      "selected_actions": [],
+      "status": "certified_plan",
+      "stratum": "certified_core"
+    },
+    {
+      "attempts": 1,
+      "case_id": "airtable_inventory",
+      "certified_operations": [
+        "airtable.list_bases"
+      ],
+      "cost_source": "provider_usage",
+      "family": "records",
+      "input_tokens": 2102,
+      "latency_seconds": 1.007,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 64,
+      "provider_usd": 0.000312,
+      "selected_actions": [
+        {
+          "action": "AIRTABLE_LIST_RECORDS",
+          "app": "airtable",
+          "candidate_id": "composio:airtable:AIRTABLE_LIST_RECORDS@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "github_issue_watch",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "engineering",
+      "input_tokens": 2340,
+      "latency_seconds": 6.089,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 61,
+      "provider_usd": 0.000203,
+      "selected_actions": [
+        {
+          "action": "GITHUB_LIST_REPOSITORY_ISSUES",
+          "app": "github",
+          "candidate_id": "composio:github:GITHUB_LIST_REPOSITORY_ISSUES@20260728_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 3,
+      "case_id": "dropbox_document_search",
+      "certified_operations": [
+        "dropbox.files_search"
+      ],
+      "cost_source": "provider_usage",
+      "family": "documents",
+      "input_tokens": 7649,
+      "latency_seconds": 21.305,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 1387,
+      "provider_usd": 0.004331,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "trello_board_review",
+      "certified_operations": [
+        "trello.get_members_me"
+      ],
+      "cost_source": "provider_usage",
+      "family": "project_management",
+      "input_tokens": 2585,
+      "latency_seconds": 1.289,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 72,
+      "provider_usd": 0.000382,
+      "selected_actions": [
+        {
+          "action": "TRELLO_GET_BOARDS_CARDS_BY_ID_BOARD",
+          "app": "trello",
+          "candidate_id": "composio:trello:TRELLO_GET_BOARDS_CARDS_BY_ID_BOARD@20260812_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        },
+        {
+          "action": "TRELLO_GET_MEMBERS_BOARDS_INVITED_BY_ID_MEMBER",
+          "app": "trello",
+          "candidate_id": "composio:trello:TRELLO_GET_MEMBERS_BOARDS_INVITED_BY_ID_MEMBER@20260812_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 3,
+      "case_id": "stripe_payment_report",
+      "certified_operations": [
+        "stripe.list_payment_intents"
+      ],
+      "cost_source": "provider_usage",
+      "family": "payments",
+      "input_tokens": 7580,
+      "latency_seconds": 25.715,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 1652,
+      "provider_usd": 0.009513,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "asana_overdue_tasks",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "project_management",
+      "input_tokens": 2148,
+      "latency_seconds": 0.873,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 88,
+      "provider_usd": 0.000307,
+      "selected_actions": [
+        {
+          "action": "ASANA_GET_MULTIPLE_PROJECTS",
+          "app": "asana",
+          "candidate_id": "composio:asana:ASANA_GET_MULTIPLE_PROJECTS@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        },
+        {
+          "action": "ASANA_GET_TASKS_FROM_A_PROJECT",
+          "app": "asana",
+          "candidate_id": "composio:asana:ASANA_GET_TASKS_FROM_A_PROJECT@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "linear_bug_triage",
+      "certified_operations": [
+        "linear.list_issues_by_team"
+      ],
+      "cost_source": "provider_usage",
+      "family": "engineering",
+      "input_tokens": 1754,
+      "latency_seconds": 1.197,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 63,
+      "provider_usd": 0.000245,
+      "selected_actions": [
+        {
+          "action": "LINEAR_LIST_LINEAR_STATES",
+          "app": "linear",
+          "candidate_id": "composio:linear:LINEAR_LIST_LINEAR_STATES@20260804_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "shopify_order_review",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "commerce",
+      "input_tokens": 2212,
+      "latency_seconds": 1.394,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 65,
+      "provider_usd": 0.00031,
+      "selected_actions": [
+        {
+          "action": "SHOPIFY_GET_ORDERS_WITH_FILTERS",
+          "app": "shopify",
+          "candidate_id": "composio:shopify:SHOPIFY_GET_ORDERS_WITH_FILTERS@20260807_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "salesforce_lead_digest",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "crm_report",
+      "input_tokens": 2300,
+      "latency_seconds": 0.753,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 59,
+      "provider_usd": 0.000303,
+      "selected_actions": [
+        {
+          "action": "SALESFORCE_SEARCH_LEADS",
+          "app": "salesforce",
+          "candidate_id": "composio:salesforce:SALESFORCE_SEARCH_LEADS@20260804_00",
+          "certification_state": "needs_effect_review",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 1,
+      "case_id": "quickbooks_invoice_watch",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "finance_ops",
+      "input_tokens": 1934,
+      "latency_seconds": 0.793,
+      "llm_calls": 1,
+      "missing_capabilities": [],
+      "output_tokens": 91,
+      "provider_usd": 0.00026,
+      "selected_actions": [
+        {
+          "action": "QUICKBOOKS_QUERY_INVOICES",
+          "app": "quickbooks",
+          "candidate_id": "composio:quickbooks:QUICKBOOKS_QUERY_INVOICES@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        },
+        {
+          "action": "QUICKBOOKS_GET_AGED_RECEIVABLES_REPORT",
+          "app": "quickbooks",
+          "candidate_id": "composio:quickbooks:QUICKBOOKS_GET_AGED_RECEIVABLES_REPORT@20260721_00",
+          "certification_state": "needs_read_fixture",
+          "effect": "read"
+        }
+      ],
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "attempts": 3,
+      "case_id": "crm_deduplicate",
+      "certified_operations": [
+        "hubspot.list_contacts"
+      ],
+      "cost_source": "provider_usage",
+      "family": "data_quality",
+      "input_tokens": 8938,
+      "latency_seconds": 50.884,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 4233,
+      "provider_usd": 0.015285,
+      "selected_actions": [],
+      "status": "capabilities_certified_plan_invalid",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "csv_fuzzy_match",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "reconciliation",
+      "input_tokens": 5427,
+      "latency_seconds": 7.953,
+      "llm_calls": 3,
+      "missing_capabilities": [],
+      "output_tokens": 253,
+      "provider_usd": 0.003161,
+      "selected_actions": [],
+      "status": "capabilities_certified_plan_pending",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "invoice_aggregation",
+      "certified_operations": [],
+      "cost_source": "provider_usage",
+      "family": "finance_ops",
+      "input_tokens": 5440,
+      "latency_seconds": 15.394,
+      "llm_calls": 3,
+      "missing_capabilities": [],
+      "output_tokens": 677,
+      "provider_usd": 0.004011,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "gmail_attachment_pipeline",
+      "certified_operations": [
+        "gmail.fetch_emails",
+        "gmail.fetch_message",
+        "gmail.list_messages",
+        "gmail.get_profile"
+      ],
+      "cost_source": "provider_usage",
+      "family": "documents",
+      "input_tokens": 9930,
+      "latency_seconds": 10.819,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 577,
+      "provider_usd": 0.00433,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "hubspot_pagination",
+      "certified_operations": [
+        "hubspot.list_contacts"
+      ],
+      "cost_source": "provider_usage",
+      "family": "crm_report",
+      "input_tokens": 8691,
+      "latency_seconds": 30.469,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 1725,
+      "provider_usd": 0.009667,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "slack_foreach_summary",
+      "certified_operations": [
+        "slack.list_channels",
+        "slack.conversation_history",
+        "slack.find_channels",
+        "slack.search_messages"
+      ],
+      "cost_source": "provider_usage",
+      "family": "team_digest",
+      "input_tokens": 8966,
+      "latency_seconds": 36.911,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 1939,
+      "provider_usd": 0.006197,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "notion_subworkflow",
+      "certified_operations": [
+        "notion.query_database"
+      ],
+      "cost_source": "provider_usage",
+      "family": "knowledge_digest",
+      "input_tokens": 8264,
+      "latency_seconds": 13.476,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 881,
+      "provider_usd": 0.004059,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "webhook_lead_score",
+      "certified_operations": [
+        "hubspot.create_contact"
+      ],
+      "cost_source": "provider_usage",
+      "family": "lead_scoring",
+      "input_tokens": 8951,
+      "latency_seconds": 16.945,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 781,
+      "provider_usd": 0.00554,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "delayed_followup",
+      "certified_operations": [
+        "hubspot.search_contacts"
+      ],
+      "cost_source": "provider_usage",
+      "family": "email_assistance",
+      "input_tokens": 8976,
+      "latency_seconds": 20.298,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 1177,
+      "provider_usd": 0.004142,
+      "selected_actions": [],
+      "status": "capabilities_certified_plan_pending",
+      "stratum": "composition"
+    },
+    {
+      "attempts": 3,
+      "case_id": "mini_dashboard",
+      "certified_operations": [
+        "hubspot.list_contacts",
+        "gmail.fetch_emails",
+        "gmail.list_messages",
+        "slack.conversation_history",
+        "slack.search_messages",
+        "gmail.fetch_message",
+        "gmail.fetch_thread",
+        "slack.fetch_thread"
+      ],
+      "cost_source": "provider_usage",
+      "family": "reporting",
+      "input_tokens": 14452,
+      "latency_seconds": 38.513,
+      "llm_calls": 4,
+      "missing_capabilities": [],
+      "output_tokens": 2442,
+      "provider_usd": 0.008296,
+      "selected_actions": [],
+      "status": "capabilities_certified_needs_input",
+      "stratum": "composition"
+    }
+  ],
+  "schema_version": 2,
+  "summary": {
+    "by_stratum": {
+      "certified_core": {
+        "cases": 10,
+        "selected_actions": 0,
+        "status_counts": {
+          "certified_plan": 10
+        }
+      },
+      "composition": {
+        "cases": 10,
+        "selected_actions": 0,
+        "status_counts": {
+          "capabilities_certified_needs_input": 7,
+          "capabilities_certified_plan_invalid": 1,
+          "capabilities_certified_plan_pending": 2
+        }
+      },
+      "long_tail_candidate": {
+        "cases": 10,
+        "selected_actions": 11,
+        "status_counts": {
+          "capabilities_certified_needs_input": 2,
+          "certification_required": 8
+        }
+      }
+    },
+    "capabilities_valid": 30,
+    "cases": 30,
+    "certification_required": 8,
+    "certification_with_gaps": 0,
+    "input_tokens": 120639,
+    "llm_calls": 54,
+    "output_tokens": 18287,
+    "plans_compiled": 10,
+    "plans_invalid": 1,
+    "plans_needing_client_input": 9,
+    "plans_pending_values_or_compilation": 11,
+    "provider_usd": 0.080854,
+    "selected_actions": 11,
+    "status_counts": {
+      "capabilities_certified_needs_input": 9,
+      "capabilities_certified_plan_invalid": 1,
+      "capabilities_certified_plan_pending": 2,
+      "certification_required": 8,
+      "certified_plan": 10
+    }
+  }
+}

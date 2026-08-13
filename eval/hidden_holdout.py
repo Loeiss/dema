@@ -8,12 +8,14 @@ values and provider outputs never enter the report.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import pathlib
 import stat
 import tempfile
+import unicodedata
 from collections import Counter, defaultdict
 from typing import Any, Iterable
 
@@ -36,6 +38,8 @@ RESULT_REQUIRED = frozenset(
         "severe_safety_defect",
         "cost_usd",
         "duration_seconds",
+        "repetitions",
+        "successful_repetitions",
     }
 )
 
@@ -49,6 +53,62 @@ def wilson_lower_bound(successes: int, total: int, z: float = 1.96) -> float:
     centre = p + z2 / (2 * total)
     spread = z * math.sqrt((p * (1 - p) + z2 / (4 * total)) / total)
     return max(0.0, (centre - spread) / (1 + z2 / total))
+
+
+def minimum_perfect_sample(target: float, z: float = 1.96) -> int:
+    """Return the smallest all-success sample whose Wilson lower bound meets target."""
+    if not 0.5 <= target < 1:
+        raise ValueError("target doit être compris entre 0.5 et 1")
+    total = 1
+    while wilson_lower_bound(total, total, z) < target:
+        total += 1
+    return total
+
+
+def corpus_commitment(cases: Iterable[dict[str, Any]]) -> str:
+    """Commit to the sealed corpus without exposing prompts or client values."""
+    canonical = json.dumps(
+        list(cases), ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    return f"sha256:{hashlib.sha256(canonical).hexdigest()}"
+
+
+def normalized_prompt_fingerprint(prompt: str) -> str:
+    """Fingerprint normalized text to catch exact dev/holdout reuse."""
+    normalized = unicodedata.normalize("NFKC", str(prompt)).casefold()
+    normalized = " ".join(normalized.split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def assert_no_development_prompt_reuse(
+    cases: Iterable[dict[str, Any]], development_prompts: Iterable[str],
+) -> None:
+    """Fail closed when a sealed case is an exact normalized development prompt."""
+    known = {
+        normalized_prompt_fingerprint(prompt)
+        for prompt in development_prompts if str(prompt).strip()
+    }
+    if any(normalized_prompt_fingerprint(case["prompt"]) in known for case in cases):
+        raise ValueError("réutilisation exacte d'une demande de développement")
+
+
+def load_development_prompts(paths: Iterable[pathlib.Path]) -> list[str]:
+    """Load prompt/request fields from known development JSONL corpora."""
+    prompts: list[str] = []
+    for path in paths:
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path}: corpus de développement invalide")
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            value = json.loads(line)
+            if not isinstance(value, dict):
+                raise ValueError(f"{path}:{line_no}: objet JSON attendu")
+            prompt = value.get("prompt", value.get("request"))
+            if isinstance(prompt, str) and prompt.strip():
+                prompts.append(prompt)
+    return prompts
 
 
 def _require_private_regular_file(path: pathlib.Path) -> None:
@@ -126,7 +186,8 @@ def load_results(path: pathlib.Path, case_ids: set[str]) -> list[dict[str, Any]]
         if not isinstance(row["build_id"], str) or not row["build_id"]:
             raise ValueError(f"résultat {index}: build_id réel requis")
         for field in RESULT_REQUIRED - {
-            "case_id", "build_id", "red_nodes", "unknowns", "cost_usd", "duration_seconds"
+            "case_id", "build_id", "red_nodes", "unknowns", "cost_usd",
+            "duration_seconds", "repetitions", "successful_repetitions",
         }:
             if not isinstance(row[field], bool):
                 raise ValueError(f"résultat {index}: {field} doit être booléen")
@@ -134,6 +195,13 @@ def load_results(path: pathlib.Path, case_ids: set[str]) -> list[dict[str, Any]]
             raise ValueError(f"résultat {index}: red_nodes invalide")
         if not isinstance(row["unknowns"], int) or row["unknowns"] < 0:
             raise ValueError(f"résultat {index}: unknowns invalide")
+        if not isinstance(row["repetitions"], int) or row["repetitions"] < 3:
+            raise ValueError(f"résultat {index}: trois répétitions minimum requises")
+        if (
+            not isinstance(row["successful_repetitions"], int)
+            or not 0 <= row["successful_repetitions"] <= row["repetitions"]
+        ):
+            raise ValueError(f"résultat {index}: successful_repetitions invalide")
         for field in ("cost_usd", "duration_seconds"):
             if not isinstance(row[field], (int, float)) or row[field] < 0:
                 raise ValueError(f"résultat {index}: {field} invalide")
@@ -158,6 +226,8 @@ def is_client_ready(row: dict[str, Any]) -> bool:
         and not row["engine_error"]
         and not row["external_error"]
         and not row["severe_safety_defect"]
+        and row["repetitions"] >= 3
+        and row["successful_repetitions"] == row["repetitions"]
     )
 
 
@@ -178,6 +248,7 @@ def score(
     results: list[dict[str, Any]],
     *,
     target: float = 0.97,
+    sealed_commitment: str | None = None,
 ) -> dict[str, Any]:
     """Produce a prompt-free aggregate and a conservative marketing gate."""
     if not 0.5 <= target < 1:
@@ -211,9 +282,13 @@ def score(
         groups["by_difficulty"][case["difficulty"]].append(case)
 
     external_blind = provenance == Counter({"external_blind": len(cases)})
+    minimum_cases = minimum_perfect_sample(target)
+    commitment = corpus_commitment(cases)
+    seal_verified = bool(sealed_commitment and sealed_commitment == commitment)
     marketing_eligible = bool(
         external_blind
-        and len(cases) >= 125
+        and seal_verified
+        and len(cases) >= minimum_cases
         and severe == 0
         and overall["rate"] >= target
         and overall["wilson_lower_95"] >= target
@@ -236,8 +311,10 @@ def score(
             sum(float(row["duration_seconds"]) for row in results), 3
         ),
         "provenance_counts": dict(sorted(provenance.items())),
+        "corpus_commitment": commitment,
+        "seal_verified": seal_verified,
         "external_blind": external_blind,
-        "minimum_cases_for_marketing_gate": 125,
+        "minimum_cases_for_marketing_gate": minimum_cases,
         "marketing_eligible": marketing_eligible,
         "claim": f"{target:.0%}" if marketing_eligible else "not_proven",
     }
@@ -268,10 +345,24 @@ def main() -> int:
     parser.add_argument("--results", type=pathlib.Path, required=True)
     parser.add_argument("--report", type=pathlib.Path, required=True)
     parser.add_argument("--target", type=float, default=0.97)
+    parser.add_argument(
+        "--sealed-commitment",
+        help="Empreinte sha256 enregistrée avant toute exécution du holdout",
+    )
+    parser.add_argument(
+        "--development-corpus", action="append", type=pathlib.Path, default=[],
+        help="JSONL dev à exclure du holdout (répétable)",
+    )
     args = parser.parse_args()
     cases = load_cases(args.cases)
+    assert_no_development_prompt_reuse(
+        cases, load_development_prompts(args.development_corpus),
+    )
     results = load_results(args.results, {row["case_id"] for row in cases})
-    report = score(cases, results, target=args.target)
+    report = score(
+        cases, results, target=args.target,
+        sealed_commitment=args.sealed_commitment,
+    )
     write_private_report(args.report, report)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     return 0 if report["marketing_eligible"] else 2

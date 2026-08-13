@@ -11,6 +11,8 @@ from eval.execution_router import ExecutionStatus
 from eval.lifecycle import (ExecutionObservation, LifecycleMonitor, RecoveryAction,
                             plan_recovery)
 from eval.lifecycle_dispatcher import LifecycleDispatcher, recovery_summary
+from eval.pair_log import (begin_build, discard_build, record,
+                           record_detached_outcome, record_outcome)
 
 try:
     from .automation_store import AutomationStore
@@ -215,7 +217,7 @@ class ManagedRuntimeWorker:
                 "error_category": "worker_error", "output_type": None,
             }]}
         if is_event:
-            self.store.finish_graph_event(
+            verification = self.store.finish_graph_event(
                 claimed["workspace_id"], claimed["graph_id"], claimed["event_id"],
                 claimed["run_id"], state=state, result=result,
                 retry_delay_seconds=(
@@ -224,13 +226,19 @@ class ManagedRuntimeWorker:
                 ),
             )
         else:
-            self.store.finish_graph_run(
+            verification = self.store.finish_graph_run(
                 claimed["workspace_id"], claimed["graph_id"], claimed["run_id"],
                 state=state, result=result,
                 retry_delay_seconds=(
                     min(durable_retry_delays) if state == "failed" and durable_retry_delays
                     else None
                 ),
+            )
+        if verification is not None:
+            record_detached_outcome(
+                verification["repair_id"],
+                "ready" if verification["state"] == "succeeded" else "failed",
+                deliverable=verification["state"] == "succeeded",
             )
         return True
 
@@ -271,6 +279,11 @@ class ManagedRepairWorker:
         claimed = self.store.claim_graph_repair(lease_seconds=self.lease_seconds)
         if claimed is None:
             return False
+        trace_id = claimed["repair_id"]
+        begin_build(
+            trace_id, kind="managed_repair", privacy_mode="structural",
+            model="deterministic", policy="managed",
+        )
         try:
             repaired = self.repairer(claimed["automation"], {
                 "repair_class": claimed["repair_class"],
@@ -286,8 +299,17 @@ class ManagedRepairWorker:
             self.store.finish_graph_repair(
                 claimed["repair_id"], resolved=True, automation=repaired,
             )
+            record(
+                claimed["automation"].to_dict(), repaired.to_dict(),
+                claimed["repair_class"],
+                issue={"status": claimed.get("error_category") or "unknown"},
+            )
+            # Sandbox proves that the candidate is safe to publish.  The final
+            # outcome is deliberately deferred to the first production run.
+            discard_build(trace_id)
         except Exception:  # noqa: BLE001 - repair details remain private
             self.store.finish_graph_repair(claimed["repair_id"], resolved=False)
+            record_outcome(trace_id, "failed", deliverable=False)
         return True
 
     def _loop(self) -> None:

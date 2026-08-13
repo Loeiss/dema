@@ -55,6 +55,53 @@ def test_repair_build_id_is_joinable_to_final_outcome(tmp_path, monkeypatch):
     assert pair_log.record_outcome("job-unique", "ready", deliverable=True) is False
 
 
+def test_managed_ir_structural_trace_never_persists_operations_or_inputs(
+    tmp_path, monkeypatch,
+):
+    store = tmp_path / "pairs.jsonl"
+    outcomes = tmp_path / "outcomes.jsonl"
+    monkeypatch.setattr(pair_log, "STORE", store)
+    monkeypatch.setattr(pair_log, "OUTCOMES", outcomes)
+    before = {"steps": [{
+        "step_id": "private-step", "kind": "integration_action", "effect": "read",
+        "component_key": "private.operation", "inputs": {"email": "secret@example.test"},
+        "depends_on": [],
+    }]}
+    after = {"steps": [
+        before["steps"][0],
+        {"step_id": "fix", "kind": "control", "effect": "read", "depends_on": ["private-step"]},
+    ]}
+    pair_log.begin_build(
+        "managed-repair-1", "managed_repair", privacy_mode="structural",
+    )
+    assert pair_log.record(before, after, "dataflow") is True
+    assert pair_log.record_outcome(
+        "managed-repair-1", "ready", deliverable=True,
+    ) is True
+    persisted = store.read_text()
+    assert "secret@example.test" not in persisted
+    assert "private.operation" not in persisted
+    row = json.loads(persisted)
+    assert row["before_structure"]["step_count"] == 1
+    assert row["after_structure"]["step_count"] == 2
+    assert row["after_structure"]["dependency_count"] == 1
+
+
+def test_detached_managed_outcome_is_controlled_and_contains_no_error(tmp_path, monkeypatch):
+    outcomes = tmp_path / "outcomes.jsonl"
+    monkeypatch.setattr(pair_log, "OUTCOMES", outcomes)
+    assert pair_log.record_detached_outcome(
+        "0f33c437-32b1-4a80-9b8b-938327b6a349", "ready", deliverable=True,
+    ) is True
+    row = json.loads(outcomes.read_text())
+    assert row["kind"] == "managed_repair"
+    assert row["error"] is None
+    assert row["deliverable"] is True
+    assert pair_log.record_detached_outcome(
+        "bad/id", "ready", deliverable=True,
+    ) is False
+
+
 def test_server_jobs_use_unique_ids_and_finalize_worker_trace(tmp_path, monkeypatch):
     server = _server()
     store = tmp_path / "pairs.jsonl"

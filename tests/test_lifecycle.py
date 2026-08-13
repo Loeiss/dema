@@ -78,6 +78,12 @@ def test_engine_failure_routes_to_existing_repair_logic():
     assert decision.reason == "deterministic_checks_then_targeted_llm"
 
 
+def test_runtime_input_contract_is_owned_by_engine_repair():
+    decision = plan_recovery(_observation(error_category="runtime_input_contract"))
+    assert decision.owner is FailureOwner.ENGINE
+    assert decision.action is RecoveryAction.REPAIR
+
+
 def test_monitor_log_never_contains_raw_issue_or_idempotency_key(tmp_path):
     monitor = LifecycleMonitor(data_dir=tmp_path)
     observation = _observation(

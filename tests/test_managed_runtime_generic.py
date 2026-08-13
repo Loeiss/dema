@@ -26,6 +26,7 @@ from managed_runtime import (ManagedRepairWorker, ManagedRuntimeWorker,  # noqa:
                              StoreIdempotencyLedger)
 from integrations.composio import ComposioProvider  # noqa: E402
 from integrations.oomol import OOMOLProvider  # noqa: E402
+from eval import pair_log  # noqa: E402
 
 
 def _contract(provider="composio", *, effect=Effect.READ, idempotent=False,
@@ -642,11 +643,14 @@ def test_graph_repair_queue_is_tenant_scoped_and_idempotent_per_run(tmp_path):
         raise AssertionError("cross-tenant repair accepted")
 
 
-def test_repair_worker_claims_validates_and_publishes_atomically(tmp_path):
+def test_repair_worker_claims_validates_and_publishes_atomically(tmp_path, monkeypatch):
+    monkeypatch.setattr(pair_log, "STORE", tmp_path / "repair_pairs.jsonl")
+    monkeypatch.setattr(pair_log, "OUTCOMES", tmp_path / "repair_outcomes.jsonl")
+    now = [1_000]
     store = AutomationStore({
         "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
         "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
-    }, clock=lambda: 1_000)
+    }, clock=lambda: now[0])
     graph = store.create_graph("workspace-a", "Lecture", _read_graph(), activate=True)
     claimed = store.claim_due_graph()
     repair_id = store.enqueue_graph_repair(
@@ -674,6 +678,30 @@ def test_repair_worker_claims_validates_and_publishes_atomically(tmp_path):
     }
     assert dashboard["repairs_pending"] == 0
     assert dashboard["last_repair_at"] == 1_000
+    repair = json.loads((tmp_path / "repair_pairs.jsonl").read_text())
+    assert repair["build_id"] == repair_id
+    assert repair["cls"] == "dataflow"
+    assert not (tmp_path / "repair_outcomes.jsonl").exists()
+    # The sandbox validator does not count as the final outcome. Only the first
+    # completed production run closes the repair trace.
+    now[0] = 1_001
+    assert ManagedRuntimeWorker(
+        store, {"composio": FakeProvider("read")},
+    ).run_once() is True
+    outcome = json.loads((tmp_path / "repair_outcomes.jsonl").read_text())
+    assert outcome["build_id"] == repair_id
+    assert outcome["deliverable"] is True
+    assert outcome["final_outcome"] == "ready"
+    with store._connect() as database:
+        verification = database.execute(
+            """SELECT verification_state,verification_run_id
+               FROM managed_graph_repairs WHERE id=?""", (repair_id,),
+        ).fetchone()
+    assert verification["verification_state"] == "succeeded"
+    assert verification["verification_run_id"]
+    assert store.graph_dashboard("workspace-a", graph["id"])["repair_verifications"] == {
+        "pending": 0, "succeeded": 1, "failed": 0,
+    }
 
 
 def test_graph_dashboard_reports_failed_repairs_without_error_payloads(tmp_path):
@@ -696,7 +724,9 @@ def test_graph_dashboard_reports_failed_repairs_without_error_payloads(tmp_path)
     assert "provider_rate_limit" not in json.dumps(dashboard)
 
 
-def test_repair_worker_rejects_a_noop_even_if_validator_accepts(tmp_path):
+def test_repair_worker_rejects_a_noop_even_if_validator_accepts(tmp_path, monkeypatch):
+    monkeypatch.setattr(pair_log, "STORE", tmp_path / "repair_pairs.jsonl")
+    monkeypatch.setattr(pair_log, "OUTCOMES", tmp_path / "repair_outcomes.jsonl")
     store = AutomationStore({
         "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
         "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
@@ -715,9 +745,14 @@ def test_repair_worker_rejects_a_noop_even_if_validator_accepts(tmp_path):
             "SELECT state FROM managed_graph_repairs WHERE id=?", (repair_id,),
         ).fetchone()[0]
     assert state == "failed"
+    outcome = json.loads((tmp_path / "repair_outcomes.jsonl").read_text())
+    assert outcome["final_outcome"] == "failed"
+    assert outcome["deliverable"] is False
 
 
-def test_repair_worker_fails_closed_when_validator_rejects(tmp_path):
+def test_repair_worker_fails_closed_when_validator_rejects(tmp_path, monkeypatch):
+    monkeypatch.setattr(pair_log, "STORE", tmp_path / "repair_pairs.jsonl")
+    monkeypatch.setattr(pair_log, "OUTCOMES", tmp_path / "repair_outcomes.jsonl")
     store = AutomationStore({
         "FLUXO_AUTOMATION_DB": str(tmp_path / "automation.sqlite3"),
         "FLUXO_AUTOMATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),

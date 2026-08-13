@@ -1,0 +1,37 @@
+{
+  "claim": "not_proven",
+  "development": {
+    "capability_understanding": {
+      "rate": 1.0,
+      "successes": 30,
+      "total": 30,
+      "wilson_lower_95": 0.8865
+    },
+    "immediate_compilation": {
+      "rate": 0.3333,
+      "successes": 10,
+      "total": 30,
+      "wilson_lower_95": 0.1923
+    },
+    "note": "authored development; no provider execution authority"
+  },
+  "metrics_are_not_combinable": true,
+  "product_client_ready_rate": null,
+  "regression": {
+    "controlled_write_cases": {
+      "rate": 1.0,
+      "successes": 4,
+      "total": 4,
+      "wilson_lower_95": 0.5101
+    },
+    "note": "reviewed cases; protects closed classes, not generalization",
+    "real_reads_captured_writes": {
+      "rate": 1.0,
+      "successes": 30,
+      "total": 30,
+      "wilson_lower_95": 0.8865
+    }
+  },
+  "schema_version": 1,
+  "unseen_client_ready_holdout": null
+}
