@@ -139,6 +139,29 @@ def test_automatic_probe_refuses_required_customer_value(tmp_path):
     ) is None
 
 
+def test_automatic_probe_uses_non_matching_marker_for_plain_search_query(tmp_path):
+    inputs = [{"name": "query", "type": "string", "required": True}]
+    outputs = [{"name": "items", "type": "array", "required": True}]
+    target = tmp_path / "query-candidate.json"
+    target.write_text(json.dumps({
+        "schema_version": "1.0", "authority": AUTHORITY, "candidates": [{
+            "provider": "composio", "app": "dropbox",
+            "action": "DROPBOX_FILES_SEARCH", "version": "20260812_00",
+            "name": "Search files", "effect": "read",
+            "status": "read_sandbox_candidate", "sandbox_read_eligible": True,
+            "managed_auth_available": True, "inputs": inputs, "outputs": outputs,
+            "schema_hash": _schema_hash(inputs, outputs),
+        }],
+    }))
+    target.chmod(0o600)
+    probe = automatic_read_probe_inputs(
+        candidate_id="composio:dropbox:DROPBOX_FILES_SEARCH@20260812_00",
+        candidates_path=target,
+    )
+    assert set(probe or {}) == {"query"}
+    assert str(probe["query"]).startswith("__fluxo_certification_no_match_")
+
+
 def test_automatic_operation_is_stable_and_collision_safe(tmp_path):
     candidate = _candidate_file(tmp_path)
     candidate_id = "composio:linear:LINEAR_LIST_LINEAR_TEAMS@20260812_00"

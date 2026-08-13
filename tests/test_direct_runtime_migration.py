@@ -64,7 +64,10 @@ def test_main_build_capability_selector_queues_exact_uncertified_action(monkeypa
         "Liste mes tâches Asana", "Liste mes tâches Asana", "", "composio",
         candidate, {}, False,
     )
-    assert result["candidate_actions"] == (selected,)
+    assert result["candidate_actions"][0] == selected
+    assert all(row.app == "asana" for row in result["candidate_actions"])
+    if selected.required_inputs:
+        assert any(not row.required_inputs for row in result["candidate_actions"][1:])
     assert result["covered"] is True
 
 

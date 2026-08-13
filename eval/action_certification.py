@@ -39,6 +39,7 @@ _PAGE_LIMIT_FIELDS = frozenset({
     "first", "limit", "max_records", "max_results", "maxrecords",
     "maxresults", "page_size", "pagesize", "per_page", "top",
 })
+_SAFE_QUERY_FIELDS = frozenset({"q", "query", "search_query", "searchquery"})
 
 
 def _private_json(path: pathlib.Path) -> Any:
@@ -73,10 +74,10 @@ def automatic_read_probe_inputs(
     """Return a minimal value-free probe for a strict read candidate.
 
     Automatic certification is intentionally narrower than the manual CLI.  It
-    never invents a resource id, address, query or date.  Therefore only reads
-    with no provider-required value are eligible.  A recognized optional page
-    limit is set to one to minimize the amount of customer data transiently
-    returned by the provider; all other optional fields remain absent.
+    never invents a resource id, address or date. Reads with no provider-required
+    value are eligible. A required plain-text search query is probed with a
+    deterministic impossible marker so transport/schema can be proven without
+    retrieving customer records. A recognized optional page limit is set to one.
     """
     candidate = CandidateActionCatalog.from_file(candidates_path).require(candidate_id)
     raw = _raw_candidate(candidates_path, candidate_id)
@@ -84,24 +85,31 @@ def automatic_read_probe_inputs(
         candidate.provider != "composio"
         or candidate.effect != "read"
         or not candidate.sandbox_read_eligible
-        or candidate.required_inputs
     ):
         return None
     fields = raw.get("inputs")
     if not isinstance(fields, list):
         raise ActionCertificationError("schéma candidat invalide")
     probe: dict[str, Any] = {}
+    required_seen: set[str] = set()
     for field in fields:
         if not isinstance(field, Mapping):
             raise ActionCertificationError("schéma candidat invalide")
         name = str(field.get("name") or "")
         normalized = _OPERATION_PART.sub("_", name.lower()).strip("_")
         field_type = str(field.get("type") or "").strip().lower()
+        if field.get("required") is True:
+            required_seen.add(name)
+            if normalized not in _SAFE_QUERY_FIELDS or field_type not in {"string", "str"}:
+                return None
+            digest = hashlib.sha256(candidate_id.encode("utf-8")).hexdigest()[:16]
+            probe[name] = f"__fluxo_certification_no_match_{digest}__"
         if normalized in _PAGE_LIMIT_FIELDS and field_type in {
             "integer", "int", "number",
         }:
             probe[name] = 1
-            break
+    if required_seen != set(candidate.required_inputs):
+        return None
     return probe
 
 

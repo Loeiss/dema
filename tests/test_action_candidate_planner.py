@@ -146,8 +146,14 @@ def test_capability_selection_separates_certified_and_candidate_authority():
         effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
     )])
     candidate = _candidate("HUBSPOT_SEARCH_CONTACTS")
+    slack_candidate = CandidateAction(
+        "composio", "slack", "SLACK_SEARCH_MESSAGES", "20260812_00",
+        "Search messages", "read", "read_sandbox_candidate", True, True,
+        ("query",),
+    )
     prompt = capability_selection_prompt(
-        "Liste Slack puis HubSpot", "", managed, "composio", [candidate],
+        "Liste Slack puis HubSpot", "", managed, "composio",
+        [candidate, slack_candidate],
     )
     assert "sans encore configurer leurs valeurs" in prompt
     assert "sans identifiant client" in prompt
@@ -157,7 +163,7 @@ def test_capability_selection_separates_certified_and_candidate_authority():
     result = parse_capability_selection({
         "covered": True, "certified_operations": ["slack.list_channels"],
         "candidate_actions": [candidate.key], "missing_capabilities": [],
-    }, managed, "composio", [candidate])
+    }, managed, "composio", [candidate, slack_candidate])
     assert result["candidate_actions"] == (candidate,)
     assert capability_review_status(result) == "certification_required"
     assert capability_review_status({
@@ -174,7 +180,7 @@ def test_capability_selection_separates_certified_and_candidate_authority():
         parse_capability_selection({
             "covered": True, "certified_operations": ["slack.delete_everything"],
             "candidate_actions": [], "missing_capabilities": [],
-        }, managed, "composio", [candidate])
+        }, managed, "composio", [candidate, slack_candidate])
 
 
 def test_promoted_exact_provider_action_is_hidden_and_rejected_as_candidate():
@@ -284,3 +290,69 @@ def test_french_business_terms_retrieve_long_tail_reads():
     }
     for request, expected_action in cases.items():
         assert expected_action in {row.action for row in catalog.shortlist(request)}
+
+
+def test_shortlist_reserves_value_free_discovery_reads_for_large_apps():
+    direct = CandidateAction(
+        "composio", "trello", "TRELLO_GET_BOARDS_CARDS_BY_ID_BOARD", "v1",
+        "Get board cards", "read", "read_sandbox_candidate", True, True,
+        ("idBoard",),
+    )
+    discovery = CandidateAction(
+        "composio", "trello", "TRELLO_GET_MEMBERS_BOARDS_BY_ID_MEMBER", "v1",
+        "List member boards", "read", "read_sandbox_candidate", True, True, (),
+    )
+    noise = [CandidateAction(
+        "composio", "trello", f"TRELLO_GET_BOARD_CARDS_VARIANT_{index}", "v1",
+        "Get board cards", "read", "read_sandbox_candidate", True, True,
+        ("idBoard",),
+    ) for index in range(25)]
+    catalog = CandidateActionCatalog([direct, discovery, *noise])
+    rows = catalog.shortlist("Liste les cartes du tableau Trello", limit=20)
+    assert direct in rows
+    assert discovery in rows
+    assert len(rows) == 20
+
+
+def test_capability_parser_adds_exact_discovery_for_required_resource_id():
+    direct = CandidateAction(
+        "composio", "asana", "ASANA_GET_TASKS_FROM_A_PROJECT", "v1",
+        "Get project tasks", "read", "read_sandbox_candidate", True, True,
+        ("project_gid",),
+    )
+    discovery = CandidateAction(
+        "composio", "asana", "ASANA_GET_MULTIPLE_PROJECTS", "v1",
+        "List projects", "read", "read_sandbox_candidate", True, True, (),
+    )
+    result = parse_capability_selection({
+        "covered": True,
+        "certified_operations": [],
+        "candidate_actions": [direct.key],
+        "missing_capabilities": [],
+    }, ManagedActionCatalog(), "composio", [direct, discovery])
+    assert result["candidate_actions"] == (direct, discovery)
+
+
+def test_capability_selection_rejects_certified_operation_from_another_app():
+    candidate = CandidateAction(
+        "composio", "dropbox", "DROPBOX_FILES_SEARCH", "v1",
+        "Search Dropbox files", "read", "read_sandbox_candidate", True, True,
+        ("query",),
+    )
+    managed = ManagedActionCatalog([ManagedActionContract(
+        provider="composio", operation="airtable.list_bases", app="airtable",
+        component_key="airtable.list_bases", component_version="1.0.0",
+        provider_action="AIRTABLE_LIST_BASES", provider_version="v1",
+        effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
+    )])
+    prompt = capability_selection_prompt(
+        "Recherche des PDF Dropbox", "", managed, "composio", [candidate],
+    )
+    assert "airtable.list_bases" not in prompt
+    with pytest.raises(CandidateCatalogError, match="inventée"):
+        parse_capability_selection({
+            "covered": True,
+            "certified_operations": ["airtable.list_bases"],
+            "candidate_actions": [candidate.key],
+            "missing_capabilities": [],
+        }, managed, "composio", [candidate])

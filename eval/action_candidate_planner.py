@@ -23,6 +23,17 @@ except ImportError:  # pragma: no cover
 AUTHORITY = "candidate_only_reviewed_manifest_grants_execution"
 _TOKEN = re.compile(r"[a-z0-9]{2,}")
 _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,240}$")
+_DISCOVERY_VERBS = frozenset({
+    "find", "get", "list", "multiple", "search", "browse", "enumerate",
+})
+_MUTATING_VERBS = frozenset({
+    "add", "archive", "create", "delete", "move", "remove", "send", "update",
+})
+_DISCOVERY_NOISE = frozenset({
+    "allocation", "allocations", "emoji", "invited", "membership", "memberships",
+    "role", "roles", "status", "statuses", "template", "templates",
+})
+_IDENTIFIER_MARKERS = frozenset({"id", "gid", "uuid", "key"})
 
 
 class CandidateCatalogError(ValueError):
@@ -239,6 +250,61 @@ class CandidateActionCatalog:
     def __len__(self) -> int:
         return len(self._rows)
 
+    @staticmethod
+    def _field_tokens(value: str) -> frozenset[str]:
+        """Split provider field names, including camelCase identifiers."""
+        expanded = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(value or ""))
+        return _tokens(expanded.replace("-", "_"))
+
+    @classmethod
+    def _identifier_resources(cls, row: CandidateAction) -> frozenset[str]:
+        """Return resource nouns from required id-like provider inputs."""
+        resources: set[str] = set()
+        for field in row.required_inputs:
+            tokens = set(cls._field_tokens(field))
+            if tokens & _IDENTIFIER_MARKERS:
+                resources.update(tokens - _IDENTIFIER_MARKERS)
+        return frozenset(resources)
+
+    def _discovery_score(
+        self, row: CandidateAction, query: frozenset[str], *, resources: frozenset[str] = frozenset(),
+    ) -> int:
+        """Score safe, value-free reads which can discover later identifiers."""
+        if (
+            row.effect != "read" or row.required_inputs
+            or not row.sandbox_read_eligible or not row.managed_auth_available
+        ):
+            return 0
+        tokens = self._tokens[row.key]
+        if not tokens & _DISCOVERY_VERBS or tokens & _MUTATING_VERBS:
+            return 0
+        resource_forms = set(resources)
+        resource_forms.update(f"{value}s" for value in resources if not value.endswith("s"))
+        resource_overlap = tokens & resource_forms
+        query_overlap = tokens & query
+        if resources and not resource_overlap:
+            return 0
+        if not resources and not query_overlap:
+            return 0
+        action_tokens = _tokens(row.action)
+        score = len(resource_overlap) * 40 + len(query_overlap) * 5 + 1
+        score += 12 if action_tokens & {"find", "list", "multiple", "search"} else 0
+        score -= len(action_tokens & _DISCOVERY_NOISE) * 15
+        return max(0, score)
+
+    def _discovery_rows(
+        self, app: str, query: frozenset[str], *, resources: frozenset[str] = frozenset(),
+        maximum: int = 4,
+    ) -> tuple[CandidateAction, ...]:
+        """Return a bounded set of zero-input discovery reads for one app."""
+        scored = [
+            (self._discovery_score(row, query, resources=resources), row.key, row)
+            for row in self._rows if row.app == app
+        ]
+        scored = [item for item in scored if item[0] > 0]
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return tuple(item[2] for item in scored[:maximum])
+
     def require(self, candidate_id: str) -> CandidateAction:
         try:
             return self._by_key[str(candidate_id)]
@@ -266,18 +332,44 @@ class CandidateActionCatalog:
             score += 3 if row.sandbox_read_eligible else 0
             scored.append((score, row.app in query, row.key, row))
         scored.sort(key=lambda item: (-item[0], -int(item[1]), item[2]))
+        # Reserve a few slots for value-free discovery reads. Otherwise large
+        # providers fill their per-app quota with direct actions requiring a
+        # board/project/folder id, leaving the planner no way to discover it.
+        reserved: dict[str, tuple[CandidateAction, ...]] = {}
+        for app in requested_apps:
+            resources = frozenset().union(*(
+                self._identifier_resources(item[3])
+                for item in scored if item[3].app == app
+            ))
+            requested_resources = frozenset(
+                value for value in resources
+                if value in query or f"{value}s" in query
+            )
+            resources = requested_resources or resources
+            specific = self._discovery_rows(
+                app, query, resources=resources, maximum=3,
+            ) if resources else ()
+            generic = self._discovery_rows(app, query, maximum=4)
+            reserved[app] = tuple(dict.fromkeys((*specific, *generic)))[:4]
         # Prevent one large integration from crowding every other explicitly
         # requested app out of the model's bounded context.
         per_app: dict[str, int] = {}
         result = []
         for item in scored:
             row = item[3]
-            if per_app.get(row.app, 0) >= 20:
+            lexical_cap = 20 - len(reserved.get(row.app, ()))
+            if per_app.get(row.app, 0) >= lexical_cap:
                 continue
             result.append(row)
             per_app[row.app] = per_app.get(row.app, 0) + 1
             if len(result) == limit:
                 break
+        selected = {row.key for row in result}
+        for app in sorted(reserved):
+            for row in reserved[app]:
+                if row.key not in selected and len(result) < limit:
+                    result.append(row)
+                    selected.add(row.key)
         if len(result) < limit and not requested_apps:
             selected = {row.key for row in result}
             result.extend(item[3] for item in scored
@@ -357,14 +449,17 @@ def capability_selection_prompt(
     internal_capabilities: Iterable[str] = (),
 ) -> str:
     """Ask only which capabilities are needed, independently of client values."""
+    supplied = tuple(shortlist)
+    requested_apps = {row.app for row in supplied}
     certified = [{
         "operation": row.operation, "application": row.app, "effect": row.effect.value,
         "allowed_inputs": sorted(row.allowed_inputs),
         "required_inputs": sorted(row.required_inputs),
         "required_any_of": [sorted(group) for group in row.required_any_of],
-    } for row in managed.contracts(provider)]
+    } for row in managed.contracts(provider)
+        if not requested_apps or row.app in requested_apps]
     candidates = [
-        row.prompt_dict() for row in _unpromoted_candidates(shortlist, managed)
+        row.prompt_dict() for row in _unpromoted_candidates(supplied, managed)
     ]
     internal = tuple(dict.fromkeys(str(value) for value in internal_capabilities))
     if any(value != "compute.transform" for value in internal):
@@ -429,11 +524,16 @@ def parse_capability_selection(
             or any(not isinstance(value, str) or not value.strip() or len(value) > 160
                    for value in missing)):
         raise CandidateCatalogError("sélection de capacités invalide")
-    certified_available = {row.operation for row in managed.contracts(provider)}
+    supplied_rows = tuple(shortlist)
+    requested_apps = {row.app for row in supplied_rows}
+    certified_available = {
+        row.operation for row in managed.contracts(provider)
+        if not requested_apps or row.app in requested_apps
+    }
     certified = tuple(str(value) for value in certified_raw)
     if len(set(certified)) != len(certified) or not set(certified) <= certified_available:
         raise CandidateCatalogError("opération certifiée inventée")
-    supplied = {row.key: row for row in shortlist}
+    supplied = {row.key: row for row in supplied_rows}
     available = {
         row.key: row for row in _unpromoted_candidates(supplied.values(), managed)
     }
@@ -442,6 +542,37 @@ def parse_capability_selection(
         raise CandidateCatalogError("action candidate inventée")
     if not set(candidate_ids) <= set(available):
         raise CandidateCatalogError("action candidate déjà certifiée")
+    # Deterministically add an available discovery read when the chosen action
+    # requires a provider resource id. This remains non-executable metadata and
+    # can only pick from the exact shortlist supplied to the model.
+    augmented = list(candidate_ids)
+    selected_rows = [available[key] for key in augmented]
+    for selected in tuple(selected_rows):
+        resources = CandidateActionCatalog._identifier_resources(selected)
+        if not resources:
+            continue
+        if any(
+            row.app == selected.app
+            and CandidateActionCatalog((row,))._discovery_score(
+                row, frozenset(), resources=resources,
+            ) > 0
+            for row in selected_rows
+        ):
+            continue
+        discovery = sorted(
+            (
+                row for row in available.values()
+                if row.app == selected.app
+                and CandidateActionCatalog((row,))._discovery_score(
+                    row, frozenset(), resources=resources,
+                ) > 0
+            ),
+            key=lambda row: row.key,
+        )
+        if discovery and len(augmented) < 12:
+            augmented.append(discovery[0].key)
+            selected_rows.append(discovery[0])
+    candidate_ids = tuple(augmented)
     internal_available = set(str(value) for value in internal_capabilities)
     if internal_available - {"compute.transform"}:
         raise CandidateCatalogError("capacité interne invalide")
