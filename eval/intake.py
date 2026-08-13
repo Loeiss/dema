@@ -74,8 +74,12 @@ le score, le classement, chaque sortie : tableur, email, fichier...). Intègre d
 étapes les VALEURS que le client a données (destinataire, seuils, horaire, mots-clés...).
 Puis une ligne "Réglé pour vous : <les valeurs captées + ce qu'on CRÉE automatiquement
 (nouvelle feuille, nouveau dossier) pour que vous n'ayez rien à pointer ni à comprendre>."
-Puis une ligne "Il vous restera juste, en 1 clic au déploiement : <autoriser vos comptes
-(ex : Google) dans leur fenêtre officielle>."
+Puis UNE ligne d'état des connexions, fidèle aux réponses :
+- si les applications nécessaires sont déjà indiquées comme connectées, écris
+  "Comptes déjà connectés : <applications>. Aucune nouvelle autorisation nécessaire." ;
+- sinon écris "Il vous restera juste, en 1 clic au déploiement : <applications encore
+  à autoriser dans leur fenêtre officielle>."
+Ne redemande jamais d'autoriser une application marquée connectée.
 Termine par "C'est bien ça ?"
 
 <<FREE_TEXT_RULE>>

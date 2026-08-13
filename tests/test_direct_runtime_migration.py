@@ -50,6 +50,62 @@ def test_email_value_does_not_invent_a_gmail_integration() -> None:
     assert apps == {"stripe"}
 
 
+def test_narrow_recipe_is_not_selected_for_a_larger_multi_app_request() -> None:
+    request = (
+        "Lis les contacts HubSpot, cherche leurs échanges Gmail sans réponse, "
+        "prépare un brouillon, mets à jour Google Sheets, publie dans Slack et "
+        "crée une entrée Notion."
+    )
+    assert server._complete_common_vertical_operations(request, "composio") is None
+
+
+def test_narrow_recipe_remains_when_it_covers_the_whole_request() -> None:
+    request = (
+        "Chaque matin, trouve les fils Gmail sans réponse depuis deux jours et "
+        "prépare un brouillon de relance."
+    )
+    assert server._complete_common_vertical_operations(request, "composio") == (
+        "gmail.get_profile", "gmail.list_threads", "gmail.fetch_thread",
+        "gmail.create_draft",
+    )
+
+
+def test_complex_crm_plan_gets_write_discovery_and_worker_guarantees() -> None:
+    redundant_sheet_candidate = CandidateAction(
+        provider="composio", app="googlesheets",
+        action="GOOGLESHEETS_SEARCH_SPREADSHEETS", version="20260812_00",
+        name="Search spreadsheets", effect="read",
+        status="read_sandbox_candidate", sandbox_read_eligible=True,
+        managed_auth_available=True, required_inputs=(),
+    )
+    selected = server._complete_managed_capability_selection(
+        "Récupère les contacts HubSpot, ajoute ou met à jour Google Sheets sans "
+        "doublon, crée un brouillon Gmail, publie le résumé et le bilan dans "
+        "Slack puis crée une entrée Notion. Reprend après interruption.",
+        "composio",
+        {
+            "covered": False,
+            "certified_operations": ["hubspot.list_contacts"],
+            "candidate_actions": (redundant_sheet_candidate,),
+            "internal_capabilities": ["compute.transform"],
+            "missing_capabilities": [
+                "Mettre à jour Google Sheets sans doublon",
+                "Reprise après interruption avec état persistant",
+            ],
+        },
+    )
+    assert selected["covered"] is True
+    assert selected["missing_capabilities"] == []
+    assert selected["candidate_actions"] == ()
+    assert set(selected["certified_operations"]) >= {
+        "hubspot.list_contacts", "google_sheets.upsert_rows",
+        "google_sheets.get_values",
+        "gmail.get_profile", "gmail.fetch_emails", "gmail.create_draft",
+        "slack.find_channels", "slack.send_message",
+        "notion.search_pages", "notion.create_page",
+    }
+
+
 def test_main_build_capability_selector_queues_exact_uncertified_action(monkeypatch) -> None:
     candidate = server._action_candidate_catalog().shortlist(
         "Liste mes tâches Asana", limit=20,

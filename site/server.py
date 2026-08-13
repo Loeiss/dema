@@ -825,7 +825,7 @@ def _prepare_managed_plan(provider_id: str, payload: dict[str, Any], build_id: s
             request_text=request_text,
             python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
         )
-    if common_vertical_required_operations(request_text):
+    if _complete_common_vertical_operations(request_text, provider_id):
         return build_common_vertical_plan(
             request_text, catalog, provider_id, build_id=build_id,
             python_runtime_version=REVIEWED_RUNTIMES[Language.PYTHON],
@@ -956,6 +956,113 @@ def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
     except CandidateCatalogError:
         discovered = frozenset()
     return set(discovered), set()
+
+
+def _complete_common_vertical_operations(
+    text: str, provider_id: str,
+) -> tuple[str, ...] | None:
+    """Select a narrow recipe only when it covers every requested application."""
+    operations = common_vertical_required_operations(text)
+    if not operations:
+        return None
+    catalog = _managed_action_catalog()
+    operation_apps = {
+        catalog.require_operation(provider_id, operation).app
+        for operation in operations
+    }
+    requested_apps, _unsupported = _managed_request_apps(text)
+    if requested_apps and not requested_apps <= operation_apps:
+        return None
+    return operations
+
+
+def _complete_managed_capability_selection(
+    text: str, provider_id: str, selection: dict[str, Any],
+) -> dict[str, Any]:
+    """Add deterministic companion operations and platform-owned guarantees.
+
+    The model identifies business capabilities, but it must not report the
+    durable worker (leases, restart recovery and write idempotency) as a missing
+    external action.  Likewise, human resource labels require reviewed discovery
+    reads before writes.  All additions remain exact catalog operations.
+    """
+    value = str(text or "").lower()
+    requested_apps, _unsupported = _managed_request_apps(text)
+    operations = list(selection.get("certified_operations") or ())
+
+    def add(operation: str) -> None:
+        _managed_action_catalog().require_operation(provider_id, operation)
+        if operation not in operations:
+            operations.append(operation)
+
+    if "google_sheets" in requested_apps and any(marker in value for marker in (
+        "met à jour", "mettre à jour", "ajoute ou", "upsert", "sans doublon",
+    )):
+        add("google_sheets.get_values")
+        add("google_sheets.upsert_rows")
+    if "slack" in requested_apps and any(marker in value for marker in (
+        "publie", "publier", "envoie", "envoyer", "bilan", "résumé", "resume",
+    )):
+        add("slack.find_channels")
+        add("slack.send_message")
+    if "notion" in requested_apps and any(marker in value for marker in (
+        "crée", "cree", "créer", "creer", "ajoute", "ajouter", "entrée", "entree",
+    )):
+        add("notion.search_pages")
+        add("notion.create_page")
+    if "gmail" in requested_apps and any(marker in value for marker in (
+        "brouillon", "draft",
+    )):
+        add("gmail.get_profile")
+        add("gmail.fetch_emails")
+        add("gmail.create_draft")
+
+    platform_markers = (
+        "reprise", "reprend", "interruption", "redémarrage", "redemarrage",
+        "progression", "persist", "checkpoint", "idempot",
+    )
+    missing = []
+    for item in selection.get("missing_capabilities") or ():
+        missing_value = str(item)
+        normalized_missing = missing_value.lower()
+        if any(marker in normalized_missing for marker in platform_markers):
+            continue
+        if "doublon" in normalized_missing and (
+            "compute.transform" in (selection.get("internal_capabilities") or ())
+            or "google_sheets.upsert_rows" in operations
+        ):
+            continue
+        if "google_sheets.upsert_rows" in operations and any(
+            marker in normalized_missing
+            for marker in ("google sheet", "sheets", "feuille", "classeur")
+        ):
+            continue
+        missing.append(missing_value)
+    completed = dict(selection)
+    completed["certified_operations"] = operations
+    completed["missing_capabilities"] = missing
+    candidates = list(selection.get("candidate_actions") or ())
+    if "google_sheets.upsert_rows" in operations:
+        # The reviewed upsert contract already performs the existing-row lookup
+        # and write atomically.  Candidate Sheets search/create/batch actions are
+        # redundant here and would otherwise pause a perfectly executable build.
+        candidates = [
+            candidate for candidate in candidates
+            if (
+                canonical_from_provider(
+                    provider_id, str(getattr(candidate, "app", "")),
+                ) != "google_sheets"
+                and re.sub(
+                    r"[^a-z0-9]+", "",
+                    str(getattr(candidate, "app", "")).lower(),
+                ) != "googlesheets"
+            )
+        ]
+    completed["candidate_actions"] = tuple(candidates)
+    completed["covered"] = bool(
+        selection.get("covered") is True or not missing
+    )
+    return completed
 
 
 def _managed_intake_apps(
@@ -1161,7 +1268,7 @@ def _select_managed_capabilities(
     elif detects_email_journal_vertical(request_text):
         required = email_journal_required_operations()
     else:
-        required = common_vertical_required_operations(request_text)
+        required = _complete_common_vertical_operations(request_text, provider_id)
     if required:
         for operation in required:
             _managed_action_catalog().require_operation(provider_id, operation)
@@ -1181,10 +1288,13 @@ def _select_managed_capabilities(
         prompt, request_text, cap=90, on_usage=on_usage,
     ):
         try:
-            return parse_capability_selection(
+            selected = parse_capability_selection(
                 payload, _managed_action_catalog(), provider_id,
                 candidate_shortlist,
                 internal_capabilities=internal_capabilities,
+            )
+            return _complete_managed_capability_selection(
+                request_text, provider_id, selected,
             )
         except CandidateCatalogError:
             continue
@@ -8945,7 +9055,11 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         _managed_provider = "composio" if "composio" in _managed_runtime_providers() else (
             "oomol" if "oomol" in _managed_runtime_providers() else ""
         )
-        _managed_request_text = f"{ask}\n{answers}"
+        # The accepted plan contains resolved resources and the clarified business
+        # contract.  Building from the earlier request alone made the rich plan a
+        # display-only artifact and could select an undersized recipe.
+        _managed_request_text = f"{ask}\n{answers}\nPLAN VALIDÉ :\n{plan}".strip()
+        _managed_planner_ask = f"{ask}\nPLAN VALIDÉ :\n{plan}".strip()
         _managed_apps, _managed_unsupported = _managed_request_apps(_managed_request_text)
         try:
             _managed_candidates = _action_candidate_catalog().shortlist(ask, answers)
@@ -8963,7 +9077,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 _capabilities, _auto_certification = (
                     _select_and_certify_managed_capabilities(
                         str(j.get("workspace_id") or ""), _managed_request_text,
-                        ask, answers, _managed_provider, _managed_candidates,
+                        _managed_planner_ask, answers, _managed_provider,
+                        _managed_candidates,
                         _managed_runtimes, _pure_compute_request,
                         on_usage=meter.usage("gen", "managed_capability_selection"),
                     )
@@ -9008,7 +9123,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             _managed_provider, _operation,
                         )
                 _managed_prompt = planner_prompt(
-                    ask, answers, _managed_action_catalog(), _managed_provider,
+                    _managed_planner_ask, answers, _managed_action_catalog(),
+                    _managed_provider,
                     polyglot_runtimes=_managed_runtimes,
                     validated_operations=_known_operations,
                     validated_internal_capabilities=_capabilities[
@@ -9019,7 +9135,9 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     _managed_prompt += "\n\n" + called_contacts_planner_instruction()
                 elif detects_email_journal_vertical(_managed_request_text):
                     _managed_prompt += "\n\n" + email_journal_planner_instruction()
-                if common_vertical_required_operations(_managed_request_text):
+                if _complete_common_vertical_operations(
+                    _managed_request_text, _managed_provider,
+                ):
                     _managed_payload = {"applicable": True}
                     _managed_prepared = _prepare_managed_plan(
                         _managed_provider, _managed_payload, job,
@@ -11556,7 +11674,7 @@ class H(BaseHTTPRequestHandler):
                             "certified_operations": capabilities["certified_operations"],
                             "candidate_actions": [], "fallback": None,
                         }
-                    if common_vertical_required_operations(request_text):
+                    if _complete_common_vertical_operations(request_text, provider_id):
                         payload = {"applicable": True}
                         prepared = _prepare_managed_plan(
                             provider_id, payload, build_id, request_text=request_text,

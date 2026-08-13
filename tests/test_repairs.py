@@ -1813,6 +1813,7 @@ def test_question_calibration_and_free_text():
     assert "Détails supplémentaires" in intake.FREE_TEXT_RULE
     assert "Détails supplémentaires" in intake.PLAN_PROMPT
     assert "<<FREE_TEXT_RULE>>" not in intake.PLAN_PROMPT      # token bien substitué
+    assert "Ne redemande jamais d'autoriser une application marquée connectée" in intake.PLAN_PROMPT
     intake.PLAN_PROMPT.format(ask="x", answers="y")            # se formate toujours
 
     # 4) côté serveur : le build injecte la même règle et /api/questions route le modèle
