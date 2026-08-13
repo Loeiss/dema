@@ -81,6 +81,7 @@
           </div>
           <p class="small muted" id="integrationSecretHelp" style="margin:6px 0 0"></p>
         </div>
+        <p class="small muted" id="integrationConnectionHelp" style="margin:10px 0 0" hidden></p>
       </div>
       <div class="card" id="certificationQueueCard" style="margin-top:14px" hidden>
         <b style="font-size:15px">Capacités en préparation</b>
@@ -325,7 +326,7 @@ async function refreshIntegrationApps(){
       return (Array.isArray(result.apps)?result.apps:[]).map(app=>({
         provider:provider.provider,app:app.app,label:app.label||app.app,
         auth_mode:app.auth_mode||'oauth',credential_label:app.credential_label||'',
-        credential_help:app.credential_help||''
+        credential_help:app.credential_help||'',connection_help:app.connection_help||''
       }));
     }));
     const seen=new Set(); integrationAppChoices=[];
@@ -346,7 +347,7 @@ async function refreshIntegrationApps(){
   }
 }
 function updateIntegrationConnectionMode(){
-  const selector=$('integrationAppSelect'),zone=$('integrationSecretZone'),secret=$('integrationSecret');
+  const selector=$('integrationAppSelect'),zone=$('integrationSecretZone'),secret=$('integrationSecret'),help=$('integrationConnectionHelp');
   const choice=(selector&&selector.value!=='')?integrationAppChoices[Number(selector.value)]:null;
   const tokenMode=choice&&choice.auth_mode==='token';
   if(zone) zone.hidden=!tokenMode;
@@ -354,8 +355,17 @@ function updateIntegrationConnectionMode(){
     $('integrationSecretLabel').textContent=choice.credential_label||'Jeton de connexion';
     $('integrationSecretHelp').textContent=choice.credential_help||'';
   }else if(secret){ secret.value=''; }
+  if(help){
+    help.hidden=!choice||tokenMode||!choice.connection_help;
+    help.textContent=choice&&!tokenMode?(choice.connection_help||''):'';
+  }
   const button=$('integrationConnectButton');
-  if(button) button.textContent=tokenMode?'Vérifier et connecter':'Connecter cette application';
+  if(button){
+    button.disabled=!choice||choice.auth_mode==='setup_required';
+    button.textContent=tokenMode?'Vérifier et connecter':
+      choice&&choice.auth_mode==='hosted_credentials'?'Ouvrir la connexion sécurisée':
+      choice&&choice.auth_mode==='setup_required'?'OAuth Fluxo à configurer':'Autoriser cette application';
+  }
 }
 function queueIntegrationAppSearch(){
   clearTimeout(integrationAppTimer);
@@ -383,7 +393,9 @@ async function connectIntegrationAccount(){
   if(!choice){ toast('Choisissez une application.'); return; }
   button.disabled=true;
   try{
-    if(choice.auth_mode==='unavailable') throw new Error('Cette méthode de connexion n’est pas encore prise en charge.');
+    if(choice.auth_mode==='unavailable'||choice.auth_mode==='setup_required'){
+      throw new Error(choice.connection_help||'Cette méthode de connexion n’est pas encore prise en charge.');
+    }
     if(choice.auth_mode==='token'){
       const secret=String(($('integrationSecret')||{}).value||'').trim();
       if(!secret) throw new Error('Collez le jeton fourni par BotFather.');

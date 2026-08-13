@@ -54,7 +54,11 @@ class ComposioTransport:
                 {"slug": "bad slug", "name": "Bad", "auth_schemes": ["oauth2"]},
             ]}
         if method == "GET" and "/toolkits/" in url:
-            return 200, {"slug": url.rsplit("/", 1)[-1]}
+            return 200, {
+                "slug": url.rsplit("/", 1)[-1],
+                "composio_managed_auth_schemes": ["OAUTH2"],
+                "auth_config_details": [],
+            }
         if method == "GET" and "/auth_configs?" in url:
             return 200, {"items": []}
         if method == "POST" and url.endswith("/auth_configs"):
@@ -110,7 +114,13 @@ def test_composio_long_tail_apps_are_discoverable_but_only_exact_toolkit_connect
     provider = ComposioProvider.from_env(_composio_env(), transport=transport)
     assert provider.list_apps("git") == [
         {"app": "github", "native_app": "github", "label": "GitHub", "auth_mode": "oauth"},
-        {"app": "custom_app", "native_app": "custom_app", "label": "Custom App", "auth_mode": "unavailable"},
+        {
+            "app": "custom_app", "native_app": "custom_app", "label": "Custom App",
+            "auth_mode": "hosted_credentials",
+            "connection_help": (
+                "Les informations demandées seront saisies sur la page sécurisée du fournisseur."
+            ),
+        },
     ]
     provider.create_connect_link("workspace-a", "github")
     assert any("/toolkits/github" in call[1] for call in transport.calls)
@@ -169,6 +179,70 @@ def test_composio_telegram_catalog_exposes_token_help_not_a_fake_oauth():
         "auth_mode": "token", "credential_label": "Jeton du bot Telegram",
         "credential_help": "Créez ou copiez ce jeton auprès de @BotFather.",
     }]
+
+
+def test_composio_shopify_uses_hosted_credentials_without_exposing_token_fields():
+    class ShopifyTransport:
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, method, url, headers, body, timeout):
+            payload = json.loads(body) if body else None
+            self.calls.append((method, url, payload))
+            if method == "GET" and "/toolkits/shopify" in url:
+                return 200, {
+                    "slug": "shopify", "composio_managed_auth_schemes": [],
+                    "auth_config_details": [{
+                        "name": "API_KEY", "mode": "API_KEY", "fields": {
+                            "auth_config_creation": {"required": [], "optional": []},
+                            "connected_account_initiation": {"required": [
+                                {"name": "subdomain", "is_secret": False},
+                                {"name": "generic_api_key", "is_secret": True},
+                            ], "optional": []},
+                        },
+                    }],
+                }
+            if method == "GET" and "/auth_configs?" in url:
+                return 200, {"items": []}
+            if method == "POST" and url.endswith("/api/v3/auth_configs"):
+                assert payload["auth_config"] == {
+                    "type": "use_custom_auth", "authScheme": "API_KEY",
+                    "name": "Fluxo Shopify API_KEY", "credentials": {},
+                }
+                return 201, {"auth_config": {"id": "ac_shopify"}}
+            if method == "POST" and url.endswith("/connected_accounts/link"):
+                assert payload["auth_config_id"] == "ac_shopify"
+                assert "generic_api_key" not in str(payload)
+                return 201, {"redirect_url": "https://connect.composio.dev/link/ln_shopify"}
+            raise AssertionError(f"unexpected Shopify call {method} {url}")
+
+    transport = ShopifyTransport()
+    provider = ComposioProvider.from_env(_composio_env(), transport=transport)
+    assert provider.create_connect_link("workspace-a", "shopify") == \
+        "https://connect.composio.dev/link/ln_shopify"
+    assert "shpat_" not in str(transport.calls)
+
+
+def test_composio_refuses_toolkit_requiring_fluxo_owned_oauth_credentials():
+    class OwnOAuthTransport:
+        def __call__(self, method, url, headers, body, timeout):
+            assert method == "GET" and "/toolkits/private_crm" in url
+            return 200, {
+                "slug": "private_crm", "composio_managed_auth_schemes": [],
+                "auth_config_details": [{
+                    "name": "OAuth2", "mode": "OAUTH2", "fields": {
+                        "auth_config_creation": {"required": [
+                            {"name": "client_id"}, {"name": "client_secret"},
+                        ]},
+                        "connected_account_initiation": {"required": []},
+                    },
+                }],
+            }
+
+    provider = ComposioProvider.from_env(_composio_env(), transport=OwnOAuthTransport())
+    with pytest.raises(ComposioAPIError) as raised:
+        provider.create_connect_link("workspace-a", "private_crm")
+    assert raised.value.category == "auth_setup_required"
 
 
 def test_composio_status_and_connect_link_never_expose_or_accept_secrets_hosts():

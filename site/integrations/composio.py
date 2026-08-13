@@ -304,6 +304,36 @@ class ComposioProvider:
             self._auth_configs[native_app] = config_id
             return config_id
 
+    @staticmethod
+    def _connection_strategy(toolkit: Mapping[str, Any]) -> tuple[str, str | None, str | None]:
+        """Choose hosted auth without ever asking Fluxo for customer secrets.
+
+        Managed OAuth is preferred.  Otherwise a non-OAuth custom auth config
+        is safe only when creating that config requires no project credential;
+        Composio's hosted Connect Link then collects the account fields itself.
+        """
+        managed = {
+            str(value).strip().upper()
+            for value in (toolkit.get("composio_managed_auth_schemes") or [])
+        }
+        if managed.intersection({"OAUTH2", "OAUTH_2", "OAUTH1", "DCR_OAUTH"}):
+            return "oauth", None, None
+        details = toolkit.get("auth_config_details")
+        for detail in details if isinstance(details, list) else []:
+            if not isinstance(detail, Mapping):
+                continue
+            mode = str(detail.get("mode") or "").strip().upper()
+            if mode not in {"API_KEY", "BEARER_TOKEN", "BASIC"}:
+                continue
+            fields = detail.get("fields") if isinstance(detail.get("fields"), Mapping) else {}
+            creation = fields.get("auth_config_creation") \
+                if isinstance(fields.get("auth_config_creation"), Mapping) else {}
+            required = creation.get("required") if isinstance(creation, Mapping) else []
+            if isinstance(required, list) and not required:
+                name = str(detail.get("name") or mode).strip()[:120]
+                return "hosted_credentials", mode, name or mode
+        return "setup_required", None, None
+
     def list_apps(self, search: str = "", *, limit: int = 50) -> list[dict[str, str]]:
         """Return a small secret-free page with the correct connection method."""
         query = str(search or "").strip()[:120]
@@ -332,8 +362,9 @@ class ComposioProvider:
                 continue
             auth_mode = (
                 "token" if slug == "telegram"
-                else "oauth" if managed_schemes or schemes.intersection({"oauth2", "oauth_2"})
-                else "unavailable"
+                else "oauth" if managed_schemes
+                else "hosted_credentials" if schemes.intersection({"api_key", "bearer_token", "basic"})
+                else "setup_required"
             )
             item = {
                 "app": canonical_from_provider("composio", slug) or slug,
@@ -346,6 +377,14 @@ class ComposioProvider:
                     "credential_label": "Jeton du bot Telegram",
                     "credential_help": "Créez ou copiez ce jeton auprès de @BotFather.",
                 })
+            elif auth_mode == "hosted_credentials":
+                item["connection_help"] = (
+                    "Les informations demandées seront saisies sur la page sécurisée du fournisseur."
+                )
+            elif auth_mode == "setup_required":
+                item["connection_help"] = (
+                    "Cette application exige encore une configuration OAuth propre à Fluxo."
+                )
             result.append(item)
         return result
 
@@ -360,17 +399,39 @@ class ComposioProvider:
         return native
 
     def create_connect_link(self, workspace_id: str, app: str) -> str:
-        native = self.require_app(app)
+        native = composio_app(app)
+        toolkit = self._request(
+            "GET", f"/api/v3.1/toolkits/{quote(native, safe='')}",
+        )
+        if not isinstance(toolkit, Mapping) or composio_app(toolkit.get("slug")) != native:
+            raise ComposioAPIError("toolkit_not_found", 404)
+        strategy, scheme, scheme_name = self._connection_strategy(toolkit)
+        if strategy == "oauth":
+            config_id = self._managed_auth_config(native)
+        elif strategy == "hosted_credentials" and scheme and scheme_name:
+            config_id = self._custom_auth_config(native, scheme, scheme_name)
+        else:
+            raise ComposioAPIError("auth_setup_required", 422)
         response = self._request("POST", "/api/v3.1/connected_accounts/link", payload={
-            "auth_config_id": self._managed_auth_config(native),
+            "auth_config_id": config_id,
             "user_id": _external_user_id(workspace_id),
             "callback_url": f"{self.config.public_base_url}/profil.html?integration=connected&vault=composio",
         })
         return _safe_link(response.get("redirect_url") if isinstance(response, Mapping) else None)
 
-    def _custom_api_key_auth_config(self, native_app: str) -> str:
-        """Create/reuse a server-owned empty API-key config for one reviewed app."""
-        cache_key = f"custom-api-key:{native_app}"
+    def _custom_auth_config(self, native_app: str, scheme: str, scheme_name: str) -> str:
+        """Create/reuse an empty config whose account fields stay on Connect Link."""
+        normalized_scheme = str(scheme or "").strip().upper()
+        if normalized_scheme not in {"API_KEY", "BEARER_TOKEN", "BASIC"}:
+            raise ComposioAPIError("unsupported_auth_scheme", 422)
+        safe_scheme_name = re.sub(r"[^A-Za-z0-9_. -]", "", str(scheme_name or ""))[:80].strip()
+        if not safe_scheme_name:
+            raise ComposioAPIError("invalid_auth_scheme", 422)
+        config_name = (
+            "Fluxo Telegram Bot" if native_app == "telegram" and normalized_scheme == "API_KEY"
+            else f"Fluxo {native_app.replace('_', ' ').title()} {safe_scheme_name}"[:120]
+        )
+        cache_key = f"custom:{native_app}:{normalized_scheme}:{config_name}"
         cached = self._auth_configs.get(cache_key)
         if cached:
             return cached
@@ -391,8 +452,8 @@ class ComposioProvider:
                 if (
                     str(toolkit.get("slug") or "") == native_app
                     and row.get("is_composio_managed") is False
-                    and str(row.get("auth_scheme") or row.get("authScheme") or "").upper() == "API_KEY"
-                    and name == "Fluxo Telegram Bot"
+                    and str(row.get("auth_scheme") or row.get("authScheme") or "").upper() == normalized_scheme
+                    and name == config_name
                     and str(row.get("status") or "ENABLED").upper() == "ENABLED"
                     and str(row.get("id") or "")
                 ):
@@ -405,8 +466,8 @@ class ComposioProvider:
                 created = self._request("POST", "/api/v3/auth_configs", payload={
                     "toolkit": {"slug": native_app},
                     "auth_config": {
-                        "type": "use_custom_auth", "authScheme": "API_KEY",
-                        "name": "Fluxo Telegram Bot", "credentials": {},
+                        "type": "use_custom_auth", "authScheme": normalized_scheme,
+                        "name": config_name, "credentials": {},
                     },
                 })
                 auth_config = created.get("auth_config") if isinstance(created, Mapping) else None
@@ -415,6 +476,10 @@ class ComposioProvider:
                 raise ComposioAPIError("invalid_auth_config")
             self._auth_configs[cache_key] = config_id
             return config_id
+
+    def _custom_api_key_auth_config(self, native_app: str) -> str:
+        """Backward-compatible helper for Telegram's already shipped flow."""
+        return self._custom_auth_config(native_app, "API_KEY", "telegram_bot_token")
 
     def create_api_key_account(self, workspace_id: str, app: str, secret: str) -> None:
         """Connect Telegram via BotFather while keeping the token out of Fluxo storage."""

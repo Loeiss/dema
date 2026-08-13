@@ -195,7 +195,7 @@ from billing import (BillingError, InsufficientCredits, credit_status,  # noqa: 
                      settle_credits)
 from integrations.pipedream import (PipedreamProvider,  # noqa: E402
                                     public_status as pipedream_public_status)
-from integrations.composio import (ComposioProvider,  # noqa: E402
+from integrations.composio import (ComposioAPIError, ComposioProvider,  # noqa: E402
                                    public_status as composio_public_status)
 from integrations.oomol import (OOMOLProvider,  # noqa: E402
                                 public_status as oomol_public_status)
@@ -10774,6 +10774,18 @@ class H(BaseHTTPRequestHandler):
                     link = _managed_auth_provider(provider_id).create_connect_link(
                         session["workspace_id"], app,
                     )
+                except ComposioAPIError as exc:
+                    if provider_id == "composio" and exc.category == "auth_setup_required":
+                        self._send({
+                            "error": (
+                                "Cette application exige une application OAuth Fluxo dédiée. "
+                                "Elle n’est pas encore activée dans ce pilote."
+                            ),
+                        }, code=422, headers={"Cache-Control": "no-store"})
+                        return
+                    self._send({"error": "connexion d’application momentanément indisponible"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
                 except Exception:  # noqa: BLE001 - provider bodies may contain customer data
                     self._send({"error": "connexion d’application momentanément indisponible"},
                                code=502, headers={"Cache-Control": "no-store"})

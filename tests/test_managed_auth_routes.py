@@ -170,6 +170,31 @@ def test_http_boundary_rejects_provider_redirect_subdomain_attack(monkeypatch):
         httpd.server_close()
 
 
+def test_composio_owned_oauth_setup_is_reported_explicitly(monkeypatch):
+    srv = _server()
+    provider = FakeProvider("composio")
+
+    def setup_required(*_args):
+        raise srv.ComposioAPIError("auth_setup_required", 422)
+
+    provider.create_connect_link = setup_required
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_managed_auth_statuses", _statuses)
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda _name: provider)
+    httpd, base = _serve(srv)
+    try:
+        status, headers, result = _post(base, "/api/integrations/connect", {
+            "provider": "composio", "app": "private_crm",
+        })
+        assert status == 422
+        assert "OAuth Fluxo dédiée" in result["error"]
+        assert "momentanément indisponible" not in result["error"]
+        assert headers["Cache-Control"] == "no-store"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_telegram_secret_route_is_tenant_scoped_and_never_echoes_token(monkeypatch):
     srv = _server()
     providers = {name: FakeProvider(name) for name in ("composio", "oomol", "pipedream")}
