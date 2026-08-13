@@ -775,6 +775,7 @@ function renderQuestions(savedAnswers){
 }
 
 // ---- Étape 2 -> questions ----
+const INTAKE_SCHEMA_VERSION=2;
 let qDefs=[];
 async function askQuestions(){
   const ask=$('ask').value.trim();
@@ -856,6 +857,7 @@ async function loadClarificationQuestions(ask,resources){
   // Même demande et mêmes ressources : on restaure les questions et réponses sans repayer.
   const wPrev=loadWizard();
   if(wPrev&&wPrev.ask===ask&&wPrev.qDefs&&wPrev.qDefs.length
+      &&wPrev.intakeSchemaVersion===INTAKE_SCHEMA_VERSION
       &&wPrev.questionsResourceKey===resourceKey){
     qDefs=wPrev.qDefs;
     renderQuestions(wPrev.answers);
@@ -884,7 +886,8 @@ async function loadClarificationQuestions(ask,resources){
     qDefs=d.questions;
     const w=loadWizard();
     renderQuestions((w && w.ask===ask && w.answers) ? w.answers : null);   // + option « compte enregistré » pré-cochée
-    saveWizard({ask,qDefs,resources,questionsResourceKey:resourceKey,step:3,done:false});
+    saveWizard({ask,qDefs,resources,questionsResourceKey:resourceKey,
+      intakeSchemaVersion:INTAKE_SCHEMA_VERSION,step:3,done:false});
   } else {
     qDefs=[];
     $('questions').innerHTML=`<div style="white-space:pre-wrap;font-size:15px">${d.text}</div><textarea id="answersText" rows="4" style="margin-top:12px" placeholder="Vos réponses..."></textarea>`;
