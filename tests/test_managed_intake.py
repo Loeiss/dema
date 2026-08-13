@@ -153,6 +153,20 @@ def test_unverified_model_resource_options_are_never_shown() -> None:
     }]
 
 
+def test_resource_question_wording_is_normalized() -> None:
+    result = contextualize_questions(
+        [
+            {"q": "Quelle chaîne Slack reçoit le bilan ?", "opts": []},
+            {"q": "Quel tableau Google Sheets faut-il utiliser ?", "opts": []},
+        ],
+        [],
+    )
+    assert [row["q"] for row in result] == [
+        "Quel canal Slack reçoit le bilan ?",
+        "Quel classeur Google Sheets faut-il utiliser ?",
+    ]
+
+
 def test_notion_pages_are_not_offered_as_databases() -> None:
     result = contextualize_questions(
         [{"q": "Quel est le nom de la base Notion à utiliser ?",
@@ -215,4 +229,22 @@ def test_resource_reduction_classifies_notion_and_spreadsheets() -> None:
     ]
     assert [(row["type"], row["label"]) for row in drive] == [
         ("spreadsheet", "Suivi 2026"),
+    ]
+
+
+def test_notion_nested_statuses_and_icons_are_not_resources() -> None:
+    rows = resource_options(
+        {"data": [{
+            "id": "page-secret", "object": "page",
+            "icon": {"id": "icon-secret", "name": "airplane"},
+            "properties": {
+                "Status": {"id": "status-secret", "name": "Draft"},
+                "Name": {"id": "title-secret", "type": "title",
+                         "title": [{"plain_text": "Prospects prioritaires"}]},
+            },
+        }]},
+        app="notion", operation="notion.search_pages",
+    )
+    assert [(row["type"], row["label"]) for row in rows] == [
+        ("page", "Prospects prioritaires"),
     ]

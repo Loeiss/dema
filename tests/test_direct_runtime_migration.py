@@ -150,6 +150,45 @@ def test_connection_first_preflight_exposes_no_account_identifier(monkeypatch) -
     assert "private-account" not in repr(snapshot)
 
 
+def test_connection_snapshot_normalizes_provider_native_app_slugs(monkeypatch) -> None:
+    class AuthProvider:
+        def list_accounts(self, workspace):
+            return [{
+                "id": "private-account", "app": "googlesheets", "healthy": True,
+                "dead": False, "disconnect_supported": True,
+            }]
+
+        def get_app(self, app):
+            return {"label": "Google Sheets", "auth_mode": "oauth"}
+
+    monkeypatch.setattr(server, "_managed_auth_provider", lambda provider: AuthProvider())
+    snapshot = server._managed_connection_snapshot(
+        "workspace-a", "composio", {"google_sheets"},
+    )
+    assert snapshot == [{
+        "app": "google_sheets", "label": "Google Sheets", "provider": "composio",
+        "connected": True, "ambiguous": False, "auth_mode": "oauth",
+    }]
+
+
+def test_connection_snapshot_accepts_native_catalog_app_slug(monkeypatch) -> None:
+    class AuthProvider:
+        def list_accounts(self, workspace):
+            return [{
+                "id": "private-account", "app": "googledrive", "healthy": True,
+                "dead": False, "disconnect_supported": True,
+            }]
+
+        def get_app(self, app):
+            return {"label": "Google Drive", "auth_mode": "oauth"}
+
+    monkeypatch.setattr(server, "_managed_auth_provider", lambda provider: AuthProvider())
+    snapshot = server._managed_connection_snapshot(
+        "workspace-a", "composio", {"googledrive"},
+    )
+    assert snapshot[0]["connected"] is True
+
+
 def test_intake_preflight_discovers_resources_only_after_all_connections(monkeypatch) -> None:
     capabilities = {"covered": True, "certified_operations": ["slack.list_channels"]}
     monkeypatch.setattr(

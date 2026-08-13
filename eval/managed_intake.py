@@ -100,7 +100,7 @@ def _resource_kind(
             return "database"
         if "page" in declared or identifier_key in {"page_id", "pageId"}:
             return "page"
-        return "notion_resource"
+        return ""
     if app_name in {"googledrive", "google_drive"}:
         if "application/vnd.google-apps.spreadsheet" in declared:
             return "spreadsheet"
@@ -119,6 +119,28 @@ def _resource_kind(
         return "label"
     kind = str(identifier_key).replace("Id", "_id")
     return kind.replace("_id", "").strip("_") or "resource"
+
+
+def _resource_label(value: Mapping[str, Any], *, app: str) -> str:
+    """Prefer the semantic title field over icons or nested status metadata."""
+    if str(app).casefold() == "notion":
+        properties = value.get("properties")
+        if isinstance(properties, Mapping):
+            ordered = list(properties.items())
+            ordered.sort(key=lambda item: 0 if str(item[0]).casefold() in {
+                "title", "name", "nom",
+            } else 1)
+            for _key, prop in ordered:
+                if not isinstance(prop, Mapping):
+                    continue
+                if str(prop.get("type") or "").casefold() != "title" and not any(
+                    key in prop for key in ("title", "plain_text", "plainText")
+                ):
+                    continue
+                label = _nested_title(prop)
+                if label:
+                    return label
+    return _nested_title(value)
 
 
 def resource_options(
@@ -145,12 +167,12 @@ def resource_options(
                 (key for key in _ID_KEYS if _scalar(value.get(key), maximum=240)), None
             )
             if identifier_key is not None:
-                label = _nested_title(value)
-                if label:
-                    kind = _resource_kind(
-                        value, app=app, operation=operation,
-                        identifier_key=identifier_key,
-                    )
+                kind = _resource_kind(
+                    value, app=app, operation=operation,
+                    identifier_key=identifier_key,
+                )
+                label = _resource_label(value, app=app) if kind else ""
+                if label and kind:
                     identity = (kind, label.casefold())
                     if identity not in seen:
                         seen.add(identity)
@@ -284,6 +306,15 @@ def contextualize_questions(
     result: list[dict[str, Any]] = []
     for row in rows:
         question = str(row.get("q") or "").casefold()
+        original_question = str(row.get("q") or "")
+        normalized_question = original_question.replace("Quelle chaîne Slack", "Quel canal Slack")
+        normalized_question = normalized_question.replace("Quelle chaine Slack", "Quel canal Slack")
+        normalized_question = normalized_question.replace("chaîne Slack", "canal Slack")
+        normalized_question = normalized_question.replace("chaine Slack", "canal Slack")
+        normalized_question = normalized_question.replace("tableau Google Sheets", "classeur Google Sheets")
+        if normalized_question != original_question:
+            row["q"] = normalized_question
+            question = normalized_question.casefold()
         if (
             ("email" in question or "e-mail" in question)
             and "valid" in question

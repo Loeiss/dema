@@ -202,7 +202,8 @@ from integrations.composio import (ComposioAPIError, ComposioProvider,  # noqa: 
                                    public_status as composio_public_status)
 from integrations.oomol import (OOMOLProvider,  # noqa: E402
                                 public_status as oomol_public_status)
-from integrations.managed_auth import (PILOT_APPS, PROVIDERS, canonical_app, composio_app,  # noqa: E402
+from integrations.managed_auth import (PILOT_APPS, PROVIDERS, canonical_app,  # noqa: E402
+                                       canonical_from_provider, composio_app,
                                        provider_name, public_account,
                                        safe_connect_link)
 from automation_store import (AutomationStore, AutomationStoreError)  # noqa: E402
@@ -1007,12 +1008,16 @@ def _managed_connection_snapshot(
 ) -> list[dict[str, Any]]:
     """Return connection readiness without account IDs or provider secrets."""
     provider = _managed_auth_provider(provider_id)
-    accounts = provider.list_accounts(workspace_id)
+    accounts = [
+        normalized for row in provider.list_accounts(workspace_id)
+        if (normalized := public_account(provider_id, row)) is not None
+    ]
     result: list[dict[str, Any]] = []
     for app in sorted(required_apps):
+        expected_app = canonical_from_provider(provider_id, app) or app
         healthy = [
             row for row in accounts
-            if str(row.get("app") or "") == app and row.get("healthy") is True
+            if str(row.get("app") or "") == expected_app and row.get("healthy") is True
         ]
         auth_mode = "oauth"
         label = app.replace("_", " ").title()
@@ -1054,7 +1059,11 @@ def _managed_discover_resources(
             continue
         if len(accounts) != 1:
             continue
+        app_start = len(result)
         for operation in discovery_operations(app, available):
+            app_remaining = 15 - (len(result) - app_start)
+            if app_remaining <= 0:
+                break
             try:
                 contract = catalog.require_operation(provider_id, operation)
                 if contract.effect is not Effect.READ or contract.required_inputs:
@@ -1066,7 +1075,7 @@ def _managed_discover_resources(
                         "first", "limit", "maxrecords", "maxresults",
                         "pagesize", "perpage", "top",
                     }:
-                        inputs[field] = min(20, max(1, 40 - len(result)))
+                        inputs[field] = min(15, app_remaining)
                 if operation == "google_drive.find_files" and "q" in contract.allowed_inputs:
                     inputs["q"] = (
                         "mimeType = 'application/vnd.google-apps.spreadsheet' "
@@ -1078,11 +1087,11 @@ def _managed_discover_resources(
                 )
                 result.extend(resource_options(
                     output, app=app, operation=operation,
-                    maximum=max(1, 40 - len(result)),
+                    maximum=app_remaining,
                 ))
             except Exception:  # noqa: BLE001 - raw provider data/errors stay private
                 continue
-            if len(result) >= 40:
+            if len(result) >= 100:
                 return result
     return result
 
