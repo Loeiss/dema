@@ -156,7 +156,8 @@ from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E
                              parse_missing_values, planner_prompt)
 from hierarchical_planner import (HierarchicalPlan, HierarchicalPlannerError,  # noqa: E402
                                   allowed_hierarchy_operations, binding_prompt,
-                                  hierarchy_prompt, validate_bound_hierarchy)
+                                  generic_discovery_operations, hierarchy_prompt,
+                                  validate_bound_hierarchy)
 from managed_intake import (contextualize_questions, discovery_operations,  # noqa: E402
                             intake_default_context, resource_options,
                             resource_prompt_context)
@@ -1231,7 +1232,11 @@ def _managed_discover_resources(
         if len(accounts) != 1:
             continue
         app_start = len(result)
-        for operation in discovery_operations(app, available):
+        reviewed_discovery = tuple(dict.fromkeys((
+            *discovery_operations(app, available),
+            *generic_discovery_operations(catalog, provider_id, app),
+        )))
+        for operation in reviewed_discovery:
             app_remaining = 15 - (len(result) - app_start)
             if app_remaining <= 0:
                 break

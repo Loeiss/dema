@@ -9,6 +9,7 @@ from eval.hierarchical_planner import (
     UniversalBlock,
     allowed_hierarchy_operations,
     binding_prompt,
+    generic_discovery_operations,
     hierarchy_prompt,
     operation_block,
     validate_bound_hierarchy,
@@ -155,3 +156,41 @@ def test_non_applicable_binding_remains_available_for_real_missing_values():
         "applicable": False, "candidate_actions": [],
         "missing_values": [{"key": "channel", "question": "Quel canal ?"}],
     }, hierarchy)
+
+
+def test_discovery_operations_are_derived_for_new_apps_without_hardcoding():
+    catalog = ManagedActionCatalog([
+        ManagedActionContract(
+            provider="composio", operation="asana.list_projects", app="asana",
+            component_key="asana.list_projects", component_version="1.0.0",
+            provider_action="ASANA_LIST_PROJECTS", provider_version="20260813_00",
+            effect=Effect.READ, allowed_inputs=frozenset({"limit"}),
+            required_inputs=frozenset(),
+        ),
+        ManagedActionContract(
+            provider="composio", operation="asana.get_project", app="asana",
+            component_key="asana.get_project", component_version="1.0.0",
+            provider_action="ASANA_GET_PROJECT", provider_version="20260813_00",
+            effect=Effect.READ, allowed_inputs=frozenset({"project_id"}),
+            required_inputs=frozenset({"project_id"}),
+        ),
+        ManagedActionContract(
+            provider="composio", operation="asana.create_project", app="asana",
+            component_key="asana.create_project", component_version="1.0.0",
+            provider_action="ASANA_CREATE_PROJECT", provider_version="20260813_00",
+            effect=Effect.WRITE, allowed_inputs=frozenset({"name"}),
+            required_inputs=frozenset({"name"}), delivery_semantics="at_most_once",
+        ),
+    ])
+    assert generic_discovery_operations(catalog, "composio", "asana") == (
+        "asana.list_projects",
+    )
+
+
+def test_generic_discovery_never_grants_required_input_or_write_actions():
+    assert generic_discovery_operations(_catalog(), "composio", "slack") == ()
+    # Business records are not resource pickers: intake must not read customer
+    # contacts merely because their operation starts with ``list``.
+    assert generic_discovery_operations(_catalog(), "composio", "hubspot") == ()
+    with pytest.raises(HierarchicalPlannerError):
+        generic_discovery_operations(_catalog(), "composio", "slack", maximum=0)

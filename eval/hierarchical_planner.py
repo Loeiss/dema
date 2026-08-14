@@ -193,6 +193,57 @@ def allowed_hierarchy_operations(
     return result
 
 
+def generic_discovery_operations(
+    catalog: ManagedActionCatalog,
+    provider: str,
+    app: str,
+    *,
+    maximum: int = 6,
+) -> tuple[str, ...]:
+    """Select safe zero-input resource discovery reads for any certified app.
+
+    This is derived exclusively from reviewed contracts.  It does not discover
+    or execute an uncertified provider action and therefore grants no new
+    authority when a connector is added to the candidate catalog.
+    """
+    if not isinstance(maximum, int) or isinstance(maximum, bool) or not 1 <= maximum <= 20:
+        raise HierarchicalPlannerError("limite de découverte invalide")
+    verbs = {"find", "list", "search", "browse", "enumerate", "lookup", "get"}
+    preferred_objects = {
+        "base", "bases", "channel", "channels", "database", "databases",
+        "file", "files", "folder", "folders", "label", "labels", "page",
+        "pages", "project", "projects", "repository", "repositories",
+        "sheet", "sheets", "spreadsheet", "spreadsheets", "team", "teams",
+        "user", "users", "workspace", "workspaces",
+    }
+    excluded_objects = {
+        "activity", "audit", "comment", "comments", "content", "event",
+        "events", "history", "message", "messages", "notification",
+        "notifications", "record", "records", "task", "tasks",
+    }
+    scored: list[tuple[int, str]] = []
+    for contract in catalog.contracts(provider):
+        if (contract.app != str(app) or contract.effect is not Effect.READ
+                or contract.required_inputs or contract.required_any_of):
+            continue
+        tokens = set(re.findall(r"[a-z0-9]+", contract.operation.casefold()))
+        action_tokens = set(re.findall(r"[a-z0-9]+", contract.provider_action.casefold()))
+        combined = tokens | action_tokens
+        if not combined & verbs or not combined & preferred_objects:
+            continue
+        score = 20 * len(combined & preferred_objects)
+        score += 8 * len(combined & {"find", "list", "search", "enumerate"})
+        score -= 12 * len(combined & excluded_objects)
+        # A generic ``get profile`` is useful account metadata but almost never
+        # resolves a later resource identifier. Keep it below actual collections.
+        score -= 10 if "profile" in combined else 0
+        if score > 0:
+            scored.append((score, contract.operation))
+    return tuple(operation for _score, operation in sorted(
+        scored, key=lambda row: (-row[0], row[1]),
+    )[:maximum])
+
+
 def hierarchy_prompt(
     request: str,
     answers: str,
