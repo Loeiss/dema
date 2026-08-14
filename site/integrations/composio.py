@@ -33,6 +33,7 @@ Transport = Callable[[str, str, Mapping[str, str], bytes | None, float], tuple[i
 SecretValidator = Callable[[str, float], Mapping[str, Any]]
 
 _TELEGRAM_TOKEN_RE = re.compile(r"^[1-9][0-9]{4,19}:[A-Za-z0-9_-]{20,200}$")
+_CATALOG_CURSOR_RE = re.compile(r"^[A-Za-z0-9_=-]{1,512}$")
 
 
 class ComposioConfigurationError(RuntimeError):
@@ -421,6 +422,44 @@ class ComposioProvider:
             if item is not None:
                 result.append(item)
         return result
+
+    def list_managed_oauth_apps(
+        self, *, cursor: str = "", limit: int = 60,
+    ) -> dict[str, Any]:
+        """Return one page of applications connectable by official OAuth only.
+
+        This is an onboarding catalogue, never an execution allow-list.  We
+        deliberately discard token, API-key and custom-auth toolkits: a Fluxo
+        customer can complete this list through a provider consent screen
+        without pasting a secret into Fluxo.
+        """
+        safe_cursor = str(cursor or "").strip()
+        if safe_cursor and not _CATALOG_CURSOR_RE.fullmatch(safe_cursor):
+            raise ValueError("curseur de catalogue invalide")
+        page_size = max(1, min(int(limit), 100))
+        response = self._request("GET", "/api/v3.1/toolkits", query={
+            "managed_by": "composio",
+            "include_deprecated": "false",
+            "sort_by": "usage",
+            "limit": page_size,
+            "cursor": safe_cursor or None,
+        })
+        rows = response.get("items") if isinstance(response, Mapping) else None
+        if not isinstance(rows, list):
+            raise ComposioAPIError("invalid_response")
+        apps: list[dict[str, str]] = []
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            item = self._public_app(row)
+            if item is not None and item.get("auth_mode") == "oauth":
+                apps.append(item)
+        next_cursor = response.get("next_cursor") if isinstance(response, Mapping) else None
+        safe_next = str(next_cursor or "").strip()
+        return {
+            "apps": apps,
+            "next_cursor": safe_next if _CATALOG_CURSOR_RE.fullmatch(safe_next) else None,
+        }
 
     def require_app(self, app: str) -> str:
         """Resolve one exact toolkit through Composio before creating OAuth."""

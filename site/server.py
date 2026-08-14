@@ -315,6 +315,7 @@ _INTEGRATION_LIMITS = {
     "connect_secret": (10, 3600, 100),
     "accounts": (300, 3600, 3000),
     "disconnect": (30, 3600, 300),
+    "oauth_catalog": (120, 3600, 3_000),
 }
 
 
@@ -1129,7 +1130,12 @@ def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
         )
     except CandidateCatalogError:
         discovered = frozenset()
-    return set(discovered), set()
+    # Some historical discovery snapshots used the native Composio spelling
+    # ``googlesheets`` while the managed contracts, accounts and recipes use
+    # Fluxo's canonical ``google_sheets``.  Normalize at the one discovery
+    # boundary so one customer request cannot be split into two fake apps.
+    aliases = {"googlesheets": "google_sheets"}
+    return {aliases.get(app, app) for app in discovered}, set()
 
 
 def _complete_common_vertical_operations(
@@ -11750,6 +11756,48 @@ class H(BaseHTTPRequestHandler):
                     return
                 self._send({"provider": "composio", "apps": apps},
                            headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/oauth-catalog":
+                status = next(
+                    (item for item in _managed_auth_statuses()
+                     if item["provider"] == "composio"),
+                    None,
+                )
+                if status is None or status.get("ready") is not True:
+                    self._send({"error": "ce coffre d’intégrations n’est pas configuré"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                if not _integration_rate_check(session["workspace_id"], "oauth_catalog"):
+                    self._send({"error": "catalogue OAuth temporairement limité, réessayez plus tard"},
+                               code=429, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    provider = _managed_auth_provider("composio")
+                    page = provider.list_managed_oauth_apps(
+                        cursor=str(body.get("cursor") or ""), limit=60,
+                    )
+                    raw_accounts = provider.list_accounts(session["workspace_id"])
+                    healthy = {
+                        str(public.get("app") or "")
+                        for raw in raw_accounts if isinstance(raw, dict)
+                        for public in [public_account("composio", raw)]
+                        if public is not None and public.get("healthy") is True
+                    }
+                    apps = []
+                    for row in page.get("apps", []):
+                        if not isinstance(row, dict) or row.get("auth_mode") != "oauth":
+                            continue
+                        item = dict(row)
+                        item["connected"] = str(item.get("app") or "") in healthy
+                        apps.append(item)
+                except (AttributeError, ComposioAPIError, ValueError):
+                    self._send({"error": "catalogue OAuth momentanément indisponible"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({
+                    "provider": "composio", "apps": apps,
+                    "next_cursor": page.get("next_cursor"),
+                    "catalog_scope": "managed_oauth_only",
+                }, headers={"Cache-Control": "no-store"})
             elif p == "/api/integrations/apps":
                 try:
                     provider_id = provider_name(body.get("provider"))

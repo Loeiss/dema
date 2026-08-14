@@ -126,6 +126,37 @@ def test_composio_long_tail_apps_are_discoverable_but_only_exact_toolkit_connect
     assert any("/toolkits/github" in call[1] for call in transport.calls)
 
 
+def test_composio_oauth_catalog_is_paginated_and_never_returns_token_apps():
+    class CatalogTransport:
+        def __init__(self):
+            self.urls = []
+
+        def __call__(self, method, url, headers, body, timeout):
+            assert method == "GET" and "/toolkits?" in url
+            self.urls.append(url)
+            return 200, {"items": [
+                {"slug": "slack", "name": "Slack", "auth_schemes": ["oauth2"],
+                 "composio_managed_auth_schemes": ["OAUTH2"]},
+                {"slug": "telegram", "name": "Telegram", "auth_schemes": ["api_key"]},
+                {"slug": "private_tool", "name": "Private", "auth_schemes": ["oauth2"]},
+            ], "next_cursor": "cursor_next_1"}
+
+    transport = CatalogTransport()
+    provider = ComposioProvider.from_env(_composio_env(), transport=transport)
+    assert provider.list_managed_oauth_apps(cursor="cursor_0", limit=999) == {
+        "apps": [{
+            "app": "slack", "native_app": "slack", "label": "Slack", "auth_mode": "oauth",
+        }],
+        "next_cursor": "cursor_next_1",
+    }
+    query = parse_qs(urlsplit(transport.urls[0]).query)
+    assert query["managed_by"] == ["composio"]
+    assert query["cursor"] == ["cursor_0"]
+    assert query["limit"] == ["100"]
+    with pytest.raises(ValueError, match="curseur"):
+        provider.list_managed_oauth_apps(cursor="https://not-a-cursor")
+
+
 def test_composio_exact_app_bypasses_fuzzy_search_results():
     class FuzzyTransport:
         def __call__(self, method, url, headers, body, timeout):

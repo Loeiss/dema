@@ -55,6 +55,13 @@ class FakeProvider:
         self.calls.append(("apps", search, limit))
         return [{"app": "github", "native_app": "github", "label": "GitHub"}]
 
+    def list_managed_oauth_apps(self, *, cursor="", limit=60):
+        self.calls.append(("oauth_catalog", cursor, limit))
+        return {"apps": [
+            {"app": "slack", "native_app": "slack", "label": "Slack", "auth_mode": "oauth"},
+            {"app": "telegram", "native_app": "telegram", "label": "Telegram", "auth_mode": "token"},
+        ], "next_cursor": "next_1"}
+
     def create_api_key_account(self, workspace_id, app, secret):
         self.calls.append(("connect_secret", workspace_id, app, secret))
 
@@ -189,6 +196,33 @@ def test_guided_connection_queue_is_session_scoped_and_never_exposes_accounts(mo
         assert drive["connected"] is True
         assert "ca_owned" not in str(result)
         assert "never-return" not in str(result)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_oauth_catalog_is_session_scoped_and_filters_non_oauth_rows(monkeypatch):
+    srv = _server()
+    provider = FakeProvider("composio")
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_managed_auth_statuses", _statuses)
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda _name: provider)
+    httpd, base = _serve(srv)
+    try:
+        status, headers, result = _post(base, "/api/integrations/oauth-catalog", {
+            "cursor": "page_a", "workspace_id": "workspace-attacker",
+        })
+        assert status == 200 and headers["Cache-Control"] == "no-store"
+        assert result["catalog_scope"] == "managed_oauth_only"
+        assert result["next_cursor"] == "next_1"
+        assert result["apps"] == [{
+            "app": "slack", "native_app": "slack", "label": "Slack",
+            "auth_mode": "oauth", "connected": False,
+        }]
+        assert ("oauth_catalog", "page_a", 60) in provider.calls
+        assert ("list", "workspace-a") in provider.calls
+        assert "workspace-attacker" not in str(provider.calls)
+        assert "ca_owned" not in str(result)
     finally:
         httpd.shutdown()
         httpd.server_close()

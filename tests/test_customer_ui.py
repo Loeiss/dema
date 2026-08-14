@@ -45,7 +45,9 @@ def test_profile_exposes_one_application_picker_not_provider_vaults() -> None:
     assert "Connecter votre n8n" not in profile
     assert "Connexion guidée" in profile
     assert "integrations/recommended" in profile
+    assert "integrations/oauth-catalog" in profile
     assert "openGuidedIntegration" in profile
+    assert "loadMoreGuidedOAuthApps" in profile
     assert "aucune clé API n’est demandée ici" in profile
 
 
