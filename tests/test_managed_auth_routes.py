@@ -217,12 +217,40 @@ def test_oauth_catalog_is_session_scoped_and_filters_non_oauth_rows(monkeypatch)
         assert result["next_cursor"] == "next_1"
         assert result["apps"] == [{
             "app": "slack", "native_app": "slack", "label": "Slack",
-            "auth_mode": "oauth", "connected": False,
+            "auth_mode": "oauth", "connected": False, "ambiguous": False,
         }]
         assert ("oauth_catalog", "page_a", 60) in provider.calls
         assert ("list", "workspace-a") in provider.calls
         assert "workspace-attacker" not in str(provider.calls)
         assert "ca_owned" not in str(result)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_connect_refuses_second_healthy_account_before_creating_a_link(monkeypatch):
+    srv = _server()
+
+    class AlreadyConnected(FakeProvider):
+        def list_accounts(self, workspace_id):
+            self.calls.append(("list", workspace_id))
+            return [{
+                "id": "ca_owned", "name": "Compte A", "app": "gmail",
+                "healthy": True, "dead": False, "disconnect_supported": True,
+            }]
+
+    provider = AlreadyConnected("composio")
+    monkeypatch.setattr(srv, "current_session", lambda _token: {"workspace_id": "workspace-a"})
+    monkeypatch.setattr(srv, "_managed_auth_statuses", _statuses)
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda _name: provider)
+    httpd, base = _serve(srv)
+    try:
+        status, headers, result = _post(base, "/api/integrations/connect", {
+            "provider": "composio", "app": "gmail",
+        })
+        assert status == 409 and headers["Cache-Control"] == "no-store"
+        assert "déjà connectée" in result["error"]
+        assert not any(call[0] == "connect" for call in provider.calls)
     finally:
         httpd.shutdown()
         httpd.server_close()

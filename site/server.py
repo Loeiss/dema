@@ -11776,18 +11776,23 @@ class H(BaseHTTPRequestHandler):
                         cursor=str(body.get("cursor") or ""), limit=60,
                     )
                     raw_accounts = provider.list_accounts(session["workspace_id"])
-                    healthy = {
-                        str(public.get("app") or "")
-                        for raw in raw_accounts if isinstance(raw, dict)
-                        for public in [public_account("composio", raw)]
-                        if public is not None and public.get("healthy") is True
-                    }
+                    healthy_counts: dict[str, int] = {}
+                    for raw in raw_accounts:
+                        if not isinstance(raw, dict):
+                            continue
+                        public = public_account("composio", raw)
+                        if public is None or public.get("healthy") is not True:
+                            continue
+                        app_name = str(public.get("app") or "")
+                        healthy_counts[app_name] = healthy_counts.get(app_name, 0) + 1
                     apps = []
                     for row in page.get("apps", []):
                         if not isinstance(row, dict) or row.get("auth_mode") != "oauth":
                             continue
                         item = dict(row)
-                        item["connected"] = str(item.get("app") or "") in healthy
+                        count = healthy_counts.get(str(item.get("app") or ""), 0)
+                        item["connected"] = count == 1
+                        item["ambiguous"] = count > 1
                         apps.append(item)
                 except (AttributeError, ComposioAPIError, ValueError):
                     self._send({"error": "catalogue OAuth momentanément indisponible"},
@@ -11879,7 +11884,30 @@ class H(BaseHTTPRequestHandler):
                                code=503, headers={"Cache-Control": "no-store"})
                     return
                 try:
-                    link = _managed_auth_provider(provider_id).create_connect_link(
+                    provider = _managed_auth_provider(provider_id)
+                    # Fluxo supports exactly one healthy account per application
+                    # and workspace.  Opening a second OAuth link creates an
+                    # ambiguous runtime account, so refuse it before navigating
+                    # away; the user can disconnect/replace it deliberately.
+                    target_app = (
+                        canonical_from_provider("composio", app) or app
+                        if provider_id == "composio"
+                        else app
+                    )
+                    existing = [
+                        public for raw in provider.list_accounts(session["workspace_id"])
+                        if isinstance(raw, dict)
+                        for public in [public_account(provider_id, raw)]
+                        if public is not None and public.get("app") == target_app
+                        and public.get("healthy") is True
+                    ]
+                    if existing:
+                        self._send({
+                            "error": "Cette application est déjà connectée dans votre espace. "
+                                     "Déconnectez-la d’abord si vous souhaitez la remplacer.",
+                        }, code=409, headers={"Cache-Control": "no-store"})
+                        return
+                    link = provider.create_connect_link(
                         session["workspace_id"], app,
                     )
                 except ComposioAPIError as exc:

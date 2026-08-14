@@ -48,6 +48,9 @@ def test_profile_exposes_one_application_picker_not_provider_vaults() -> None:
     assert "integrations/oauth-catalog" in profile
     assert "openGuidedIntegration" in profile
     assert "loadMoreGuidedOAuthApps" in profile
+    assert "backGuidedIntegration" in profile
+    assert "GUIDED_PAGES_KEY" in profile
+    assert "PROFILE_SECTION_KEY" in profile
     assert "aucune clé API n’est demandée ici" in profile
 
 
