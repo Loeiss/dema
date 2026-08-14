@@ -210,7 +210,7 @@ def _filter_condition_passes(item: Mapping[str, Any], condition: Mapping[str, An
     present, candidate = _resolve_filter_path(item, condition["path"])
     operator = condition["operator"]
     if operator == "exists":
-        return present
+        return present is condition.get("value", True)
     if not present:
         raise PrimitiveError("chemin de filtre absent")
 
@@ -290,9 +290,12 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
             if not isinstance(condition, Mapping):
                 raise PrimitiveError("condition de filtre invalide")
             operator = condition.get("operator")
-            expected_keys = {"path", "operator"} if operator == "exists" else {
-                "path", "operator", "value",
-            }
+            if operator == "exists":
+                expected_keys = {"path", "operator"}
+                if "value" in condition:
+                    expected_keys.add("value")
+            else:
+                expected_keys = {"path", "operator", "value"}
             if (set(condition) != expected_keys or not isinstance(operator, str)
                     or operator not in _FILTER_OPERATORS):
                 raise PrimitiveError("condition de filtre invalide")
@@ -300,7 +303,12 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
                 condition.get("path"), "chemin de filtre invalide",
             )
             normalized: dict[str, Any] = {"path": path, "operator": operator}
-            if operator != "exists":
+            if operator == "exists":
+                expected = condition.get("value", True)
+                if not isinstance(expected, bool):
+                    raise PrimitiveError("valeur de filtre invalide")
+                normalized["value"] = expected
+            else:
                 expected = condition.get("value")
                 if operator == "in":
                     if (not isinstance(expected, (list, tuple))

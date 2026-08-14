@@ -225,7 +225,14 @@ class CandidateActionCatalog:
                 by_compact[self._compact(value)] = value
         return frozenset(
             app for compact, app in by_compact.items()
-            if len(compact) >= 3 and compact in windows
+            if len(compact) >= 3 and (
+                compact in windows
+                # Provider slugs are often plural (``googlesheets``) while a
+                # customer naturally writes the singular (``Google Sheet``).
+                # This remains generic discovery metadata and grants no action
+                # authority; exact contracts are still required afterwards.
+                or (compact.endswith("s") and compact[:-1] in windows)
+            )
         )
 
     @classmethod

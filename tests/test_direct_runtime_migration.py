@@ -50,6 +50,14 @@ def test_email_value_does_not_invent_a_gmail_integration() -> None:
     assert apps == {"stripe"}
 
 
+def test_singular_application_name_resolves_plural_provider_slug() -> None:
+    apps, unsupported = server._managed_request_apps(
+        "Mets à jour mon Google Sheet sans doublon."
+    )
+    assert apps == {"google_sheets"}
+    assert unsupported == set()
+
+
 def test_cached_sheets_preflight_restores_drive_discovery_companion(monkeypatch) -> None:
     captured = {}
 
@@ -119,6 +127,159 @@ def test_complex_crm_plan_gets_write_discovery_and_worker_guarantees() -> None:
         "slack.find_channels", "slack.send_message",
         "notion.search_pages", "notion.create_page",
     }
+
+
+def test_complex_crm_companions_accept_imperative_singular_sheet_wording() -> None:
+    selected = server._complete_managed_capability_selection(
+        "Mets à jour mon Google Sheet sans doublon.",
+        "composio",
+        {
+            "covered": True,
+            "certified_operations": [],
+            "candidate_actions": (),
+            "internal_capabilities": ["compute.transform"],
+            "missing_capabilities": [],
+        },
+    )
+    assert set(selected["certified_operations"]) >= {
+        "google_sheets.get_values", "google_sheets.upsert_rows",
+    }
+
+
+def test_redundant_cross_app_read_candidate_does_not_block_build() -> None:
+    candidate = CandidateAction(
+        provider="composio", app="hubspot", action="HUBSPOT_LIST_EMAILS",
+        version="20260721_00", name="List emails", effect="read",
+        status="needs_effect_review", sandbox_read_eligible=False,
+        managed_auth_available=True, required_inputs=(),
+    )
+    selected = server._complete_managed_capability_selection(
+        "Lis les contacts HubSpot puis cherche leurs emails dans Gmail.",
+        "composio",
+        {
+            "covered": True,
+            "certified_operations": ["hubspot.list_contacts", "gmail.fetch_emails"],
+            "candidate_actions": (candidate,),
+            "internal_capabilities": [], "missing_capabilities": [],
+        },
+    )
+    assert selected["candidate_actions"] == ()
+
+
+def test_explicit_cross_app_read_candidate_is_preserved() -> None:
+    candidate = CandidateAction(
+        provider="composio", app="hubspot", action="HUBSPOT_LIST_EMAILS",
+        version="20260721_00", name="List emails", effect="read",
+        status="needs_effect_review", sandbox_read_eligible=False,
+        managed_auth_available=True, required_inputs=(),
+    )
+    selected = server._complete_managed_capability_selection(
+        "Compare les emails HubSpot avec les emails Gmail.",
+        "composio",
+        {
+            "covered": True,
+            "certified_operations": ["gmail.fetch_emails"],
+            "candidate_actions": (candidate,),
+            "internal_capabilities": [], "missing_capabilities": [],
+        },
+    )
+    assert selected["candidate_actions"] == (candidate,)
+
+
+def test_unassigned_candidate_read_is_not_silently_discarded() -> None:
+    candidate = CandidateAction(
+        provider="composio", app="hubspot", action="HUBSPOT_LIST_EMAILS",
+        version="20260721_00", name="List emails", effect="read",
+        status="needs_effect_review", sandbox_read_eligible=False,
+        managed_auth_available=True, required_inputs=(),
+    )
+    selected = server._complete_managed_capability_selection(
+        "Analyse HubSpot et les emails récents du compte.",
+        "composio",
+        {
+            "covered": True,
+            "certified_operations": ["gmail.fetch_emails"],
+            "candidate_actions": (candidate,),
+            "internal_capabilities": [], "missing_capabilities": [],
+        },
+    )
+    assert selected["candidate_actions"] == (candidate,)
+
+
+def test_managed_plan_cascade_repairs_after_strict_validation_failure(monkeypatch) -> None:
+    invalid = {
+        "applicable": True,
+        "name": "Premier essai",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 1800}},
+        "steps": [{
+            "step_id": "bad", "operation": "data.project_table",
+            "inputs": {"items": [], "columns": "incorrect"}, "depends_on": [],
+        }],
+        "mini_software": None,
+    }
+    valid = {
+        "applicable": True,
+        "name": "Deuxième essai",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 1800}},
+        "steps": [{
+            "step_id": "wait", "operation": "flow.wait",
+            "inputs": {"seconds": 1}, "depends_on": [],
+        }],
+        "mini_software": None,
+    }
+    responses = iter([json.dumps(invalid), json.dumps(valid)])
+    prompts = []
+
+    def generate(prompt, _model, *, cap, on_usage=None):
+        del cap, on_usage
+        prompts.append(prompt)
+        return next(responses)
+
+    monkeypatch.setattr(server, "_managed_planner_models", lambda _text: ("m1", "m2"))
+    monkeypatch.setattr(server, "_gen_capped", generate)
+    attempts = list(server._managed_prepared_attempts(
+        "PLAN", "Chaque heure", "composio", "build-test", cap=120,
+    ))
+    assert attempts[0][1] is None
+    assert attempts[0][2] == "schema_de_primitive"
+    assert attempts[1][1] is not None
+    assert "CORRECTION OBLIGATOIRE" in prompts[1]
+    assert "data.project_table" in prompts[1]
+
+
+def test_managed_plan_pins_compute_step_to_certified_runtime(monkeypatch) -> None:
+    payload = {
+        "applicable": True,
+        "name": "Calcul",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 1800}},
+        "steps": [{
+            "step_id": "score", "operation": "compute.transform",
+            "kind": "code", "runtime": "python", "runtime_version": "obsolete",
+            "source": "import json\nprint(json.dumps({}))",
+            "inputs": {}, "depends_on": [],
+        }],
+        "mini_software": None,
+    }
+    monkeypatch.setattr(
+        server, "_certified_polyglot_runtimes", lambda: {"python": "3.12-reviewed"},
+    )
+    monkeypatch.setattr(server, "_managed_planner_models", lambda _text: ("m1",))
+    monkeypatch.setattr(server, "_gen_capped", lambda *args, **kwargs: json.dumps(payload))
+    attempt, prepared, issue = next(server._managed_prepared_attempts(
+        "PLAN", "Calcule un score", "composio", "build-test", cap=120,
+    ))
+    assert issue is None
+    assert prepared is not None
+    assert attempt["steps"][0]["runtime_version"] == "3.12-reviewed"
+
+
+def test_managed_failure_category_never_contains_raw_error() -> None:
+    assert server._safe_managed_failure_category(
+        server.ManagedPlannerError("private-customer-value")
+    ) == "managed_planner"
+    assert "private" not in server._safe_managed_failure_category(
+        RuntimeError("private-customer-value")
+    )
 
 
 def test_main_build_capability_selector_queues_exact_uncertified_action(monkeypatch) -> None:

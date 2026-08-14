@@ -105,10 +105,6 @@ def test_filter_contract_rejects_unbounded_or_executable_conditions() -> None:
         },
         {
             "items": [],
-            "conditions": [{"path": ["value"], "operator": "exists", "value": True}],
-        },
-        {
-            "items": [],
             "conditions": [{"path": ["safe.field"], "operator": "exists"}],
         },
         {
@@ -153,6 +149,38 @@ def test_filter_contract_rejects_unbounded_or_executable_conditions() -> None:
             pass
         else:  # pragma: no cover
             raise AssertionError(f"unsafe filter accepted: {inputs!r}")
+
+
+def test_filter_exists_accepts_explicit_presence_and_absence() -> None:
+    items = [{"email": "a@example.test"}, {"name": "sans email"}]
+    present = execute_instant_primitive("data.filter", {
+        "items": items,
+        "conditions": [
+            {"path": ["email"], "operator": "exists", "value": True},
+        ],
+    })
+    absent = execute_instant_primitive("data.filter", {
+        "items": items,
+        "conditions": [
+            {"path": ["email"], "operator": "exists", "value": False},
+        ],
+    })
+    assert present == {"items": [items[0]]}
+    assert absent == {"items": [items[1]]}
+
+
+def test_filter_exists_rejects_non_boolean_value() -> None:
+    try:
+        validate_primitive("data.filter", {
+            "items": [],
+            "conditions": [
+                {"path": ["email"], "operator": "exists", "value": "yes"},
+            ],
+        })
+    except PrimitiveError as exc:
+        assert "valeur de filtre invalide" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("non-boolean exists value accepted")
 
 
 def test_filter_execution_fails_closed_on_bad_data_or_limits() -> None:

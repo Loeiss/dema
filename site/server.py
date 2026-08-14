@@ -996,7 +996,9 @@ def _complete_managed_capability_selection(
             operations.append(operation)
 
     if "google_sheets" in requested_apps and any(marker in value for marker in (
-        "met à jour", "mettre à jour", "ajoute ou", "upsert", "sans doublon",
+        "met à jour", "mets à jour", "mettre à jour",
+        "met a jour", "mets a jour", "mettre a jour",
+        "ajoute ou", "upsert", "sans doublon",
     )):
         add("google_sheets.get_values")
         add("google_sheets.upsert_rows")
@@ -1042,6 +1044,65 @@ def _complete_managed_capability_selection(
     completed["certified_operations"] = operations
     completed["missing_capabilities"] = missing
     candidates = list(selection.get("candidate_actions") or ())
+
+    def semantic_tokens(value: str, *, app: str = "") -> set[str]:
+        stop = {
+            "get", "list", "search", "find", "fetch", "read", "retrieve",
+            "all", "multiple", "authenticated", "user", "tool", "action",
+            "composio", "google", "api",
+        }
+        app_tokens = set(re.findall(r"[a-z0-9]+", str(app).lower()))
+        result: set[str] = set()
+        for token in re.findall(r"[a-z0-9]+", str(value).lower()):
+            singular = token[:-1] if token.endswith("s") and len(token) > 4 else token
+            if singular not in stop and singular not in app_tokens and len(singular) >= 4:
+                result.add(singular)
+        return result
+
+    # A model may select a provider-specific read even though an exact reviewed
+    # operation already covers the same business object in the application named
+    # by the customer (for example HubSpot emails when the request explicitly says
+    # Gmail).  Such a redundant candidate used to pause the whole build.  Keep it
+    # only when the request explicitly associates that object with its own app.
+    certified_semantics_by_app: dict[str, set[str]] = {}
+    for operation in operations:
+        contract = _managed_action_catalog().require_operation(provider_id, operation)
+        certified_semantics_by_app.setdefault(contract.app, set()).update(
+            semantic_tokens(operation, app=contract.app)
+        )
+    normalized_request = re.sub(r"[^a-z0-9]+", " ", value)
+
+    def explicitly_associates(app: str, token: str) -> bool:
+        app_pattern = r"\s+".join(
+            re.escape(part) for part in re.findall(r"[a-z0-9]+", app)
+        )
+        if not app_pattern:
+            return False
+        return re.search(
+            rf"(?:\b{app_pattern}\b.{{0,16}}\b{re.escape(token)}s?\b|"
+            rf"\b{re.escape(token)}s?\b.{{0,16}}\b{app_pattern}\b)",
+            normalized_request,
+        ) is not None
+
+    filtered_candidates = []
+    for candidate in candidates:
+        effect = str(getattr(candidate, "effect", "")).lower()
+        app = str(getattr(candidate, "app", "")).lower()
+        meaning = semantic_tokens(
+            f"{getattr(candidate, 'action', '')} {getattr(candidate, 'name', '')}",
+            app=app,
+        )
+        reassigned = any(
+            token in certified_meaning
+            and explicitly_associates(certified_app, token)
+            and not explicitly_associates(app, token)
+            for certified_app, certified_meaning in certified_semantics_by_app.items()
+            for token in meaning
+        )
+        if effect == "read" and reassigned:
+            continue
+        filtered_candidates.append(candidate)
+    candidates = filtered_candidates
     if "google_sheets.upsert_rows" in operations:
         # The reviewed upsert contract already performs the existing-row lookup
         # and write atomically.  Candidate Sheets search/create/batch actions are
@@ -2142,7 +2203,10 @@ def _managed_planner_models(request_text: str) -> tuple[str, ...]:
     """Return a short quality ladder for small structured planning responses."""
     tier = assess_workflow_difficulty(request_text).get("tier")
     if tier == "hard":
-        return (DSPRO, MUSE, FLASH)
+        # The fourth attempt is intentionally a different structured planner.
+        # It receives strict validation feedback from the earlier attempts;
+        # repeating the first model without that feedback was not useful.
+        return (DSPRO, MUSE, FLASH, GPT56_LUNA)
     if tier == "medium":
         return (FLASH, DSPRO, GPT56_LUNA)
     return (FLASH, GPT56_LUNA)
@@ -2162,6 +2226,141 @@ def _managed_json_attempts(prompt: str, request_text: str, *, cap: int,
             continue
         seen.add(fingerprint)
         yield payload
+
+
+def _safe_managed_plan_issue(exc: Exception) -> str:
+    """Return a privacy-safe validation category for recursive plan repair."""
+    messages: list[str] = []
+    current: BaseException | None = exc
+    for _depth in range(4):
+        if current is None:
+            break
+        value = str(current).strip().lower()
+        if value:
+            messages.append(value)
+        current = current.__cause__
+    joined = " | ".join(messages)
+    if ("primitive" in joined or "project_table" in joined or "data.filter" in joined
+            or "projection de table" in joined or "column" in joined
+            or "items" in joined or "filtre" in joined):
+        return "schema_de_primitive"
+    if "input" in joined or "champ" in joined or "requis" in joined:
+        return "parametre_requis_ou_interdit"
+    if "graphe" in joined or "depend" in joined or "cycle" in joined:
+        return "dependances_du_graphe"
+    if "runtime" in joined or "code" in joined:
+        return "runtime_non_conforme"
+    if "mini" in joined or "table" in joined or "vue" in joined:
+        return "schema_du_mini_logiciel"
+    if "déclencheur" in joined or "trigger" in joined:
+        return "declencheur_non_conforme"
+    if "catalog" in joined or "operation" in joined or "étape" in joined:
+        return "operation_hors_contrat"
+    if "temporel" in joined or "date" in joined or "année" in joined:
+        return "valeur_temporelle_non_conforme"
+    return "validation_stricte"
+
+
+def _safe_managed_failure_category(exc: Exception) -> str:
+    """Classify a managed build failure without exposing provider/customer data."""
+    if isinstance(exc, ActionCertificationStoreError):
+        return "certification_store"
+    if isinstance(exc, CandidateCatalogError):
+        return "candidate_catalog"
+    if isinstance(exc, ManagedCatalogError):
+        return "managed_catalog"
+    if isinstance(exc, ManagedPlannerError):
+        return "managed_planner"
+    if isinstance(exc, AutomationStoreError):
+        return "automation_store"
+    if isinstance(exc, (TypeError, ValueError)):
+        return "validation"
+    return "external_dependency"
+
+
+def _canonicalize_managed_plan_runtime(payload: dict[str, Any]) -> dict[str, Any]:
+    """Pin model-selected code steps to a server-certified runtime version.
+
+    Runtime versions are infrastructure facts, not customer choices.  A planner
+    that correctly chooses ``compute.transform`` must not fail merely because it
+    copied an old Modal image tag or omitted the redundant ``kind`` field.
+    Source code and inputs are never invented or modified here.
+    """
+    normalized = copy.deepcopy(payload)
+    runtimes = _certified_polyglot_runtimes()
+    for row in normalized.get("steps") or ():
+        if not isinstance(row, dict) or row.get("operation") != "compute.transform":
+            continue
+        runtime = str(row.get("runtime") or "")
+        if runtime not in runtimes:
+            runtime = "python" if "python" in runtimes else next(iter(runtimes), "")
+        if runtime:
+            row["kind"] = "code"
+            row["runtime"] = runtime
+            row["runtime_version"] = runtimes[runtime]
+    return normalized
+
+
+def _managed_prepared_attempts(
+    prompt: str, request_text: str, provider_id: str, build_id: str, *,
+    cap: int, on_usage=None,
+):
+    """Generate, validate and recursively repair one managed logical plan.
+
+    The old cascade asked every model the same question, so later models repeated
+    the same schema mistake.  This loop passes only a privacy-safe error category
+    and the rejected step/operation skeleton to the next model.  Customer values,
+    provider outputs, account references and secrets are never copied into the
+    repair feedback.
+    """
+    repair_feedback = ""
+    seen: set[str] = set()
+    for model in _managed_planner_models(request_text):
+        current_prompt = prompt + repair_feedback
+        raw = _gen_capped(current_prompt, model, cap=cap, on_usage=on_usage)
+        payload = extract_json(raw) if raw else None
+        if not isinstance(payload, dict):
+            continue
+        payload = _canonicalize_managed_plan_runtime(payload)
+        fingerprint = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        if fingerprint in seen:
+            continue
+        seen.add(fingerprint)
+        prepared = None
+        issue = None
+        if payload.get("applicable") is True:
+            try:
+                prepared = _prepare_managed_plan(
+                    provider_id, payload, build_id, request_text=request_text,
+                )
+            except (ManagedPlannerError, ManagedCatalogError, ValueError) as exc:
+                issue = _safe_managed_plan_issue(exc)
+                skeleton = [
+                    {
+                        "step_id": str(row.get("step_id") or "")[:80],
+                        "operation": str(row.get("operation") or "")[:120],
+                    }
+                    for row in (payload.get("steps") or [])[:30]
+                    if isinstance(row, dict)
+                ]
+                repair_feedback = (
+                    "\n\nCORRECTION OBLIGATOIRE DU PLAN PRÉCÉDENT: "
+                    f"la validation a refusé la catégorie {issue}. "
+                    "Reconstruis le JSON complet depuis la demande. Utilise uniquement "
+                    "les opérations et primitives autorisées, respecte exactement leurs "
+                    "paramètres requis, leurs schémas, les références $ref et les "
+                    "dépendances. Ne retire aucune application demandée. "
+                    "La structure rejetée (sans valeurs client) était: "
+                    f"{json.dumps(skeleton, ensure_ascii=False)}"
+                )
+        elif not payload.get("missing_values") and not payload.get("candidate_actions"):
+            repair_feedback = (
+                "\n\nCORRECTION OBLIGATOIRE: les capacités nécessaires sont déjà "
+                "validées dans les listes autorisées. Ne réponds pas applicable=false "
+                "sans valeur métier manquante ni action candidate exacte. Produis le "
+                "graphe JSON complet avec toutes les applications demandées."
+            )
+        yield payload, prepared, issue
 
 
 def _cheap_first_allowed(checklist: dict) -> bool:
@@ -9082,6 +9281,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 and not _managed_unsupported
                 and _managed_action_catalog().contracts(_managed_provider)):
             try:
+                j["managed_stage"] = "capability_selection"
                 _capabilities, _auto_certification = (
                     _select_and_certify_managed_capabilities(
                         str(j.get("workspace_id") or ""), _managed_request_text,
@@ -9120,9 +9320,11 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     return
                 if _capabilities["covered"] is not True:
                     raise ManagedPlannerError("capacité managée absente")
+                j["managed_stage"] = "logical_planning"
                 _known_operations = _capabilities["certified_operations"]
                 _managed_prepared = None
                 _managed_payload = None
+                _managed_plan_issues: list[str] = []
                 if common_vertical_missing_values(_managed_request_text):
                     raise ManagedPlannerError("valeur client explicite requise")
                 if _known_operations:
@@ -9152,22 +9354,25 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         request_text=_managed_request_text,
                     )
                 else:
-                    for _attempted_payload in _managed_json_attempts(
+                    for _attempted_payload, _attempted_plan, _plan_issue in _managed_prepared_attempts(
                         _managed_prompt, _managed_request_text, cap=120,
+                        provider_id=_managed_provider, build_id=job,
                         on_usage=meter.usage("gen", "managed_logical_plan"),
                     ):
                         if _attempted_payload.get("applicable") is not True:
                             continue
-                        try:
-                            _managed_prepared = _prepare_managed_plan(
-                                _managed_provider, _attempted_payload, job,
-                                request_text=_managed_request_text,
-                            )
-                        except (ManagedPlannerError, ManagedCatalogError, ValueError):
+                        if _attempted_plan is None:
+                            if _plan_issue:
+                                _managed_plan_issues.append(_plan_issue)
                             continue
-                        _managed_payload = _attempted_payload
+                        _managed_payload, _managed_prepared = (
+                            _attempted_payload, _attempted_plan,
+                        )
                         break
+                if _managed_plan_issues:
+                    j["managed_plan_issues"] = list(_managed_plan_issues)
                 if isinstance(_managed_payload, dict) and _managed_prepared is not None:
+                    j["managed_stage"] = "compile_and_sandbox"
                     _managed_result = _compile_and_sandbox_managed_plan(
                         str(j.get("workspace_id") or ""), _managed_provider,
                         _managed_payload, job, required_apps=_managed_apps,
@@ -9177,6 +9382,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                 else:
                     _managed_result = None
                 if _managed_result is not None:
+                    j["managed_stage"] = "ready"
                     automation = _managed_result["automation"]
                     operations = list(_managed_result["operations"])
                     j["runtime_kind"] = "managed"
@@ -9229,7 +9435,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     return
                 if _legacy_n8n_fallback_enabled():
                     log("Catalogue managé insuffisant : moteur n8n historique explicitement autorisé.")
-            except Exception:  # noqa: BLE001 - never expose provider/customer payloads
+            except Exception as exc:  # noqa: BLE001 - never expose provider/customer payloads
+                j["managed_failure_category"] = _safe_managed_failure_category(exc)
                 if detects_called_contacts_vertical(_managed_request_text):
                     log("Verticale certifiée non prouvée : aucune activation ni fallback opaque.")
                     j["runtime_kind"] = "managed"
@@ -11687,10 +11894,10 @@ class H(BaseHTTPRequestHandler):
                         prepared = _prepare_managed_plan(
                             provider_id, payload, build_id, request_text=request_text,
                         )
-                    attempts = () if prepared is not None else _managed_json_attempts(
-                        prompt, request_text, cap=120,
+                    attempts = () if prepared is not None else _managed_prepared_attempts(
+                        prompt, request_text, provider_id, build_id, cap=120,
                     )
-                    for attempted in attempts:
+                    for attempted, candidate_plan, _plan_issue in attempts:
                         if attempted.get("applicable") is not True:
                             if attempted.get("missing_values"):
                                 questions = parse_missing_values(attempted)
@@ -11718,13 +11925,6 @@ class H(BaseHTTPRequestHandler):
                                     "status": "certification_required",
                                     "candidate_actions": queued, "fallback": None,
                                 }
-                            continue
-                        try:
-                            candidate_plan = _prepare_managed_plan(
-                                provider_id, attempted, build_id,
-                                request_text=request_text,
-                            )
-                        except (ManagedPlannerError, ManagedCatalogError, ValueError):
                             continue
                         if candidate_plan is not None:
                             payload, prepared = attempted, candidate_plan
