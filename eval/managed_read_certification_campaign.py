@@ -1,0 +1,194 @@
+"""Bounded, real-read certification campaign for connected Composio apps.
+
+This is deliberately not a bulk runner over the provider catalogue.  It only
+tries read candidates for applications with exactly one healthy tenant account,
+uses bounded discovery cascades for missing identifiers, and persists only the
+same metadata-only contract created by :func:`certify_read`.
+"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable, Mapping
+import json
+import pathlib
+import sys
+from typing import Any
+
+try:
+    from .action_candidate_planner import CandidateAction, CandidateActionCatalog
+    from .action_certification import (ActionCertificationError,
+                                       automatic_read_probe_inputs,
+                                       automatic_operation,
+                                       cascade_discovery_values, certify_read)
+    from .managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
+except ImportError:  # pragma: no cover
+    from action_candidate_planner import CandidateAction, CandidateActionCatalog
+    from action_certification import (ActionCertificationError, automatic_read_probe_inputs,
+                                      automatic_operation, cascade_discovery_values, certify_read)
+    from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+class ManagedReadCampaignError(ValueError):
+    """The campaign configuration crosses a bounded safety contract."""
+
+
+def _already_certified(catalog: ManagedActionCatalog, candidate: CandidateAction) -> bool:
+    return any(
+        row.provider == candidate.provider
+        and row.app == candidate.app
+        and row.provider_action == candidate.action
+        and row.provider_version == candidate.version
+        for row in catalog.contracts(candidate.provider)
+    )
+
+
+def _candidates(catalog: CandidateActionCatalog, managed: ManagedActionCatalog) -> tuple[CandidateAction, ...]:
+    """Return deterministic, safe candidates, preferring low-input discovery."""
+    rows = [
+        row for row in catalog._rows  # private only inside this evaluator
+        if row.provider == "composio" and row.effect == "read"
+        and row.sandbox_read_eligible and row.managed_auth_available
+        and not _already_certified(managed, row)
+    ]
+    rows.sort(key=lambda row: (len(row.required_inputs), row.app, row.action, row.version))
+    return tuple(rows)
+
+
+def run_campaign(
+    *, workspace_id: str, candidates_path: pathlib.Path, managed_path: pathlib.Path,
+    provider_factory: Callable[[ManagedActionCatalog], Any],
+    max_certifications: int = 30, max_provider_reads: int = 90,
+) -> dict[str, Any]:
+    """Promote safe reads, returning only secret-free campaign telemetry.
+
+    ``max_provider_reads`` counts actual tool reads, including resource
+    discovery.  Account inventory lookups do not count as workflow reads.  A
+    provider response, account id and discovered resource id never enter the
+    returned result.
+    """
+    workspace = str(workspace_id or "").strip()
+    if not workspace or len(workspace) > 240:
+        raise ManagedReadCampaignError("workspace de campagne invalide")
+    if not 1 <= int(max_certifications) <= 100:
+        raise ManagedReadCampaignError("limite de certifications invalide")
+    if not int(max_certifications) <= int(max_provider_reads) <= 300:
+        raise ManagedReadCampaignError("budget de lectures invalide")
+    candidate_catalog = CandidateActionCatalog.from_file(candidates_path)
+    initial = ManagedActionCatalog.from_file(managed_path)
+    selected = _candidates(candidate_catalog, initial)
+    healthy_apps: dict[str, bool] = {}
+    attempts: list[dict[str, str]] = []
+    certified = 0
+    provider_reads = 0
+    skipped = 0
+
+    for candidate in selected:
+        if certified >= int(max_certifications) or provider_reads >= int(max_provider_reads):
+            break
+        if candidate.app not in healthy_apps:
+            try:
+                probe_provider = provider_factory(ManagedActionCatalog.from_file(managed_path))
+                accounts = [
+                    row for row in probe_provider.list_accounts(workspace, candidate.app)
+                    if row.get("healthy") is True
+                ]
+                healthy_apps[candidate.app] = len(accounts) == 1
+            except Exception:  # noqa: BLE001 - provider state stays private
+                healthy_apps[candidate.app] = False
+        if not healthy_apps[candidate.app]:
+            skipped += 1
+            attempts.append({"candidate": candidate.key, "status": "skipped_account"})
+            continue
+        try:
+            inputs = automatic_read_probe_inputs(
+                candidate_id=candidate.key, candidates_path=candidates_path,
+            )
+        except (ActionCertificationError, ValueError):
+            inputs = None
+        if inputs is None:
+            remaining = int(max_provider_reads) - provider_reads
+            if remaining < 2:
+                break
+            try:
+                cascade = cascade_discovery_values(
+                    workspace_id=workspace, target_candidates=(candidate,),
+                    candidates_path=candidates_path, managed_path=managed_path,
+                    provider_factory=provider_factory,
+                    maximum_depth=4, maximum_calls=min(12, remaining - 1),
+                )
+                provider_reads += int(cascade["attempted"])
+                inputs = automatic_read_probe_inputs(
+                    candidate_id=candidate.key, candidates_path=candidates_path,
+                    resolved_values=(cascade.get("values") or {}).get(candidate.app, {}),
+                )
+            except (ActionCertificationError, ManagedCatalogError, OSError, RuntimeError, ValueError):
+                inputs = None
+        if inputs is None:
+            skipped += 1
+            attempts.append({"candidate": candidate.key, "status": "needs_resource"})
+            continue
+        if provider_reads >= int(max_provider_reads):
+            break
+        try:
+            # The function performs one actual, schema-revalidated read and
+            # atomically promotes only metadata if it succeeds.
+            # Reload after an earlier promotion: the name must never collide
+            # with a contract added during this same campaign.
+            operation = automatic_operation(
+                candidate_id=candidate.key,
+                candidates_path=candidates_path,
+                managed=ManagedActionCatalog.from_file(managed_path),
+            )
+            result = certify_read(
+                workspace_id=workspace, candidate_id=candidate.key,
+                operation=operation, inputs=inputs, candidates_path=candidates_path,
+                managed_path=managed_path, provider_factory=provider_factory,
+            )
+            provider_reads += 1
+            certified += 1
+            attempts.append({
+                "candidate": candidate.key, "status": "certified",
+                "operation": str(result["operation"]),
+            })
+        except (ActionCertificationError, ManagedCatalogError, OSError, RuntimeError, ValueError):
+            provider_reads += 1
+            attempts.append({"candidate": candidate.key, "status": "rejected"})
+    return {
+        "certified": certified,
+        "provider_reads": provider_reads,
+        "skipped": skipped,
+        "stopped": (
+            "certification_limit" if certified >= int(max_certifications)
+            else "read_budget" if provider_reads >= int(max_provider_reads)
+            else "candidates_exhausted"
+        ),
+        "attempts": attempts,
+    }
+
+
+def _main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace-id", required=True)
+    parser.add_argument("--max-certifications", type=int, default=30)
+    parser.add_argument("--max-provider-reads", type=int, default=90)
+    parser.add_argument("--candidates", type=pathlib.Path,
+                        default=ROOT / "data/managed_action_candidates.json")
+    parser.add_argument("--managed", type=pathlib.Path,
+                        default=ROOT / "data/managed_actions.local.json")
+    args = parser.parse_args()
+    sys.path.insert(0, str(ROOT / "site"))
+    from integrations.composio import ComposioProvider
+    result = run_campaign(
+        workspace_id=args.workspace_id, candidates_path=args.candidates,
+        managed_path=args.managed, provider_factory=lambda catalog: ComposioProvider.from_env(catalog=catalog),
+        max_certifications=args.max_certifications,
+        max_provider_reads=args.max_provider_reads,
+    )
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+
+
+if __name__ == "__main__":  # pragma: no cover
+    _main()

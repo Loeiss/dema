@@ -301,7 +301,11 @@ def _candidate_read_contract(
         str(field.get("name") or "") for field in fields
         if isinstance(field, Mapping) and field.get("required") is True
     )
-    if not allowed or "" in allowed or not required <= allowed:
+    # A few useful discovery actions have no inputs at all (for example
+    # ``list workspaces``).  They remain safe when the exact live schema is
+    # revalidated below; rejecting them would make the automatic cascade unable
+    # to start from its safest step.
+    if "" in allowed or not required <= allowed:
         raise ActionCertificationError("schéma candidat invalide")
     return ManagedActionContract(
         provider="composio", operation=operation, app=candidate.app,
