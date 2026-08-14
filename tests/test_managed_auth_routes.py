@@ -163,6 +163,37 @@ def test_composio_catalog_adds_exact_featured_apps_missing_from_ranked_page(monk
         httpd.server_close()
 
 
+def test_guided_connection_queue_is_session_scoped_and_never_exposes_accounts(monkeypatch):
+    srv = _server()
+    provider = FakeProvider("composio")
+    monkeypatch.setattr(
+        srv, "current_session",
+        lambda token: {"workspace_id": "workspace-a"} if token == "session-a" else None,
+    )
+    monkeypatch.setattr(srv, "_managed_auth_statuses", _statuses)
+    monkeypatch.setattr(srv, "_managed_auth_provider", lambda _name: provider)
+    httpd, base = _serve(srv)
+    try:
+        status, headers, result = _post(base, "/api/integrations/recommended", {
+            "workspace_id": "workspace-attacker",
+        })
+        assert status == 200
+        assert headers["Cache-Control"] == "no-store"
+        gmail = next(row for row in result["apps"] if row["app"] == "gmail")
+        assert gmail == {
+            "provider": "composio", "app": "gmail", "label": "Gmail",
+            "purpose": "Lire, classer ou préparer des emails.",
+            "connected": False, "ambiguous": False,
+        }
+        drive = next(row for row in result["apps"] if row["app"] == "google_drive")
+        assert drive["connected"] is True
+        assert "ca_owned" not in str(result)
+        assert "never-return" not in str(result)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_disconnect_is_owned_and_oomol_fails_closed_without_public_revoke(monkeypatch):
     srv = _server()
     providers = {name: FakeProvider(name) for name in ("composio", "oomol", "pipedream")}

@@ -69,6 +69,17 @@
         <b style="font-size:15px">Applications connectées</b>
         <p class="small" id="integrationConnectStatus" style="margin:6px 0 12px">Chargement des applications disponibles…</p>
         <div id="integrationAccounts"></div>
+        <div id="guidedIntegrationCard" class="notice" style="margin:14px 0" hidden>
+          <b>Connexion guidée</b>
+          <p class="small" id="guidedIntegrationStatus" style="margin:6px 0 10px">Fluxo prépare les applications les plus utiles.</p>
+          <div id="guidedIntegrationCurrent" class="small" style="margin-bottom:10px"></div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="secondary" id="guidedIntegrationOpen" onclick="openGuidedIntegration()">Ouvrir la connexion suivante</button>
+            <button class="ghost" id="guidedIntegrationCheck" onclick="checkGuidedIntegration()">J’ai autorisé — continuer</button>
+            <button class="ghost" id="guidedIntegrationSkip" onclick="skipGuidedIntegration()">Passer pour l’instant</button>
+          </div>
+          <p class="small muted" style="margin:10px 0 0">Fluxo ouvre seulement la page officielle de l’application. Vous seul vous connectez et autorisez l’accès ; aucune clé API n’est demandée ici.</p>
+        </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <input id="integrationAppSearch" type="search" placeholder="Rechercher parmi les applications" aria-label="Rechercher une application" style="min-width:240px;flex:1" oninput="queueIntegrationAppSearch()">
           <select id="integrationAppSelect" aria-label="Application à connecter" style="min-width:230px;flex:1" onchange="updateIntegrationConnectionMode()"></select>
@@ -257,6 +268,78 @@ function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;'
 let integrationProviders=[];
 let integrationAppChoices=[];
 let integrationAppTimer=null;
+let guidedIntegrationApps=[];
+let guidedIntegrationSkipped=new Set();
+
+function guidedIntegrationCurrent(){
+  return guidedIntegrationApps.find(app=>app&&app.connected!==true&&!app.ambiguous
+    &&!guidedIntegrationSkipped.has(String(app.app||'')))||null;
+}
+function renderGuidedIntegrations(){
+  const card=$('guidedIntegrationCard'), status=$('guidedIntegrationStatus');
+  const currentZone=$('guidedIntegrationCurrent'), open=$('guidedIntegrationOpen');
+  const check=$('guidedIntegrationCheck'), skip=$('guidedIntegrationSkip');
+  if(!card||!status||!currentZone||!open||!check||!skip) return;
+  if(!guidedIntegrationApps.length){ card.hidden=true; return; }
+  card.hidden=false;
+  const connected=guidedIntegrationApps.filter(app=>app&&app.connected===true&&!app.ambiguous).length;
+  const current=guidedIntegrationCurrent();
+  status.textContent=connected+' application'+(connected>1?'s':'')+' déjà connectée'+(connected>1?'s':'')+' · '+guidedIntegrationApps.length+' recommandées.';
+  if(!current){
+    currentZone.textContent='Toutes les applications recommandées sont déjà connectées ou mises de côté.';
+    open.hidden=true; check.hidden=true; skip.hidden=true;
+    return;
+  }
+  open.hidden=false; check.hidden=false; skip.hidden=false;
+  open.disabled=false;
+  open.textContent='Connecter '+String(current.label||current.app);
+  check.textContent='J’ai autorisé — suivante';
+  currentZone.innerHTML='<b>'+esc(current.label||current.app)+'</b> · '+esc(current.purpose||'Application recommandée pour vos automatisations.');
+}
+async function refreshGuidedIntegrations(){
+  try{
+    const result=await api('integrations/recommended',{});
+    guidedIntegrationApps=Array.isArray(result.apps)?result.apps:[];
+    renderGuidedIntegrations();
+  }catch(_){
+    const card=$('guidedIntegrationCard');
+    if(card) card.hidden=true;
+  }
+}
+async function openGuidedIntegration(){
+  const current=guidedIntegrationCurrent();
+  if(!current){ renderGuidedIntegrations(); return; }
+  const button=$('guidedIntegrationOpen');
+  if(button) button.disabled=true;
+  try{
+    const result=await api('integrations/connect',{provider:'composio',app:current.app});
+    if(!result.connect_link_url) throw new Error(result.error||'Lien de connexion absent');
+    window.open(result.connect_link_url,'fluxo-oauth','noopener,noreferrer');
+    toast('Autorisez dans la fenêtre officielle, puis revenez ici et cliquez sur « J’ai autorisé — suivante ».');
+  }catch(error){
+    guidedIntegrationSkipped.add(String(current.app||''));
+    toast((error&&error.message)||'Cette application ne peut pas encore être connectée automatiquement.');
+  }finally{
+    if(button) button.disabled=false;
+    renderGuidedIntegrations();
+  }
+}
+async function checkGuidedIntegration(){
+  const button=$('guidedIntegrationCheck');
+  if(button) button.disabled=true;
+  try{
+    await Promise.all([refreshIntegrationAccounts(),refreshGuidedIntegrations()]);
+    const current=guidedIntegrationCurrent();
+    if(current) toast('Connexion vérifiée. '+String(current.label||current.app)+' est prête quand vous le souhaitez.');
+    else toast('Toutes les connexions de cette liste sont traitées.');
+  }finally{ if(button) button.disabled=false; }
+}
+function skipGuidedIntegration(){
+  const current=guidedIntegrationCurrent();
+  if(!current) return;
+  guidedIntegrationSkipped.add(String(current.app||''));
+  renderGuidedIntegrations();
+}
 function renderIntegrationAccounts(accounts){
   const zone=$('integrationAccounts');
   if(!zone) return;
@@ -286,7 +369,7 @@ async function refreshIntegrationStatus(){
     integrationProviders=(status.providers||[]).filter(p=>p&&p.ready);
     if(!integrationProviders.length){ card.hidden=true; return; }
     card.hidden=false;
-    await Promise.all([refreshIntegrationAccounts(),refreshIntegrationApps(),refreshCertificationQueue()]);
+    await Promise.all([refreshIntegrationAccounts(),refreshIntegrationApps(),refreshGuidedIntegrations(),refreshCertificationQueue()]);
   }catch(_){
     card.hidden=false;
     label.textContent='Les applications sont momentanément indisponibles.';

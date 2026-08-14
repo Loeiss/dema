@@ -94,6 +94,10 @@ def composio_app(value: Any) -> str:
     app = str(value or "").strip().lower()
     if not _APP_RE.fullmatch(app):
         raise ValueError("application Composio invalide")
+    # Browser-facing account records use Fluxo's canonical names (for example
+    # ``google_drive``), while Composio Connect expects its toolkit slug
+    # (``googledrive``).  Accept both at this boundary so reconnecting a
+    # listed account cannot silently target a nonexistent toolkit.
     return PROVIDER_APP_SLUGS["composio"].get(app, app)
 
 

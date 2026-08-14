@@ -43,6 +43,10 @@ def test_profile_exposes_one_application_picker_not_provider_vaults() -> None:
     assert "Google · connexion pilote" not in profile
     assert "data-s=\"platf\"" not in profile
     assert "Connecter votre n8n" not in profile
+    assert "Connexion guidée" in profile
+    assert "integrations/recommended" in profile
+    assert "openGuidedIntegration" in profile
+    assert "aucune clé API n’est demandée ici" in profile
 
 
 def test_automations_dashboard_hides_internal_runtime() -> None:

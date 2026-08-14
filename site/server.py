@@ -270,6 +270,44 @@ _PIPEDREAM_PILOT_APP_SET = frozenset(_PIPEDREAM_PILOT_APPS)
 _FEATURED_COMPOSIO_CONNECT_APPS = (
     "stripe", "trello", "asana", "dropbox", "quickbooks", "salesforce",
 )
+
+# This is an onboarding queue, not an execution allow-list.  Each entry is a
+# common customer application which can be connected through the official
+# provider page.  The short explanation is deliberately product-facing: a
+# person should not have to know a provider slug to decide whether to connect
+# an application.  Adding an entry here never grants its actions permission to
+# run; that still requires a pinned, certified action contract.
+_GUIDED_COMPOSIO_CONNECTIONS = (
+    ("gmail", "Gmail", "Lire, classer ou préparer des emails."),
+    ("google_drive", "Google Drive", "Retrouver et classer vos fichiers."),
+    ("google_sheets", "Google Sheets", "Mettre à jour vos tableaux."),
+    ("googlecalendar", "Google Agenda", "Créer et suivre des rendez-vous."),
+    ("googledocs", "Google Docs", "Lire ou préparer des documents."),
+    ("slack", "Slack", "Publier des alertes et résumer les échanges."),
+    ("notion", "Notion", "Lire et mettre à jour vos pages et bases."),
+    ("hubspot", "HubSpot", "Suivre prospects, contacts et ventes."),
+    ("airtable", "Airtable", "Synchroniser des bases de données légères."),
+    ("linear", "Linear", "Suivre les tickets produit et techniques."),
+    ("github", "GitHub", "Suivre dépôts, issues et pull requests."),
+    ("trello", "Trello", "Suivre les cartes et les tableaux."),
+    ("asana", "Asana", "Suivre les tâches et les projets."),
+    ("dropbox", "Dropbox", "Retrouver et classer des fichiers."),
+    ("jira", "Jira", "Suivre les tickets et incidents."),
+    ("discord", "Discord", "Publier des messages et lire des échanges."),
+    ("microsoft_teams", "Microsoft Teams", "Suivre les canaux et messages."),
+    ("outlook", "Outlook", "Lire et préparer des emails Microsoft."),
+    ("onedrive", "OneDrive", "Retrouver et classer des fichiers Microsoft."),
+    ("calendly", "Calendly", "Suivre les prises de rendez-vous."),
+    ("stripe", "Stripe", "Suivre paiements et événements de test."),
+    ("shopify", "Shopify", "Suivre commandes et clients de boutique."),
+    ("salesforce", "Salesforce", "Synchroniser le CRM."),
+    ("youtube", "YouTube", "Suivre les vidéos et statistiques."),
+    ("reddit", "Reddit", "Suivre des publications et discussions."),
+    ("figma", "Figma", "Suivre les fichiers de conception."),
+    ("docusign", "DocuSign", "Suivre les documents à signer."),
+    ("google_tasks", "Google Tasks", "Lire et organiser les tâches."),
+    ("linkedin", "LinkedIn", "À connecter seulement pour un besoin commercial précis."),
+)
 _INTEGRATION_RATE_LOG: dict[tuple[str, str], list[float]] = {}
 _INTEGRATION_RATE_LOCK = threading.Lock()
 _INTEGRATION_LIMITS = {
@@ -345,6 +383,38 @@ def _default_managed_auth_provider(statuses: list[dict[str, Any]]) -> str | None
     if configured in ready:
         return configured
     return next((provider for provider in PROVIDERS if provider in ready), None)
+
+
+def _guided_composio_connections(workspace_id: str) -> list[dict[str, Any]]:
+    """Return a safe, ordered OAuth onboarding queue for one workspace.
+
+    Accounts are inspected once and projected through ``public_account``.  No
+    token, external account identifier or provider response is returned.  The
+    normal connect endpoint remains the final authority before a browser can
+    be sent to an official OAuth page.
+    """
+    provider = _managed_auth_provider("composio")
+    accounts = [
+        public for raw in provider.list_accounts(workspace_id)
+        if isinstance(raw, dict)
+        for public in [public_account("composio", raw)]
+        if public is not None
+    ]
+    result: list[dict[str, Any]] = []
+    for app, label, purpose in _GUIDED_COMPOSIO_CONNECTIONS:
+        healthy = [
+            account for account in accounts
+            if account.get("app") == app and account.get("healthy") is True
+        ]
+        result.append({
+            "provider": "composio",
+            "app": app,
+            "label": label,
+            "purpose": purpose,
+            "connected": len(healthy) == 1,
+            "ambiguous": len(healthy) > 1,
+        })
+    return result
 
 
 def _automation_store() -> AutomationStore:
@@ -11662,6 +11732,24 @@ class H(BaseHTTPRequestHandler):
                     "default_provider": _default_managed_auth_provider(statuses),
                     "pilot_apps": list(PILOT_APPS),
                 }, headers={"Cache-Control": "no-store"})
+            elif p == "/api/integrations/recommended":
+                status = next(
+                    (item for item in _managed_auth_statuses()
+                     if item["provider"] == "composio"),
+                    None,
+                )
+                if status is None or status.get("ready") is not True:
+                    self._send({"error": "ce coffre d’intégrations n’est pas configuré"},
+                               code=503, headers={"Cache-Control": "no-store"})
+                    return
+                try:
+                    apps = _guided_composio_connections(session["workspace_id"])
+                except Exception:  # noqa: BLE001 - never reflect provider account bodies
+                    self._send({"error": "applications recommandées momentanément indisponibles"},
+                               code=502, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"provider": "composio", "apps": apps},
+                           headers={"Cache-Control": "no-store"})
             elif p == "/api/integrations/apps":
                 try:
                     provider_id = provider_name(body.get("provider"))
