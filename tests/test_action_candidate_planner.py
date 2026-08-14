@@ -36,6 +36,7 @@ def test_shortlist_prefers_exact_requested_application():
         "candidate_id": rows[0].key, "application": "hubspot",
         "action": "HUBSPOT_SEARCH_CONTACTS", "name": "Search contacts",
         "effect": "read", "summary": "", "required_inputs": ["query"],
+        "preflight": "automatic_real_read", "upstream_reference": "provider_schema",
     }
 
 
@@ -79,6 +80,28 @@ def test_candidate_summary_is_bounded_and_visible_but_never_authoritative(tmp_pa
         "Lis les messages Slack"
     )[0]
     assert row.prompt_dict()["summary"] == "Read recent Slack messages"
+
+
+def test_official_n8n_reference_enables_preflight_not_unconditional_execution(tmp_path):
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({
+        "schema_version": "1.0", "authority": AUTHORITY,
+        "candidates": [{
+            "provider": "composio", "app": "slack",
+            "action": "SLACK_LIST_CHANNELS", "version": "20260812_00",
+            "name": "List channels", "effect": "read",
+            "status": "read_sandbox_candidate", "sandbox_read_eligible": True,
+            "managed_auth_available": True,
+            "n8n_reference": {"matched": True, "nodes": ["Slack"]},
+            "inputs": [],
+        }],
+    }))
+    path.chmod(0o600)
+    row = CandidateActionCatalog.from_file(path).shortlist("Liste les canaux Slack")[0]
+    assert row.upstream_n8n_supported is True
+    assert row.automatic_read_preflight_eligible is True
+    assert row.prompt_dict()["upstream_reference"] == "n8n_official"
+    assert row.prompt_dict()["preflight"] == "automatic_real_read"
 
 
 def test_planner_can_select_only_exact_supplied_candidate():
