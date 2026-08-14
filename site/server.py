@@ -311,7 +311,11 @@ _GUIDED_COMPOSIO_CONNECTIONS = (
 _INTEGRATION_RATE_LOG: dict[tuple[str, str], list[float]] = {}
 _INTEGRATION_RATE_LOCK = threading.Lock()
 _INTEGRATION_LIMITS = {
-    "connect": (20, 3600, 300),
+    # A guided OAuth session legitimately opens one official consent page per
+    # app.  Twenty links/hour made the product unusable for a person connecting
+    # a normal stack in one sitting, while the global limit still provides a
+    # meaningful brake against provider abuse.
+    "connect": (100, 3600, 1_200),
     "connect_secret": (10, 3600, 100),
     "accounts": (300, 3600, 3000),
     "disconnect": (30, 3600, 300),

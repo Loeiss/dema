@@ -50,8 +50,12 @@ def test_profile_exposes_one_application_picker_not_provider_vaults() -> None:
     assert "loadMoreGuidedOAuthApps" in profile
     assert "backGuidedIntegration" in profile
     assert "GUIDED_PAGES_KEY" in profile
+    assert "GUIDED_CACHE_KEY" in profile
+    assert "GUIDED_CACHE_MAX_AGE_MS" in profile
     assert "PROFILE_SECTION_KEY" in profile
     assert "aucune clé API n’est demandée ici" in profile
+    assert "button.style.visibility='hidden'" in profile
+    assert "guidedIntegrationSkipped.add(String(current.app||''));" not in profile
 
 
 def test_automations_dashboard_hides_internal_runtime() -> None:

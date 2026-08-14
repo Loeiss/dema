@@ -256,6 +256,17 @@ def test_connect_refuses_second_healthy_account_before_creating_a_link(monkeypat
         httpd.server_close()
 
 
+def test_guided_oauth_session_allows_a_realistic_batch_of_official_links() -> None:
+    """A person connecting a software stack must not hit the legacy 20/hour cap."""
+    srv = _server()
+
+    workspace_limit, window, global_limit = srv._INTEGRATION_LIMITS["connect"]
+
+    assert workspace_limit >= 100
+    assert window == 3600
+    assert global_limit >= workspace_limit
+
+
 def test_disconnect_is_owned_and_oomol_fails_closed_without_public_revoke(monkeypatch):
     srv = _server()
     providers = {name: FakeProvider(name) for name in ("composio", "oomol", "pipedream")}

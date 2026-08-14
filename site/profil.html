@@ -72,12 +72,16 @@
           <b>Connexion guidée</b>
           <p class="small" id="guidedIntegrationStatus" style="margin:6px 0 10px">Fluxo prépare les applications les plus utiles.</p>
           <div id="guidedIntegrationCurrent" class="small" style="margin-bottom:10px"></div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <button class="secondary" id="guidedIntegrationOpen" onclick="openGuidedIntegration()">Ouvrir la connexion suivante</button>
-            <button class="ghost" id="guidedIntegrationCheck" onclick="checkGuidedIntegration()">J’ai autorisé — continuer</button>
-            <button class="ghost" id="guidedIntegrationBack" onclick="backGuidedIntegration()">Revenir à l’application précédente</button>
-            <button class="ghost" id="guidedIntegrationSkip" onclick="skipGuidedIntegration()">Passer pour l’instant</button>
-            <button class="ghost" id="guidedIntegrationMore" onclick="loadMoreGuidedOAuthApps()">Afficher 4 pages OAuth de plus</button>
+          <div style="display:grid;gap:8px;justify-items:start">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="secondary" id="guidedIntegrationOpen" onclick="openGuidedIntegration()">Ouvrir la connexion suivante</button>
+              <button class="ghost" id="guidedIntegrationCheck" onclick="checkGuidedIntegration()">J’ai autorisé — continuer</button>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="ghost" id="guidedIntegrationBack" onclick="backGuidedIntegration()">Revenir à l’application précédente</button>
+              <button class="ghost" id="guidedIntegrationSkip" onclick="skipGuidedIntegration()">Passer pour l’instant</button>
+              <button class="ghost" id="guidedIntegrationMore" onclick="loadMoreGuidedOAuthApps()">Afficher 4 pages OAuth de plus</button>
+            </div>
           </div>
           <p class="small muted" style="margin:10px 0 0">Fluxo ouvre seulement la page officielle de l’application. Vous seul vous connectez et autorisez l’accès ; aucune clé API n’est demandée ici.</p>
         </div>
@@ -290,6 +294,17 @@ let guidedIntegrationNextCursor=null;
 let guidedIntegrationLoadedPages=1;
 const GUIDED_SKIPPED_KEY='fluxo_guided_oauth_skipped';
 const GUIDED_PAGES_KEY='fluxo_guided_oauth_pages';
+const GUIDED_CACHE_KEY='fluxo_guided_oauth_cache_v1';
+const GUIDED_CACHE_MAX_AGE_MS=24*60*60*1000;
+function safeGuidedApp(app){
+  if(!app||typeof app!=='object') return null;
+  const value={
+    app:String(app.app||'').slice(0,100), label:String(app.label||app.app||'').slice(0,160),
+    purpose:String(app.purpose||'').slice(0,300), connected:app.connected===true,
+    ambiguous:app.ambiguous===true,
+  };
+  return value.app?value:null;
+}
 function readGuidedState(){
   try{
     const skipped=JSON.parse(localStorage.getItem(GUIDED_SKIPPED_KEY)||'[]');
@@ -297,10 +312,20 @@ function readGuidedState(){
   }catch(_){ guidedIntegrationSkipped=new Set(); }
   const saved=Number(localStorage.getItem(GUIDED_PAGES_KEY)||1);
   guidedIntegrationLoadedPages=Number.isInteger(saved)?Math.max(1,Math.min(12,saved)):1;
+  try{
+    const cached=JSON.parse(localStorage.getItem(GUIDED_CACHE_KEY)||'null');
+    if(cached&&Number.isFinite(cached.saved_at)&&Date.now()-cached.saved_at<GUIDED_CACHE_MAX_AGE_MS
+      &&Array.isArray(cached.apps)){
+      guidedIntegrationApps=cached.apps.map(safeGuidedApp).filter(Boolean).slice(0,720);
+      if(typeof cached.next_cursor==='string'&&cached.next_cursor.length<=512) guidedIntegrationNextCursor=cached.next_cursor;
+    }
+  }catch(_){}
 }
 function persistGuidedState(){
   localStorage.setItem(GUIDED_SKIPPED_KEY,JSON.stringify([...guidedIntegrationSkipped].slice(0,1000)));
   localStorage.setItem(GUIDED_PAGES_KEY,String(Math.max(1,Math.min(12,guidedIntegrationLoadedPages))));
+  const apps=guidedIntegrationApps.map(safeGuidedApp).filter(Boolean).slice(0,720);
+  localStorage.setItem(GUIDED_CACHE_KEY,JSON.stringify({saved_at:Date.now(),apps,next_cursor:guidedIntegrationNextCursor||null}));
 }
 function appendGuidedApps(rows){
   const existing=new Set(guidedIntegrationApps.map(app=>String(app&&app.app||'')));
@@ -325,15 +350,17 @@ function renderGuidedIntegrations(){
   const connected=guidedIntegrationApps.filter(app=>app&&app.connected===true&&!app.ambiguous).length;
   const current=guidedIntegrationCurrent();
   status.textContent=connected+' application'+(connected>1?'s':'')+' déjà connectée'+(connected>1?'s':'')+' · '+guidedIntegrationApps.length+' applications OAuth disponibles.';
-  more.hidden=!guidedIntegrationNextCursor||guidedIntegrationLoadedPages>=12;
+  more.style.visibility=(!guidedIntegrationNextCursor||guidedIntegrationLoadedPages>=12)?'hidden':'visible';
+  more.disabled=!guidedIntegrationNextCursor||guidedIntegrationLoadedPages>=12;
   more.textContent='Afficher 4 pages OAuth de plus';
-  back.hidden=!guidedIntegrationHistory.length;
+  back.style.visibility=guidedIntegrationHistory.length?'visible':'hidden';
+  back.disabled=!guidedIntegrationHistory.length;
   if(!current){
     currentZone.textContent='Toutes les applications recommandées sont déjà connectées ou mises de côté.';
-    open.hidden=true; check.hidden=true; back.hidden=true; skip.hidden=true;
+    [open,check,back,skip,more].forEach(button=>{ button.style.visibility='hidden'; button.disabled=true; });
     return;
   }
-  open.hidden=false; check.hidden=false; skip.hidden=false;
+  open.style.visibility='visible'; check.style.visibility='visible'; skip.style.visibility='visible';
   open.disabled=false;
   open.textContent='Connecter '+String(current.label||current.app);
   check.textContent='J’ai autorisé — suivante';
@@ -364,7 +391,11 @@ async function refreshGuidedIntegrations(){
     renderGuidedIntegrations();
   }catch(_){
     const card=$('guidedIntegrationCard');
-    if(card) card.hidden=true;
+    if(card&&guidedIntegrationApps.length){
+      card.hidden=false;
+      const status=$('guidedIntegrationStatus');
+      if(status) status.textContent='Liste affichée ; mise à jour momentanément indisponible.';
+    }else if(card) card.hidden=true;
   }
 }
 async function loadMoreGuidedOAuthApps(){
@@ -395,7 +426,9 @@ async function openGuidedIntegration(){
     window.open(result.connect_link_url,'fluxo-oauth','noopener,noreferrer');
     toast('Autorisez dans la fenêtre officielle, puis revenez ici et cliquez sur « J’ai autorisé — suivante ».');
   }catch(error){
-    guidedIntegrationSkipped.add(String(current.app||''));
+    // A transient provider failure or a rate limit must never silently make an
+    // app disappear from the guided queue.  Only the explicit Skip control
+    // changes its position.
     toast((error&&error.message)||'Cette application ne peut pas encore être connectée automatiquement.');
   }finally{
     if(button) button.disabled=false;
@@ -469,6 +502,9 @@ async function refreshIntegrationStatus(){
     integrationProviders=(status.providers||[]).filter(p=>p&&p.ready);
     if(!integrationProviders.length){ card.hidden=true; return; }
     card.hidden=false;
+    // Render the local, metadata-only cache immediately.  The live account
+    // refresh below can take several seconds when many OAuth apps are present.
+    renderGuidedIntegrations();
     await Promise.all([refreshIntegrationAccounts(),refreshIntegrationApps(),refreshGuidedIntegrations(),refreshCertificationQueue()]);
   }catch(_){
     card.hidden=false;
