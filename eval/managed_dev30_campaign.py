@@ -160,6 +160,13 @@ def evaluate_case(server: Any, workspace_id: str, case: BenchmarkCase) -> dict[s
             prepared = server._prepare_managed_plan(
                 provider_id, payload, build_id, request_text=request_text,
             )
+        else:
+            deterministic_read = server._deterministic_certified_read_plan(
+                provider_id, capabilities["certified_operations"], build_id,
+                request_text=request_text,
+            )
+            if deterministic_read is not None:
+                payload, prepared = deterministic_read
         attempts = () if prepared is not None else server._managed_planning_attempts(
             prompt, request_text, answers, provider_id, build_id, cap=120,
             validated_operations=capabilities["certified_operations"],

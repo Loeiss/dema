@@ -1009,6 +1009,60 @@ def _prepare_managed_plan(provider_id: str, payload: dict[str, Any], build_id: s
     )
 
 
+_SIMPLE_READ_REQUEST = re.compile(
+    r"(?i)\b(?:lis|lire|liste|lister|affiche|afficher|montre|montrer|"
+    r"cherche|chercher|recherche|rechercher|consulte|consulter|trouve|trouver)\b"
+)
+_EXTERNAL_EFFECT_REQUEST = re.compile(
+    r"(?i)\b(?:envoie|envoyer|publie|publier|poste|poster|crée|creer|créer|"
+    r"ajoute|ajouter|met(?:s)?\s+à\s+jour|supprime|supprimer|modifie|modifier|"
+    r"brouillon|draft|alerte|notifie|notifier)\b"
+)
+
+
+def _deterministic_certified_read_plan(
+    provider_id: str, operations: list[str] | tuple[str, ...], build_id: str, *,
+    request_text: str,
+) -> tuple[dict[str, Any], Any] | None:
+    """Assemble a narrow one-step read when no reasoning is still required.
+
+    A successfully certified operation already has an exact provider version,
+    schema and semantic probe.  Requiring another model response just to turn a
+    request such as ``Liste mes issues Linear`` into one scheduled read made
+    that reliable path unnecessarily fragile.  This fallback is intentionally
+    *not* a general workflow generator: it accepts one no-argument read only,
+    only when the request itself is plainly read-only and names no other app.
+    Multi-step workflows, transformations and every external effect still go
+    through the strict planner and its repair loop.
+    """
+    unique = tuple(dict.fromkeys(str(item) for item in operations if str(item)))
+    if len(unique) != 1:
+        return None
+    contract = _managed_action_catalog().require_operation(provider_id, unique[0])
+    if (contract.effect != Effect.READ or contract.required_inputs
+            or contract.required_any_of):
+        return None
+    text = str(request_text or "")
+    if not _SIMPLE_READ_REQUEST.search(text) or _EXTERNAL_EFFECT_REQUEST.search(text):
+        return None
+    requested_apps, _unsupported = _managed_request_apps(text)
+    if requested_apps and requested_apps != {contract.app}:
+        return None
+    payload = {
+        "applicable": True,
+        "name": f"Lecture {contract.app}",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 1800}},
+        "steps": [{
+            "step_id": "read", "operation": contract.operation,
+            "inputs": {}, "depends_on": [],
+        }],
+        "mini_software": None,
+    }
+    return payload, _prepare_managed_plan(
+        provider_id, payload, build_id, request_text=text,
+    )
+
+
 def _compile_and_sandbox_managed_plan(
     workspace_id: str, provider_id: str, payload: dict[str, Any], build_id: str,
     *, required_apps: set[str] | None = None, request_text: str = "",
@@ -9778,6 +9832,14 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     _managed_prompt += "\n\n" + called_contacts_planner_instruction()
                 elif detects_email_journal_vertical(_managed_request_text):
                     _managed_prompt += "\n\n" + email_journal_planner_instruction()
+                _deterministic_read = _deterministic_certified_read_plan(
+                    _managed_provider, _known_operations, job,
+                    # The validated natural-language plan often uses the generic
+                    # word "créer" to describe construction itself.  Eligibility
+                    # must be judged from the customer's original requested
+                    # effect, not from that explanatory prose.
+                    request_text=ask,
+                )
                 if _complete_common_vertical_operations(
                     _managed_request_text, _managed_provider,
                 ):
@@ -9786,6 +9848,8 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         _managed_provider, _managed_payload, job,
                         request_text=_managed_request_text,
                     )
+                elif _deterministic_read is not None:
+                    _managed_payload, _managed_prepared = _deterministic_read
                 else:
                     for _attempted_payload, _attempted_plan, _plan_issue in _managed_planning_attempts(
                         _managed_prompt, _managed_request_text, answers,
@@ -12415,11 +12479,17 @@ class H(BaseHTTPRequestHandler):
                             "certified_operations": capabilities["certified_operations"],
                             "candidate_actions": [], "fallback": None,
                         }
+                    deterministic_read = _deterministic_certified_read_plan(
+                        provider_id, capabilities["certified_operations"], build_id,
+                        request_text=request_text,
+                    )
                     if _complete_common_vertical_operations(request_text, provider_id):
                         payload = {"applicable": True}
                         prepared = _prepare_managed_plan(
                             provider_id, payload, build_id, request_text=request_text,
                         )
+                    elif deterministic_read is not None:
+                        payload, prepared = deterministic_read
                     attempts = () if prepared is not None else _managed_planning_attempts(
                         prompt, request_text, str(body.get("answers") or ""),
                         provider_id, build_id, cap=120,

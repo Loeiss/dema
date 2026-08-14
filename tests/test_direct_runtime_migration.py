@@ -14,7 +14,9 @@ sys.path.insert(0, str(ROOT / "site"))
 import server  # noqa: E402
 from eval.action_candidate_planner import CandidateAction  # noqa: E402
 from eval.action_catalog_sync import _schema_hash  # noqa: E402
-from eval.managed_action_catalog import ManagedActionCatalog  # noqa: E402
+from automation_ir import Effect  # noqa: E402
+from eval.managed_action_catalog import (ManagedActionCatalog,  # noqa: E402
+                                         ManagedActionContract)
 from action_certification_store import ActionCertificationStore  # noqa: E402
 
 
@@ -34,6 +36,49 @@ def test_newly_certified_apps_reach_the_direct_managed_builder() -> None:
     )
     assert apps == {"linear", "github", "googledrive", "airtable"}
     assert unsupported == set()
+
+
+def test_certified_simple_read_assembles_without_another_model_call(monkeypatch) -> None:
+    catalog = ManagedActionCatalog([ManagedActionContract(
+        provider="composio", operation="linear.list_issues", app="linear",
+        component_key="linear.list_issues", component_version="1.0.0",
+        provider_action="LINEAR_LIST_ISSUES", provider_version="20260814_00",
+        effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
+    )])
+    monkeypatch.setattr(server, "_managed_action_catalog", lambda: catalog)
+    monkeypatch.setattr(server, "_managed_request_apps", lambda _text: ({"linear"}, set()))
+    result = server._deterministic_certified_read_plan(
+        "composio", ["linear.list_issues"], "build-read",
+        request_text="Liste mes issues Linear toutes les 30 minutes.",
+    )
+    assert result is not None
+    payload, prepared = result
+    assert payload["steps"] == [{
+        "step_id": "read", "operation": "linear.list_issues",
+        "inputs": {}, "depends_on": [],
+    }]
+    assert prepared.logical.steps[0].operation == "linear.list_issues"
+
+
+@pytest.mark.parametrize("prompt_text,operations", [
+    ("Envoie mes issues Linear dans Slack.", ["linear.list_issues"]),
+    ("Liste mes issues Linear et mes dépôts GitHub.", ["linear.list_issues"]),
+])
+def test_deterministic_read_never_replaces_a_multi_app_or_effectful_plan(
+    monkeypatch, prompt_text, operations,
+) -> None:
+    catalog = ManagedActionCatalog([ManagedActionContract(
+        provider="composio", operation="linear.list_issues", app="linear",
+        component_key="linear.list_issues", component_version="1.0.0",
+        provider_action="LINEAR_LIST_ISSUES", provider_version="20260814_00",
+        effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
+    )])
+    monkeypatch.setattr(server, "_managed_action_catalog", lambda: catalog)
+    apps = {"linear", "slack"} if "Slack" in prompt_text else {"linear", "github"}
+    monkeypatch.setattr(server, "_managed_request_apps", lambda _text: (apps, set()))
+    assert server._deterministic_certified_read_plan(
+        "composio", operations, "build-read", request_text=prompt_text,
+    ) is None
 
 
 def test_uncertified_catalog_apps_are_recognized_without_server_edits() -> None:
