@@ -17,6 +17,7 @@ data/managed_google_n8n_credentials.json
 data/managed_actions.local.json
 data/managed_actions.local.json.campaign.lock
 data/managed_read_certification_*_progress.json
+data/managed_connected_apps_benchmark_report*.json
 # Catalogue fournisseur re-téléchargeable. Il contient uniquement des métadonnées
 # publiques, mais reste un état opérateur volumineux et non une autorité Git.
 data/managed_action_candidates.json
