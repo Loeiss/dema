@@ -87,6 +87,13 @@ function runs(){ try{ return JSON.parse(localStorage.fluxo_runs||'[]'); }catch(e
 function saveRuns(r){ localStorage.fluxo_runs=JSON.stringify(r.slice(0,30)); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function tsOf(run){ const m=/^r(\d{10,})/.exec(run.id||''); return m?+m[1]:0; }
+function runSteps(run){
+  const nodes=((run.workflow||{}).nodes||[]).filter(Boolean);
+  if(nodes.length) return nodes.map(node=>node.name||node.type||'Étape');
+  const operations=(((run.runtime_plan||{}).operations)||[]).filter(Boolean);
+  if(operations.length) return operations.map(String);
+  return (run.modules||[]).map(module=>module&&module.name).filter(Boolean).map(String);
+}
 let _sel = null;                 // id de l'automatisation ouverte, ou null = accueil
 
 /* Le moteur d'exécution reste un détail interne : le client ne filtre que ses automatisations. */
@@ -127,7 +134,7 @@ function renderSessions(){
   if(!all.length){ box.innerHTML='<div class="sess-empty">'+(q?'Aucun résultat.':'Aucune automatisation pour l\'instant.')+'</div>'; return; }
   box.innerHTML=groups.filter(g=>g[1].length).map(g=>
     '<div class="sess-group">'+g[0]+'</div>'+g[1].map(r=>{
-      const n=(r.workflow&&r.workflow.nodes?r.workflow.nodes.length:0);
+      const n=runSteps(r).length;
       const plat=PLAT_LABEL[runPlatform(r)]||'Fluxo';
       return '<div class="sess'+(r.id===_sel?' on':'')+'" onclick="selectRun(\''+r.id+'\')">'
         +'<div class="sess-name">'+esc(r.name||'Automatisation')+'</div>'
@@ -144,7 +151,7 @@ function renderMain(){
     const r=runs().find(x=>x.id===_sel);
     if(!r){ _sel=null; return renderMain(); }
     $('topTitle').textContent=r.name||'Automatisation';
-    const n=(r.workflow&&r.workflow.nodes)||[];
+    const stepNames=runSteps(r), n=stepNames.map(name=>({name}));
     const chip=r.deployed?'<span class="chip-n8n">Active</span>':(r.source?'<span class="chip-n8n">Gérée par Fluxo</span>':'<span class="chip-ok">Vérifiée</span>');
     const nodeChips=n.slice(0,14).map(x=>'<span class="node-chip">'+esc(x.name||x.type||'nœud')+'</span>').join('')
       +(n.length>14?'<span class="node-chip">+'+(n.length-14)+'</span>':'');
@@ -161,7 +168,12 @@ function renderMain(){
         +'<button class="ghost" onclick="del(\''+r.id+'\')">Supprimer</button></div>'
       +'<div class="sect-h">Les modules de cette automatisation</div>'
       +'<div>'+(nodeChips||'<span class="small">Aucun module.</span>')+'</div>';
-    const blob=new Blob([JSON.stringify(r.workflow||{},null,1)],{type:'application/json'});
+    const downloadable=r.runtime_kind==='managed'
+      ? {runtime:'fluxo-managed',name:r.name||'Automatisation',
+         graph_id:r.managed_graph_id||((r.managed_automation||{}).id)||'',
+         operations:stepNames}
+      : (r.workflow||{});
+    const blob=new Blob([JSON.stringify(downloadable,null,1)],{type:'application/json'});
     const url=URL.createObjectURL(blob);
     $('dlBtn').onclick=()=>{ const a=document.createElement('a'); a.href=url;
       a.download=(r.name||'automatisation').replace(/[^\w\-]+/g,'_')+'.json'; a.click(); };
@@ -171,7 +183,7 @@ function renderMain(){
   $('topTitle').textContent='Mes automatisations';
   const all=runs().slice().sort((a,b)=>tsOf(b)-tsOf(a));
   const recent=all.slice(0,6).map(r=>{
-    const n=(r.workflow&&r.workflow.nodes?r.workflow.nodes.length:0);
+    const n=runSteps(r).length;
     const chip=r.deployed?'<span class="chip-n8n">Active</span>':(r.source?'<span class="chip-n8n">Gérée par Fluxo</span>':'<span class="chip-ok">Vérifiée</span>');
     return '<div class="a-card" onclick="selectRun(\''+r.id+'\')">'
       +'<div class="ic">'+esc((r.name||'A')[0].toUpperCase())+'</div>'

@@ -2019,20 +2019,32 @@ async function deployDirectManaged(){
   box.innerHTML='<span class="spin"></span>Activation sécurisée dans Fluxo...';
   let d;
   try{
-    d=await api('automations/managed/deploy-job',{
-      job:window._job, name:window._runName||'Automatisation Fluxo'
-    });
+    const graphId=managedGraphId(window._result);
+    d=window._job
+      ? await api('automations/managed/deploy-job',{
+          job:window._job, name:window._runName||'Automatisation Fluxo'
+        })
+      : await api('automations/managed/state',{
+          automation_id:graphId, state:'active'
+        });
   }catch(e){ box.innerHTML='<b>Activation indisponible.</b>'; return; }
   if(!d.ok||!d.automation){
     box.innerHTML='<b>Activation impossible.</b><div class="small" style="margin-top:6px">'+esc(d.error||'Réessayez dans un instant.')+'</div>';
     return;
   }
   window._source={managed_runtime:true,id:d.automation.id}; window._deployedOnce=true;
-  if(window._result){ window._result.source=window._source; window._result.deployed=true; }
+  if(window._result){
+    window._result.source=window._source; window._result.deployed=true;
+    window._result.managed_graph_id=d.automation.id;
+  }
   try{
     const list=allRuns(), rid=window._result&&window._result.id;
     const i=list.findIndex(r=>r.id===rid);
-    if(i>=0){ list[i].source=window._source; list[i].deployed=true; localStorage.fluxo_runs=JSON.stringify(list); }
+    if(i>=0){
+      list[i].source=window._source; list[i].deployed=true;
+      list[i].managed_graph_id=d.automation.id;
+      localStorage.fluxo_runs=JSON.stringify(list);
+    }
   }catch(e){}
   $('deployTitle').textContent='Automatisation active';
   $('deployBtn').textContent='✓ Active'; $('deployBtn').disabled=true;
@@ -2198,7 +2210,40 @@ async function poll(job, seq){
   }
   }catch(err){ if(!(d&&d.done)) setTimeout(()=>poll(job, seq),1500); }   // une erreur de rendu ne fige plus
 }
+function managedOperations(d){
+  if(!d||d.runtime_kind!=='managed') return [];
+  const planned=((d.runtime_plan||{}).operations||[]).filter(Boolean);
+  if(planned.length) return [...new Set(planned.map(String))];
+  const steps=(((d.managed_automation||{}).steps)||[])
+    .map(s=>s.operation||s.component_key||s.step_id).filter(Boolean);
+  if(steps.length) return [...new Set(steps.map(String))];
+  return [...new Set((d.modules||[]).map(m=>m&&m.name).filter(Boolean).map(String))];
+}
+function managedGraphId(d){
+  return String((d&&d.managed_graph_id)||((d&&d.managed_automation)||{}).id
+    ||((d&&d.source)||{}).id||'');
+}
+function managedPreviewWorkflow(d){
+  const current=(d&&d.workflow)||{};
+  if(Array.isArray(current.nodes)&&current.nodes.length) return current;
+  const operations=managedOperations(d);
+  const nodes=operations.map((operation,index)=>({
+    name:operation, type:'fluxo.managedAction', typeVersion:1,
+    position:[index*240,0], parameters:{operation}
+  }));
+  const connections={};
+  for(let i=0;i+1<nodes.length;i++) connections[nodes[i].name]={main:[[{node:nodes[i+1].name,type:'main',index:0}]]};
+  return {name:(d&&d.name)||window._runName||'Automatisation Fluxo',nodes,connections,
+          settings:{},_fluxo_runtime:'managed'};
+}
+function normalizeManagedResult(d){
+  if(!d||d.runtime_kind!=='managed') return d;
+  d.workflow=managedPreviewWorkflow(d);
+  d.managed_graph_id=managedGraphId(d);
+  return d;
+}
 function saveRun(d, opts){
+  d=normalizeManagedResult(d);
   opts = opts || {};
   let list=[]; try{ list=JSON.parse(localStorage.fluxo_runs||'[]'); }catch(e){}
   const src = window._source || undefined;
@@ -2217,6 +2262,8 @@ function saveRun(d, opts){
       draft:!!d.draft_available, deliverable:d.deliverable===true,
       runtime_kind:d.runtime_kind||prev.runtime_kind,
       managed_automation:d.managed_automation||prev.managed_automation,
+      managed_graph_id:d.managed_graph_id||prev.managed_graph_id,
+      runtime_plan:d.runtime_plan||prev.runtime_plan,
       managed_execution:d.managed_execution||prev.managed_execution,
       mini_software:d.mini_software||prev.mini_software,
       exec:(d.exec&&d.exec.length)?d.exec:(prev.exec||[]), gate_off:d.gate_off||null });
@@ -2233,6 +2280,8 @@ function saveRun(d, opts){
     draft:!!d.draft_available, deliverable:d.deliverable===true };
   run.runtime_kind=d.runtime_kind;
   run.managed_automation=d.managed_automation;
+  run.managed_graph_id=d.managed_graph_id;
+  run.runtime_plan=d.runtime_plan;
   run.managed_execution=d.managed_execution;
   run.mini_software=d.mini_software;
   list.unshift(run); localStorage.fluxo_runs=JSON.stringify(list.slice(0,30));
@@ -2306,6 +2355,49 @@ async function renderConnectors(wf){
     html+='<div class="small" style="margin-top:10px">À connecter dans Fluxo : '+plan.other.map(c=>c.type).join(', ')+'.</div>';
   }
   $('connList').innerHTML=html;
+}
+const MANAGED_APP_LABELS={
+  gmail:'Gmail',google_sheets:'Google Sheets',googlesheets:'Google Sheets',
+  google_drive:'Google Drive',googledrive:'Google Drive',google_calendar:'Google Agenda',
+  hubspot:'HubSpot',slack:'Slack',notion:'Notion',airtable:'Airtable',linear:'Linear',
+  github:'GitHub',asana:'Asana',dropbox:'Dropbox',stripe:'Stripe',salesforce:'Salesforce',
+  trello:'Trello',telegram:'Telegram',youtube:'YouTube'
+};
+function managedApps(d){
+  return [...new Set(managedOperations(d).map(operation=>String(operation).split('.')[0])
+    .filter(app=>app && app!=='data' && app!=='compute' && app!=='fluxo'))];
+}
+async function renderManagedConnectors(d){
+  const apps=managedApps(d);
+  if(!apps.length){
+    $('connTitle').textContent='Aucun compte supplémentaire requis';
+    $('connList').innerHTML='<p class="muted">Cette automatisation utilise uniquement des traitements internes Fluxo.</p>';
+    return;
+  }
+  $('connTitle').textContent='Applications utilisées';
+  let accounts=[];
+  try{
+    const status=await api('integrations/status',{});
+    const providers=(status.providers||[]).filter(p=>p&&p.ready);
+    const results=await Promise.allSettled(providers.map(p=>api('integrations/accounts',{provider:p.provider})));
+    results.forEach(result=>{
+      if(result.status==='fulfilled'&&Array.isArray(result.value.accounts)) accounts.push(...result.value.accounts);
+    });
+  }catch(_){ accounts=[]; }
+  const normalized=value=>String(value||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const rows=apps.map(app=>{
+    const healthy=accounts.some(account=>account&&account.healthy!==false
+      && normalized(account.app)===normalized(app));
+    const label=MANAGED_APP_LABELS[app]||app.replaceAll('_',' ');
+    return '<div class="module" style="display:flex;align-items:center;justify-content:space-between">'
+      +'<b>'+esc(label)+'</b><span class="small '+(healthy?'ok':'')+'">'
+      +(healthy?'✓ Connectée':'À connecter')+'</span></div>';
+  });
+  const missing=apps.some(app=>!accounts.some(account=>account&&account.healthy!==false
+    && normalized(account.app)===normalized(app)));
+  $('connList').innerHTML=rows.join('')+(missing
+    ? '<div class="notice small" style="margin-top:10px">Connectez les applications manquantes depuis <a href="profil.html">Mon profil</a>, puis relancez le test.</div>'
+    : '<div class="ok small" style="margin-top:10px">Tous les comptes nécessaires sont déjà isolés dans votre espace Fluxo.</div>');
 }
 // étiquette technique d'un type de nœud
 // Un site qui refuse notre TEST automatique n'est pas forcément cassé : Reddit, IGN,
@@ -2485,6 +2577,7 @@ function showNodePanel(name){
   npTab('out');
 }
 function showResult(d, opts){
+  d=normalizeManagedResult(d);
   // chat ID Telegram : on APPLIQUE la valeur mémorisée aux nœuds où elle manque, et on
   // APPREND celle que l'utilisateur a pu donner dans ce workflow (pour les suivants)
   if(d && d.workflow){ applyClientValues(d.workflow); harvestClientValues(d.workflow); }
@@ -2600,11 +2693,17 @@ function showResult(d, opts){
     $('deployBtn').disabled=false;
     $('dl').textContent='Télécharger le JSON';
   }
-  renderConnectors(d.workflow||{});
+  if(d&&d.runtime_kind==='managed') renderManagedConnectors(d);
+  else renderConnectors(d.workflow||{});
   const mods=(d.modules && d.modules.length)?d.modules:describeMods(d.workflow||{});
   renderGraph(d.workflow||{}, d.exec||[], mods);
-  const blob=new Blob([JSON.stringify(d.workflow||{},null,1)],{type:'application/json'});
+  const downloadable=(d&&d.runtime_kind==='managed')
+    ? {runtime:'fluxo-managed',name:window._runName||'Automatisation',
+       graph_id:managedGraphId(d),operations:managedOperations(d)}
+    : (d.workflow||{});
+  const blob=new Blob([JSON.stringify(downloadable,null,1)],{type:'application/json'});
   $('dl').href=URL.createObjectURL(blob);
+  if(d&&d.runtime_kind==='managed') $('dl').textContent='Télécharger la définition Fluxo';
   // « Aide au branchement » : visible SEULEMENT s'il y a un guide ET quelque chose à
   // brancher. Le moteur renvoie parfois un guide même quand aucun compte n'est requis ->
   // le bouton ouvrait un panneau inutile. C'est renderConnectors (qui sait s'il y a des

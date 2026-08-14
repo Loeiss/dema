@@ -4,6 +4,7 @@ from eval.managed_intake import (
     contextualize_questions,
     discovery_operations,
     intake_default_context,
+    resource_bindings,
     resource_options,
     resource_prompt_context,
 )
@@ -36,6 +37,20 @@ def test_resource_reduction_keeps_labels_but_drops_ids_and_content() -> None:
     assert "C-secret" not in rendered
     assert "private" not in rendered
     assert "must-not-leak" not in rendered
+
+
+def test_private_resource_binding_retains_id_only_on_explicit_private_api() -> None:
+    output = {"data": {"channels": [{"id": "C-private", "name": "commercial"}]}}
+
+    public = resource_options(output, app="slack", operation="slack.list_channels")
+    private = resource_bindings(output, app="slack", operation="slack.list_channels")
+
+    assert "C-private" not in repr(public)
+    assert private == ({
+        "app": "slack", "type": "channel", "label": "commercial",
+        "source_operation": "slack.list_channels", "identifier": "C-private",
+        "identifier_key": "id",
+    },)
 
 
 def test_resource_prompt_context_is_identifier_free_and_bounded() -> None:

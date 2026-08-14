@@ -153,6 +153,33 @@ def resource_options(
     """
     if not 1 <= int(maximum) <= 100:
         raise ManagedIntakeError("limite de ressources invalide")
+    return tuple({
+        "app": row["app"], "type": row["type"], "label": row["label"],
+        "source_operation": row["source_operation"],
+    } for row in _resource_records(
+        output, app=app, operation=operation, maximum=maximum,
+    ))
+
+
+def resource_bindings(
+    output: Any, *, app: str, operation: str, maximum: int = 40,
+) -> tuple[dict[str, str], ...]:
+    """Return private label-to-ID bindings for immediate server-side compilation.
+
+    Unlike :func:`resource_options`, this function must never feed an HTTP response,
+    model prompt or log. The identifier exists only long enough to replace a human
+    resource label in a certified action input; the resulting IR is encrypted by the
+    automation store.
+    """
+    return _resource_records(output, app=app, operation=operation, maximum=maximum)
+
+
+def _resource_records(
+    output: Any, *, app: str, operation: str, maximum: int,
+) -> tuple[dict[str, str], ...]:
+    """Extract bounded stable resources once for public options and private binding."""
+    if not 1 <= int(maximum) <= 100:
+        raise ManagedIntakeError("limite de ressources invalide")
     result: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     visited = 0
@@ -179,6 +206,8 @@ def resource_options(
                         result.append({
                             "app": str(app)[:100], "type": kind[:80],
                             "label": label, "source_operation": str(operation)[:180],
+                            "identifier": _scalar(value.get(identifier_key), maximum=240),
+                            "identifier_key": str(identifier_key)[:80],
                         })
             for key, child in value.items():
                 if str(key).lower() in _PRIVATE_BRANCHES:

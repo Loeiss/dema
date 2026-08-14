@@ -66,6 +66,21 @@ def test_studio_never_prompts_customer_for_runtime_credentials() -> None:
     assert "L’installation gérée par Fluxo est momentanément indisponible" in studio
 
 
+def test_managed_result_is_rendered_saved_and_reactivatable_without_n8n() -> None:
+    studio = _read("app.html")
+    projects = _read("projets.html")
+
+    assert "function managedOperations(d)" in studio
+    assert "function managedPreviewWorkflow(d)" in studio
+    assert "function renderManagedConnectors(d)" in studio
+    assert "Télécharger la définition Fluxo" in studio
+    assert "automation_id:graphId, state:'active'" in studio
+    assert "managed_graph_id:d.managed_graph_id" in studio
+    assert "function runSteps(run)" in projects
+    assert "runtime_plan" in projects
+    assert "runtime:'fluxo-managed'" in projects
+
+
 def test_creation_connects_apps_before_contextual_questions() -> None:
     studio = _read("app.html")
 

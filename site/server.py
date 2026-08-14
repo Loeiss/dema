@@ -145,7 +145,7 @@ from runtime_selector import (default_runtime_profiles, parse_action_contracts, 
                               planning_payload as runtime_planning_payload)
 from action_catalog import action_contracts_by_effect  # noqa: E402
 from automation_ir import AutomationIR, Effect, TriggerKind  # noqa: E402
-from fluxo_primitives import validate_primitive  # noqa: E402
+from fluxo_primitives import PRIMITIVES, validate_primitive  # noqa: E402
 from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError  # noqa: E402
 from managed_trigger_catalog import (ManagedTriggerCatalog,  # noqa: E402
                                      ManagedTriggerError)
@@ -159,7 +159,7 @@ from hierarchical_planner import (HierarchicalPlan, HierarchicalPlannerError,  #
                                   generic_discovery_operations, hierarchy_prompt,
                                   validate_bound_hierarchy)
 from managed_intake import (contextualize_questions, discovery_operations,  # noqa: E402
-                            intake_default_context, resource_options,
+                            intake_default_context, resource_bindings, resource_options,
                             resource_prompt_context)
 from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       CandidateCatalogError,
@@ -1272,6 +1272,144 @@ def _managed_discover_resources(
     return result
 
 
+_RESOURCE_INPUT_KIND = {
+    "channel": "channel", "channelid": "channel",
+    "spreadsheetid": "spreadsheet",
+    "pageid": "page", "parentpageid": "page", "parentid": "page",
+    "databaseid": "database",
+    "folderid": "folder", "fileid": "file", "teamid": "team",
+    "baseid": "base", "labelid": "label",
+}
+
+
+def _managed_private_resource_bindings(
+    workspace_id: str, provider_id: str, apps: set[str],
+) -> tuple[dict[str, str], ...]:
+    """Discover stable IDs for compilation without exposing them to models or HTTP."""
+    provider = _managed_runtime_providers().get(provider_id)
+    if provider is None:
+        return ()
+    catalog = _managed_action_catalog()
+    available = {row.operation for row in catalog.contracts(provider_id)}
+    bindings: list[dict[str, str]] = []
+    for app in sorted(apps):
+        try:
+            accounts = [
+                row for row in provider.list_accounts(workspace_id, app)
+                if row.get("healthy") is True
+            ]
+        except Exception:  # noqa: BLE001 - provider details stay private
+            continue
+        if len(accounts) != 1:
+            continue
+        operations = tuple(dict.fromkeys((
+            *discovery_operations(app, available),
+            *generic_discovery_operations(catalog, provider_id, app),
+        )))
+        for operation in operations:
+            try:
+                contract = catalog.require_operation(provider_id, operation)
+                if contract.effect is not Effect.READ or contract.required_inputs:
+                    continue
+                inputs: dict[str, Any] = {}
+                for field in contract.allowed_inputs:
+                    normalized = re.sub(r"[^a-z0-9]+", "", field.lower())
+                    if normalized in {
+                        "first", "limit", "maxrecords", "maxresults",
+                        "pagesize", "perpage", "top",
+                    }:
+                        inputs[field] = 50
+                if operation == "google_drive.find_files" and "q" in contract.allowed_inputs:
+                    inputs["q"] = (
+                        "mimeType = 'application/vnd.google-apps.spreadsheet' "
+                        "and trashed = false"
+                    )
+                output = provider.execute_action(
+                    workspace_id, contract.component_key, contract.component_version,
+                    str(accounts[0].get("id") or ""), inputs,
+                )
+                bindings.extend(resource_bindings(
+                    output, app=app, operation=operation,
+                    maximum=max(1, min(50, 100 - len(bindings))),
+                ))
+            except Exception:  # noqa: BLE001 - raw values/errors stay private
+                continue
+            if len(bindings) >= 100:
+                return tuple(bindings)
+    return tuple(bindings)
+
+
+def _resolve_managed_resource_inputs(
+    workspace_id: str, provider_id: str, payload: dict[str, Any], request_text: str,
+    *, binding_cache: dict[frozenset[str], tuple[dict[str, str], ...]] | None = None,
+) -> dict[str, Any]:
+    """Replace selected human labels with private IDs before strict plan parsing.
+
+    The planner receives only labels. A missing identifier is filled only when a
+    certified discovery action finds one exact selected label (or one unambiguous
+    resource of the required kind). Ambiguity remains a normal client question.
+    """
+    if payload.get("applicable") is not True or not isinstance(payload.get("steps"), list):
+        return payload
+    detached = json.loads(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+    catalog = _managed_action_catalog()
+    contracts: list[tuple[dict[str, Any], Any]] = []
+    apps: set[str] = set()
+    for step in detached["steps"]:
+        if not isinstance(step, dict):
+            continue
+        operation = str(step.get("operation") or "")
+        if operation in PRIMITIVES or operation == "compute.transform":
+            continue
+        try:
+            contract = catalog.require_operation(provider_id, operation)
+        except ManagedCatalogError:
+            continue
+        contracts.append((step, contract)); apps.add(contract.app)
+    if not contracts:
+        return detached
+    cache_key = frozenset(apps)
+    if binding_cache is not None and cache_key in binding_cache:
+        bindings = binding_cache[cache_key]
+    else:
+        bindings = _managed_private_resource_bindings(workspace_id, provider_id, apps)
+        if binding_cache is not None:
+            binding_cache[cache_key] = bindings
+    request_folded = " ".join(str(request_text or "").casefold().split())
+    for step, contract in contracts:
+        inputs = step.get("inputs") if isinstance(step.get("inputs"), dict) else {}
+        step["inputs"] = inputs
+        required = set(contract.required_inputs)
+        for group in contract.required_any_of:
+            required.update(group)
+        for field in sorted(required & set(contract.allowed_inputs)):
+            normalized = re.sub(r"[^a-z0-9]+", "", field.lower())
+            kind = _RESOURCE_INPUT_KIND.get(normalized)
+            if not kind:
+                continue
+            candidates = [row for row in bindings if row.get("app") == contract.app
+                          and row.get("type") == kind]
+            if not candidates and contract.app == "notion" and kind == "page":
+                candidates = [row for row in bindings if row.get("app") == "notion"
+                              and row.get("type") in {"page", "database"}]
+            current = str(inputs.get(field) or "").strip()
+            exact = [row for row in candidates
+                     if current and row.get("label", "").casefold() == current.casefold()]
+            selected = exact or [row for row in candidates
+                                 if row.get("label", "").casefold() in request_folded]
+            if len(selected) > 1:
+                selected.sort(key=lambda row: len(row.get("label", "")), reverse=True)
+                if len(selected) > 1 and selected[0].get("label") == selected[1].get("label"):
+                    selected = []
+                else:
+                    selected = selected[:1]
+            if not selected and not current and len(candidates) == 1:
+                selected = candidates
+            if len(selected) == 1 and selected[0].get("identifier"):
+                inputs[field] = selected[0]["identifier"]
+    return detached
+
+
 def _managed_intake_preflight(
     workspace_id: str, ask: str, profile: str, provider_id: str, *,
     required_apps: set[str] | None = None, on_usage=None,
@@ -2311,7 +2449,8 @@ def _canonicalize_managed_plan_runtime(payload: dict[str, Any]) -> dict[str, Any
 
 def _managed_prepared_attempts(
     prompt: str, request_text: str, provider_id: str, build_id: str, *,
-    cap: int, on_usage=None,
+    cap: int, on_usage=None, workspace_id: str = "",
+    resource_cache: dict[frozenset[str], tuple[dict[str, str], ...]] | None = None,
 ):
     """Generate, validate and recursively repair one managed logical plan.
 
@@ -2330,6 +2469,11 @@ def _managed_prepared_attempts(
         if not isinstance(payload, dict):
             continue
         payload = _canonicalize_managed_plan_runtime(payload)
+        if workspace_id and payload.get("applicable") is True:
+            payload = _resolve_managed_resource_inputs(
+                workspace_id, provider_id, payload, request_text,
+                binding_cache=resource_cache,
+            )
         fingerprint = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         if fingerprint in seen:
             continue
@@ -2374,7 +2518,8 @@ def _managed_prepared_attempts(
 def _managed_hierarchical_prepared_attempts(
     base_prompt: str, request_text: str, answers: str, provider_id: str,
     build_id: str, *, validated_operations, validated_internal_capabilities,
-    cap: int, on_usage=None,
+    cap: int, on_usage=None, workspace_id: str = "",
+    resource_cache: dict[frozenset[str], tuple[dict[str, str], ...]] | None = None,
 ):
     """Plan structure first, then bind values against the immutable DAG.
 
@@ -2404,7 +2549,8 @@ def _managed_hierarchical_prepared_attempts(
         locked_prompt = binding_prompt(base_prompt, hierarchy)
         for payload, prepared, issue in _managed_prepared_attempts(
             locked_prompt, request_text, provider_id, build_id,
-            cap=cap, on_usage=on_usage,
+            cap=cap, on_usage=on_usage, workspace_id=workspace_id,
+            resource_cache=resource_cache,
         ):
             try:
                 validate_bound_hierarchy(payload, hierarchy)
@@ -2422,15 +2568,17 @@ def _managed_hierarchical_prepared_attempts(
 def _managed_planning_attempts(
     base_prompt: str, request_text: str, answers: str, provider_id: str,
     build_id: str, *, validated_operations, validated_internal_capabilities,
-    cap: int, on_usage=None,
+    cap: int, on_usage=None, workspace_id: str = "",
 ):
     """Prefer hierarchical planning and retain the strict legacy binder fallback."""
     yielded: set[str] = set()
+    resource_cache: dict[frozenset[str], tuple[dict[str, str], ...]] = {}
     for attempt in _managed_hierarchical_prepared_attempts(
         base_prompt, request_text, answers, provider_id, build_id,
         validated_operations=validated_operations,
         validated_internal_capabilities=validated_internal_capabilities,
-        cap=cap, on_usage=on_usage,
+        cap=cap, on_usage=on_usage, workspace_id=workspace_id,
+        resource_cache=resource_cache,
     ):
         fingerprint = json.dumps(attempt[0], ensure_ascii=False, sort_keys=True)
         yielded.add(fingerprint)
@@ -2443,7 +2591,8 @@ def _managed_planning_attempts(
             return
     for attempt in _managed_prepared_attempts(
         base_prompt, request_text, provider_id, build_id,
-        cap=cap, on_usage=on_usage,
+        cap=cap, on_usage=on_usage, workspace_id=workspace_id,
+        resource_cache=resource_cache,
     ):
         fingerprint = json.dumps(attempt[0], ensure_ascii=False, sort_keys=True)
         if fingerprint in yielded:
@@ -9449,6 +9598,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         validated_internal_capabilities=_capabilities[
                             "internal_capabilities"
                         ],
+                        workspace_id=str(j.get("workspace_id") or ""),
                         on_usage=meter.usage("gen", "managed_logical_plan"),
                     ):
                         if _attempted_payload.get("applicable") is not True:
@@ -11962,6 +12112,7 @@ class H(BaseHTTPRequestHandler):
                         validated_internal_capabilities=capabilities[
                             "internal_capabilities"
                         ],
+                        workspace_id=session["workspace_id"],
                     )
                     if detects_called_contacts_vertical(request_text):
                         prompt += "\n\n" + called_contacts_planner_instruction()

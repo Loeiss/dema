@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import pathlib
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -56,6 +57,66 @@ def test_singular_application_name_resolves_plural_provider_slug() -> None:
     )
     assert apps == {"google_sheets"}
     assert unsupported == set()
+
+
+def test_selected_resource_label_is_bound_to_private_id_before_plan_validation(
+    monkeypatch,
+) -> None:
+    contract = SimpleNamespace(
+        app="slack", allowed_inputs=frozenset({"channel", "text"}),
+        required_inputs=frozenset({"channel", "text"}), required_any_of=(),
+    )
+    monkeypatch.setattr(
+        server, "_managed_action_catalog",
+        lambda: SimpleNamespace(require_operation=lambda *_args: contract),
+    )
+    monkeypatch.setattr(server, "_managed_private_resource_bindings", lambda *_args: ({
+        "app": "slack", "type": "channel", "label": "fluxo-certification",
+        "identifier": "C-private", "identifier_key": "id",
+        "source_operation": "slack.list_channels",
+    },))
+    payload = {
+        "applicable": True, "name": "Test",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 300}},
+        "steps": [{"step_id": "send", "operation": "slack.send_message",
+                   "inputs": {"channel": "fluxo-certification", "text": "Résumé"},
+                   "depends_on": []}], "mini_software": None,
+    }
+
+    resolved = server._resolve_managed_resource_inputs(
+        "workspace-a", "composio", payload,
+        "Publie dans fluxo-certification",
+    )
+
+    assert resolved["steps"][0]["inputs"]["channel"] == "C-private"
+    assert payload["steps"][0]["inputs"]["channel"] == "fluxo-certification"
+
+
+def test_ambiguous_unselected_resources_are_not_guessed(monkeypatch) -> None:
+    contract = SimpleNamespace(
+        app="slack", allowed_inputs=frozenset({"channel"}),
+        required_inputs=frozenset({"channel"}), required_any_of=(),
+    )
+    monkeypatch.setattr(
+        server, "_managed_action_catalog",
+        lambda: SimpleNamespace(require_operation=lambda *_args: contract),
+    )
+    monkeypatch.setattr(server, "_managed_private_resource_bindings", lambda *_args: (
+        {"app": "slack", "type": "channel", "label": "commercial", "identifier": "C1"},
+        {"app": "slack", "type": "channel", "label": "support", "identifier": "C2"},
+    ))
+    payload = {
+        "applicable": True, "name": "Test",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 300}},
+        "steps": [{"step_id": "send", "operation": "slack.send_message",
+                   "inputs": {}, "depends_on": []}], "mini_software": None,
+    }
+
+    resolved = server._resolve_managed_resource_inputs(
+        "workspace-a", "composio", payload, "Publie dans un canal Slack",
+    )
+
+    assert resolved["steps"][0]["inputs"] == {}
 
 
 def test_cached_sheets_preflight_restores_drive_discovery_companion(monkeypatch) -> None:
