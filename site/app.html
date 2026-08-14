@@ -2214,14 +2214,15 @@ function managedOperations(d){
   if(!d||d.runtime_kind!=='managed') return [];
   const planned=((d.runtime_plan||{}).operations||[]).filter(Boolean);
   if(planned.length) return [...new Set(planned.map(String))];
-  const steps=(((d.managed_automation||{}).steps)||[])
+  const steps=(((d.managed_definition||d.managed_automation||{}).steps)||[])
     .map(s=>s.operation||s.component_key||s.step_id).filter(Boolean);
   if(steps.length) return [...new Set(steps.map(String))];
   return [...new Set((d.modules||[]).map(m=>m&&m.name).filter(Boolean).map(String))];
 }
 function managedGraphId(d){
+  const source=(d&&d.source)||{};
   return String((d&&d.managed_graph_id)||((d&&d.managed_automation)||{}).id
-    ||((d&&d.source)||{}).id||'');
+    ||(source.managed_runtime===true?source.id:'')||'');
 }
 function managedPreviewWorkflow(d){
   const current=(d&&d.workflow)||{};
@@ -2241,6 +2242,43 @@ function normalizeManagedResult(d){
   d.workflow=managedPreviewWorkflow(d);
   d.managed_graph_id=managedGraphId(d);
   return d;
+}
+const _managedHydrations=new Set();
+async function hydrateManagedResult(d){
+  if(!d||d.runtime_kind!=='managed'||managedOperations(d).length) return;
+  const graphId=managedGraphId(d);
+  if(!graphId||_managedHydrations.has(graphId)) return;
+  _managedHydrations.add(graphId);
+  try{
+    const response=await api('automations/managed/detail',{automation_id:graphId});
+    if(!response.ok||!response.automation||!Array.isArray(response.automation.steps)) return;
+    const definition=response.automation;
+    const operations=definition.steps.map(step=>step.operation).filter(Boolean);
+    if(!operations.length) return;
+    d.managed_definition=definition;
+    d.managed_automation=Object.assign({},d.managed_automation||{},
+      {id:definition.id,name:definition.name,state:definition.state,steps:definition.steps});
+    d.managed_graph_id=definition.id;
+    d.runtime_plan=Object.assign({},d.runtime_plan||{},
+      {version:'managed-v1',executable:true,operations});
+    d.modules=operations.map(operation=>({name:operation,runtime:'managed'}));
+    d.workflow=managedPreviewWorkflow(d);
+    window._result=d; window._buildResult=d;
+    try{
+      const list=allRuns(), rid=d.id||((window._result||{}).id);
+      const index=list.findIndex(run=>run.id===rid);
+      if(index>=0){
+        list[index]=Object.assign({},list[index],{
+          workflow:d.workflow,modules:d.modules,runtime_plan:d.runtime_plan,
+          managed_automation:d.managed_automation,managed_graph_id:d.managed_graph_id
+        });
+        localStorage.fluxo_runs=JSON.stringify(list);
+      }
+    }catch(_){ }
+    showResult(d,{rehydrated:true});
+  }finally{
+    _managedHydrations.delete(graphId);
+  }
 }
 function saveRun(d, opts){
   d=normalizeManagedResult(d);
@@ -2704,6 +2742,7 @@ function showResult(d, opts){
   const blob=new Blob([JSON.stringify(downloadable,null,1)],{type:'application/json'});
   $('dl').href=URL.createObjectURL(blob);
   if(d&&d.runtime_kind==='managed') $('dl').textContent='Télécharger la définition Fluxo';
+  if(d&&d.runtime_kind==='managed'&&!managedOperations(d).length) hydrateManagedResult(d);
   // « Aide au branchement » : visible SEULEMENT s'il y a un guide ET quelque chose à
   // brancher. Le moteur renvoie parfois un guide même quand aucun compte n'est requis ->
   // le bouton ouvrait un panneau inutile. C'est renderConnectors (qui sait s'il y a des

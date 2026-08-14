@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT / "eval"))
 import intake  # noqa: E402
 import pair_log  # noqa: E402
 import prod_lint  # noqa: E402
+from automation_ir import AutomationIR, AutomationStep, Effect, StepKind  # noqa: E402
 
 
 def _server():
@@ -50,6 +52,53 @@ def test_client_values_are_open_and_real_choices_survive():
     assert "Je préciserai plus tard" in intake.MODIFY_Q_PROMPT
     assert "INTERDIT d'écrire l'option" in intake.MODIFY_Q_PROMPT
     assert '"opts": []' in intake.Q_JSON_PROMPT
+
+
+def test_managed_graph_public_definition_rehydrates_without_secrets(monkeypatch):
+    srv = _server()
+    automation = AutomationIR(
+        build_id="build-1",
+        steps=(AutomationStep(
+            step_id="read_contacts", kind=StepKind.INTEGRATION_ACTION,
+            effect=Effect.READ, provider="composio", inputs={"limit": 5},
+            component_key="hubspot-list", component_version="1.0.0",
+            account_ref="account-secret-ref",
+        ),),
+    )
+
+    class Store:
+        def graph_automation(self, workspace_id, graph_id):
+            assert (workspace_id, graph_id) == ("workspace-1", "graph-1")
+            return automation
+
+        def list_graphs(self, workspace_id):
+            assert workspace_id == "workspace-1"
+            return [{
+                "id": "graph-1", "name": "Résumé contacts", "state": "draft",
+                "trigger_kind": "schedule", "interval_seconds": 1800,
+            }]
+
+    class Catalog:
+        def require(self, provider, component_key, component_version):
+            assert (provider, component_key, component_version) == (
+                "composio", "hubspot-list", "1.0.0",
+            )
+            return SimpleNamespace(operation="hubspot.list_contacts", app="hubspot")
+
+    monkeypatch.setattr(srv, "_automation_store", lambda: Store())
+    monkeypatch.setattr(srv, "_managed_action_catalog", lambda: Catalog())
+
+    public = srv._managed_graph_public_definition("workspace-1", "graph-1")
+
+    assert public["steps"] == [{
+        "step_id": "read_contacts", "operation": "hubspot.list_contacts",
+        "app": "hubspot", "kind": "integration_action", "effect": "read",
+        "depends_on": [],
+    }]
+    encoded = str(public)
+    assert "account-secret-ref" not in encoded
+    assert "hubspot-list" not in encoded
+    assert "limit" not in encoded
 
 
 def test_profile_exposes_safe_action_certification_progress():

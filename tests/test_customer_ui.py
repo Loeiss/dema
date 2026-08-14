@@ -73,6 +73,8 @@ def test_managed_result_is_rendered_saved_and_reactivatable_without_n8n() -> Non
     assert "function managedOperations(d)" in studio
     assert "function managedPreviewWorkflow(d)" in studio
     assert "function renderManagedConnectors(d)" in studio
+    assert "function hydrateManagedResult(d)" in studio
+    assert "api('automations/managed/detail'" in studio
     assert "Télécharger la définition Fluxo" in studio
     assert "automation_id:graphId, state:'active'" in studio
     assert "managed_graph_id:d.managed_graph_id" in studio

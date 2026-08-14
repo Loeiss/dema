@@ -144,7 +144,7 @@ from model_routing import assess_workflow_difficulty  # noqa: E402
 from runtime_selector import (default_runtime_profiles, parse_action_contracts,  # noqa: E402
                               planning_payload as runtime_planning_payload)
 from action_catalog import action_contracts_by_effect  # noqa: E402
-from automation_ir import AutomationIR, Effect, TriggerKind  # noqa: E402
+from automation_ir import AutomationIR, Effect, StepKind, TriggerKind  # noqa: E402
 from fluxo_primitives import PRIMITIVES, validate_primitive  # noqa: E402
 from managed_action_catalog import ManagedActionCatalog, ManagedCatalogError  # noqa: E402
 from managed_trigger_catalog import (ManagedTriggerCatalog,  # noqa: E402
@@ -764,6 +764,63 @@ def _runtime_public_status(workspace_id: str) -> dict[str, Any]:
         "direct_build_enabled": direct_build,
         "direct_activation_enabled": _managed_runtime_ready(),
         "legacy_enabled": legacy.get("enabled") is True,
+    }
+
+
+def _managed_graph_public_definition(
+    workspace_id: str, graph_id: str,
+) -> dict[str, Any]:
+    """Return a tenant-owned graph summary without secrets or business inputs.
+
+    Older browser saves only kept the durable graph ID.  This projection lets
+    the UI reconstruct their visible steps from the encrypted server copy while
+    keeping account references, provider tool names, versions and inputs on the
+    server side.
+    """
+    store = _automation_store()
+    automation = store.graph_automation(workspace_id, graph_id)
+    metadata = next(
+        (
+            row for row in store.list_graphs(workspace_id)
+            if str(row.get("id") or "") == str(graph_id)
+        ),
+        None,
+    )
+    if metadata is None:
+        raise LookupError("automatisation introuvable")
+    catalog = _managed_action_catalog()
+    steps: list[dict[str, Any]] = []
+    for step in automation.steps:
+        kind = step.kind.value
+        if step.kind is StepKind.INTEGRATION_ACTION:
+            contract = catalog.require(
+                step.provider, str(step.component_key or ""),
+                str(step.component_version or ""),
+            )
+            operation, app = contract.operation, contract.app
+        elif step.kind is StepKind.CONTROL:
+            operation, app = str(step.operation or "fluxo.control"), "fluxo"
+        elif step.kind is StepKind.CODE:
+            operation, app = "compute.transform", "compute"
+        else:
+            operation, app = "browser.action", "browser"
+        steps.append({
+            "step_id": step.step_id,
+            "operation": operation,
+            "app": app,
+            "kind": kind,
+            "effect": step.effect.value,
+            "depends_on": list(step.depends_on),
+        })
+    return {
+        "id": str(metadata["id"]),
+        "name": str(metadata["name"]),
+        "state": str(metadata["state"]),
+        "trigger": {
+            "kind": str(metadata["trigger_kind"]),
+            "interval_seconds": metadata.get("interval_seconds"),
+        },
+        "steps": steps,
     }
 
 
@@ -12230,6 +12287,22 @@ class H(BaseHTTPRequestHandler):
                                headers={"Cache-Control": "no-store"})
                     return
                 self._send({"ok": True, "automations": rows},
+                           headers={"Cache-Control": "no-store"})
+            elif p == "/api/automations/managed/detail":
+                try:
+                    graph_id = str(body.get("automation_id") or "")
+                    definition = _managed_graph_public_definition(
+                        session["workspace_id"], graph_id,
+                    )
+                except LookupError:
+                    self._send({"ok": False, "error": "automatisation introuvable"},
+                               code=404, headers={"Cache-Control": "no-store"})
+                    return
+                except (AutomationStoreError, ManagedCatalogError):
+                    self._send({"ok": False, "error": "définition indisponible"},
+                               code=409, headers={"Cache-Control": "no-store"})
+                    return
+                self._send({"ok": True, "automation": definition},
                            headers={"Cache-Control": "no-store"})
             elif p == "/api/automations/managed/runs":
                 try:
