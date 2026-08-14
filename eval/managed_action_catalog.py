@@ -16,8 +16,10 @@ from typing import Any, Iterable, Mapping
 
 try:
     from .automation_ir import Effect
+    from .semantic_contracts import SemanticContractError, normalize_read_semantic_contract
 except ImportError:  # pragma: no cover
     from automation_ir import Effect
+    from semantic_contracts import SemanticContractError, normalize_read_semantic_contract
 
 
 class ManagedCatalogError(ValueError):
@@ -47,6 +49,7 @@ class ManagedActionContract:
     required_any_of: tuple[frozenset[str], ...] = ()
     idempotent: bool = False
     delivery_semantics: str = "none"
+    semantic_contract: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         provider = str(self.provider).lower()
@@ -82,6 +85,13 @@ class ManagedActionContract:
         if self.effect is not Effect.WRITE and semantics != "none":
             raise ManagedCatalogError("sémantique de livraison réservée aux écritures")
         object.__setattr__(self, "delivery_semantics", semantics)
+        try:
+            semantic = normalize_read_semantic_contract(self.semantic_contract)
+        except SemanticContractError as exc:
+            raise ManagedCatalogError("contrat sémantique invalide") from exc
+        if semantic and self.effect is not Effect.READ:
+            raise ManagedCatalogError("contrat sémantique réservé aux lectures")
+        object.__setattr__(self, "semantic_contract", semantic)
 
     @property
     def write_delivery_semantics(self) -> str:
@@ -175,5 +185,6 @@ class ManagedActionCatalog:
                 ),
                 idempotent=row.get("idempotent") is True,
                 delivery_semantics=row.get("delivery_semantics") or "none",
+                semantic_contract=row.get("semantic_contract"),
             ))
         return cls(contracts)

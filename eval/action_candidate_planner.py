@@ -34,6 +34,7 @@ _DISCOVERY_NOISE = frozenset({
     "role", "roles", "status", "statuses", "template", "templates",
 })
 _IDENTIFIER_MARKERS = frozenset({"id", "gid", "uuid", "key"})
+_DISCOVERY_ACTION_RE = re.compile(r"(?:^|_)(?:find|get|list|search|browse|enumerate)(?:_|$)", re.I)
 
 
 class CandidateCatalogError(ValueError):
@@ -311,6 +312,48 @@ class CandidateActionCatalog:
         scored = [item for item in scored if item[0] > 0]
         scored.sort(key=lambda item: (-item[0], item[1]))
         return tuple(item[2] for item in scored[:maximum])
+
+    def discovery_chain_candidates(
+        self, apps: Iterable[str], targets: Iterable[CandidateAction], *,
+        maximum_per_app: int = 8,
+    ) -> tuple[CandidateAction, ...]:
+        """Return bounded read candidates able to discover later resource IDs.
+
+        Unlike the planner shortlist reservation, this method also keeps a
+        second-hop ``get`` action requiring an identifier.  It remains only
+        candidate metadata; the certification cascade checks every schema,
+        account and input before any call is made.
+        """
+        if not 1 <= int(maximum_per_app) <= 8:
+            raise CandidateCatalogError("limite de découverte invalide")
+        wanted = {str(app) for app in apps if str(app)}
+        resources_by_app: dict[str, set[str]] = {app: set() for app in wanted}
+        for target in targets:
+            if target.app in resources_by_app:
+                resources_by_app[target.app].update(self._identifier_resources(target))
+        result: list[CandidateAction] = []
+        for app in sorted(wanted):
+            resources = resources_by_app[app]
+            rows: list[tuple[int, str, CandidateAction]] = []
+            for row in self._rows:
+                if (row.app != app or row.effect != "read"
+                        or not row.sandbox_read_eligible
+                        or not row.managed_auth_available
+                        or not _DISCOVERY_ACTION_RE.search(row.action)):
+                    continue
+                action_tokens = _tokens(row.action)
+                if action_tokens & _MUTATING_VERBS:
+                    continue
+                required_resources = self._identifier_resources(row)
+                overlap = len((self._tokens[row.key] | required_resources) & resources)
+                # Prioritise roots first, then dependent reads which may become
+                # executable after the root reveals its parent identifier.
+                score = overlap * 100 + (30 if not row.required_inputs else 0)
+                score += 10 if action_tokens & {"list", "find", "search"} else 0
+                rows.append((score, row.key, row))
+            rows.sort(key=lambda item: (-item[0], item[1]))
+            result.extend(item[2] for item in rows[:int(maximum_per_app)])
+        return tuple(dict.fromkeys(result))
 
     def require(self, candidate_id: str) -> CandidateAction:
         try:

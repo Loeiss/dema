@@ -8,7 +8,7 @@ import pytest
 from eval.action_candidate_planner import AUTHORITY
 from eval.action_certification import (automatic_operation,
                                        automatic_read_probe_inputs,
-                                       certify_read, discovery_probe_values,
+                                       cascade_discovery_values, certify_read, discovery_probe_values,
                                        semantic_read_evidence)
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedActionContract
 from eval.automation_ir import Effect
@@ -228,3 +228,65 @@ def test_automatic_operation_is_stable_and_collision_safe(tmp_path):
         managed=ManagedActionCatalog([occupied]),
     )
     assert derived.startswith("linear.list_linear_teams.") and len(derived) <= 180
+
+
+def test_cascade_discovers_two_hop_resource_ids_without_persisting_values(tmp_path):
+    schemas = {
+        "ACME_LIST_PROJECTS": ([{"name": "pageSize", "type": "integer", "required": False}],),
+        "ACME_LIST_TASKS": ([{"name": "project_id", "type": "string", "required": True}],),
+        "ACME_GET_TASK": ([{"name": "task_id", "type": "string", "required": True}],),
+    }
+    outputs = [{"name": "items", "type": "array", "required": True}]
+    candidates = []
+    for action, (inputs,) in schemas.items():
+        candidates.append({
+            "provider": "composio", "app": "acme", "action": action,
+            "version": "20260814_00", "name": action, "effect": "read",
+            "status": "read_sandbox_candidate", "sandbox_read_eligible": True,
+            "managed_auth_available": True, "inputs": inputs, "outputs": outputs,
+            "schema_hash": _schema_hash(inputs, outputs),
+        })
+    candidate_path = tmp_path / "candidates.json"
+    candidate_path.write_text(json.dumps({
+        "schema_version": "1.0", "authority": AUTHORITY, "candidates": candidates,
+    }))
+    candidate_path.chmod(0o600)
+    managed_path = tmp_path / "managed.json"
+    managed_path.write_text("[]")
+    managed_path.chmod(0o600)
+
+    class CascadeProvider:
+        def __init__(self, catalog):
+            self.catalog = catalog
+
+        def list_accounts(self, _workspace, app):
+            return [{"id": "account-1", "app": app, "healthy": True}]
+
+        def inspect_candidate_read(self, app, action, version):
+            inputs = schemas[action][0]
+            return {
+                "app": app, "action": action, "version": version,
+                "effect": "read", "strict_read": True, "inputs": inputs,
+                "outputs": outputs, "schema_hash": _schema_hash(inputs, outputs),
+            }
+
+        def execute_action(self, _workspace, key, version, _account, _inputs):
+            action = self.catalog.require("composio", key, version).provider_action
+            if action == "ACME_LIST_PROJECTS":
+                return {"items": [{"id": "project-private"}]}
+            if action == "ACME_LIST_TASKS":
+                return {"items": [{"id": "task-private"}]}
+            return {"items": [{"id": "task-private"}]}
+
+    from eval.action_candidate_planner import CandidateActionCatalog
+    target = CandidateActionCatalog.from_file(candidate_path).require(
+        "composio:acme:ACME_GET_TASK@20260814_00"
+    )
+    result = cascade_discovery_values(
+        workspace_id="workspace-a", target_candidates=(target,),
+        candidates_path=candidate_path, managed_path=managed_path,
+        provider_factory=CascadeProvider,
+    )
+    assert result["attempted"] >= 2 and result["depth"] >= 2
+    assert result["values"]["acme"]["task_id"] == "task-private"
+    assert "task-private" not in managed_path.read_text()

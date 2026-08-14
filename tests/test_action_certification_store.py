@@ -76,3 +76,20 @@ def test_write_cannot_be_closed_by_read_certification(tmp_path):
         assert "non certifiable" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("écriture promue par la voie read")
+
+
+def test_controlled_write_outcome_can_only_promote_a_queued_write(tmp_path):
+    store = ActionCertificationStore({
+        "FLUXO_ACTION_CERTIFICATION_DB": str(tmp_path / "queue.sqlite3"),
+    }, clock=lambda: 99)
+    candidate = _row("write", False)
+    store.enqueue("workspace-a", [candidate])
+    result = store.finish_write(
+        "workspace-a", candidate.key, operation="hubspot.update_contact",
+        delivery_semantics="at_most_once",
+    )
+    assert result["state"] == "certified_write"
+    assert result["delivery_semantics"] == "at_most_once"
+    assert result["replay_verified"] == 1
+    raw = (tmp_path / "queue.sqlite3").read_bytes()
+    assert b"destination" not in raw and b"provider_output" not in raw

@@ -218,6 +218,7 @@ from action_certification_store import (ActionCertificationStore,  # noqa: E402
 from action_certification import (ActionCertificationError,  # noqa: E402
                                   automatic_operation,
                                   automatic_read_probe_inputs,
+                                  cascade_discovery_values,
                                   discovery_probe_values,
                                   certify_read)
 from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
@@ -501,10 +502,42 @@ def _automatic_read_certification(
                 unresolved_apps.add(str(row.app))
         except (ActionCertificationError, CandidateCatalogError):
             continue
+    # First reuse known reviewed discovery reads, then extend them through a
+    # bounded candidate-only cascade.  Values stay in process memory; neither
+    # account/resource ids nor provider output are returned in job telemetry.
     resolved_by_app = (
         _automatic_discovery_probe_values(workspace, unresolved_apps)
         if unresolved_apps else {}
     )
+    discovery = {"attempted": 0, "resolved": 0, "depth": 0}
+    if unresolved_apps:
+        try:
+            cascade = cascade_discovery_values(
+                workspace_id=workspace,
+                target_candidates=tuple(
+                    row for row in rows if str(row.app) in unresolved_apps
+                ),
+                candidates_path=candidate_path, managed_path=managed_path,
+                provider_factory=lambda catalog: ComposioProvider.from_env(catalog=catalog),
+                maximum_depth=4, maximum_calls=min(12, int(maximum)),
+            )
+            discovery = {
+                key: int(cascade.get(key, 0))
+                for key in ("attempted", "resolved", "depth")
+            }
+            for app, values in (cascade.get("values") or {}).items():
+                if not isinstance(values, dict):
+                    continue
+                bucket = resolved_by_app.setdefault(str(app), {})
+                for key, value in values.items():
+                    if key not in bucket and len(bucket) < 80:
+                        bucket[key] = value
+        except (ActionCertificationError, CandidateCatalogError, ManagedCatalogError,
+                RuntimeError, OSError, ValueError):
+            # The existing reviewed discovery path is sufficient for many
+            # actions. A candidate cascade failure never leaks its reason nor
+            # blocks a value-free direct certification.
+            pass
     certified = 0
     attempted = 0
     for candidate in rows:
@@ -574,7 +607,10 @@ def _automatic_read_certification(
                 except (LookupError, ActionCertificationStoreError):
                     pass
     pending = queue.list(workspace, candidate_ids={row.key for row in rows})
-    return {"attempted": attempted, "certified": certified, "pending": pending}
+    return {
+        "attempted": attempted, "certified": certified, "pending": pending,
+        "discovery": discovery,
+    }
 
 
 def _managed_runtime_providers() -> dict[str, Any]:

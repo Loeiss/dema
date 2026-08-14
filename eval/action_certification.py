@@ -21,10 +21,14 @@ try:
     from .action_candidate_planner import CandidateActionCatalog
     from .automation_ir import Effect
     from .managed_action_catalog import ManagedActionCatalog, ManagedActionContract
+    from .semantic_contracts import (SemanticContractError, derive_read_semantic_contract,
+                                     validate_read_semantics)
 except ImportError:  # pragma: no cover
     from action_candidate_planner import CandidateActionCatalog
     from automation_ir import Effect
     from managed_action_catalog import ManagedActionCatalog, ManagedActionContract
+    from semantic_contracts import (SemanticContractError, derive_read_semantic_contract,
+                                    validate_read_semantics)
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -41,6 +45,7 @@ _PAGE_LIMIT_FIELDS = frozenset({
 })
 _SAFE_QUERY_FIELDS = frozenset({"q", "query", "search_query", "searchquery"})
 _IDENTIFIER_FIELDS = frozenset({"id", "gid", "uuid", "key"})
+_DISCOVERY_ACTION = re.compile(r"(?:^|_)(?:list|find|search|get|browse|enumerate)(?:_|$)", re.I)
 
 
 def _private_json(path: pathlib.Path) -> Any:
@@ -97,6 +102,17 @@ def automatic_read_probe_inputs(
         for key, value in (resolved_values or {}).items()
         if isinstance(value, (str, int, float)) and not isinstance(value, bool)
     }
+    def resolved_value(normalized: str) -> Any | None:
+        """Resolve only a matching discovered identifier, never a guessed value."""
+        if normalized in resolved:
+            return resolved[normalized]
+        # Provider schemas alternate between ``channel`` and ``channel_id``.
+        # An id extracted from the corresponding discovery list is safe to use;
+        # a generic unrelated ``id`` is deliberately never substituted.
+        if normalized.endswith("_id"):
+            return resolved.get(normalized[:-3])
+        return resolved.get(f"{normalized}_id")
+
     probe: dict[str, Any] = {}
     required_seen: set[str] = set()
     for field in fields:
@@ -107,8 +123,8 @@ def automatic_read_probe_inputs(
         field_type = str(field.get("type") or "").strip().lower()
         if field.get("required") is True:
             required_seen.add(name)
-            if normalized in resolved:
-                value = resolved[normalized]
+            value = resolved_value(normalized)
+            if value is not None:
                 if field_type in {"integer", "int", "number"} and not isinstance(
                     value, (int, float)
                 ):
@@ -186,7 +202,10 @@ def discovery_probe_values(output: Any, *, operation: str) -> dict[str, Any]:
     return values
 
 
-def semantic_read_evidence(output: Any, raw_candidate: Mapping[str, Any]) -> dict[str, Any]:
+def semantic_read_evidence(
+    output: Any, raw_candidate: Mapping[str, Any], *,
+    semantic_contract: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Validate useful read semantics without retaining provider values."""
     expected = raw_candidate.get("outputs")
     required = {
@@ -217,11 +236,28 @@ def semantic_read_evidence(output: Any, raw_candidate: Mapping[str, Any]) -> dic
         payload = output.get("data", output)
     else:
         payload = output
-    non_empty = payload not in (None, "", [], {})
-    return {
-        "semantic_status": "valid_non_empty" if non_empty else "valid_empty",
-        "semantic_score": 100 if non_empty else 80,
+    inferred_contract = derive_read_semantic_contract(
+        str(raw_candidate.get("action") or raw_candidate.get("name") or ""),
+        tuple(raw_candidate.get("inputs") or ()),
+    )
+    # Some reviewed provider schemas expose only their output name (for example
+    # ``items``) rather than an action verb.  Treat that as a collection shape;
+    # do not infer business fields from it.
+    output_names = {
+        str(field.get("name") or "").lower() for field in expected or ()
+        if isinstance(field, Mapping)
     }
+    if (not semantic_contract and inferred_contract.get("mode") == "object"
+            and output_names & {"items", "results", "records", "data", "channels"}):
+        inferred_contract["mode"] = "collection"
+    try:
+        evidence = validate_read_semantics(
+            payload,
+            semantic_contract or inferred_contract,
+        )
+    except SemanticContractError as exc:
+        raise ActionCertificationError("sortie incompatible avec le contrat métier") from exc
+    return evidence
 
 
 def automatic_operation(
@@ -249,6 +285,157 @@ def automatic_operation(
         return base
     suffix = hashlib.sha256(candidate.key.encode("utf-8")).hexdigest()[:10]
     return f"{base[:168].rstrip('._')}.{suffix}"
+
+
+def _candidate_read_contract(
+    candidate: Any, raw: Mapping[str, Any], operation: str,
+) -> ManagedActionContract:
+    """Construct a temporary exact contract after local schema validation."""
+    fields = raw.get("inputs")
+    if not isinstance(fields, list):
+        raise ActionCertificationError("schéma candidat invalide")
+    allowed = frozenset(
+        str(field.get("name") or "") for field in fields if isinstance(field, Mapping)
+    )
+    required = frozenset(
+        str(field.get("name") or "") for field in fields
+        if isinstance(field, Mapping) and field.get("required") is True
+    )
+    if not allowed or "" in allowed or not required <= allowed:
+        raise ActionCertificationError("schéma candidat invalide")
+    return ManagedActionContract(
+        provider="composio", operation=operation, app=candidate.app,
+        component_key=operation, component_version="1.0.0",
+        provider_action=candidate.action, provider_version=candidate.version,
+        effect=Effect.READ, allowed_inputs=allowed, required_inputs=required,
+        semantic_contract=derive_read_semantic_contract(candidate.action, fields),
+    )
+
+
+def _validated_candidate_read(
+    *, workspace_id: str, candidate_id: str, operation: str,
+    inputs: Mapping[str, Any], candidates_path: pathlib.Path,
+    managed: ManagedActionCatalog, provider_factory: Any,
+) -> tuple[Any, ManagedActionContract]:
+    """Revalidate and execute a one-shot read without persisting its output."""
+    catalog = CandidateActionCatalog.from_file(candidates_path)
+    candidate = catalog.require(candidate_id)
+    raw = _raw_candidate(candidates_path, candidate_id)
+    if (candidate.provider != "composio" or candidate.effect != "read"
+            or not candidate.sandbox_read_eligible):
+        raise ActionCertificationError("lecture candidate non éligible")
+    contract = _candidate_read_contract(candidate, raw, operation)
+    if set(inputs) - contract.allowed_inputs or contract.required_inputs - set(inputs):
+        raise ActionCertificationError("fixture hors schéma candidat")
+    existing = next((row for row in managed.contracts("composio")
+                     if row.app == candidate.app
+                     and row.provider_action == candidate.action
+                     and row.provider_version == candidate.version), None)
+    effective = existing or contract
+    provider = provider_factory(ManagedActionCatalog((*managed.contracts(), effective)))
+    inspector = getattr(provider, "inspect_candidate_read", None)
+    if not callable(inspector):
+        raise ActionCertificationError("preuve live du contrat fournisseur absente")
+    try:
+        live = inspector(candidate.app, candidate.action, candidate.version)
+    except Exception as exc:  # noqa: BLE001 - provider details stay private
+        raise ActionCertificationError("contrat fournisseur live non certifiable") from exc
+    expected_inputs = raw.get("inputs") or []
+    if (
+        not isinstance(live, Mapping)
+        or str(live.get("app") or "") != str(candidate.app)
+        or str(live.get("action") or "") != str(candidate.action)
+        or str(live.get("version") or "") != str(candidate.version)
+        or str(live.get("effect") or "") != "read"
+        or live.get("strict_read") is not True
+        or str(live.get("schema_hash") or "") != str(raw.get("schema_hash") or "")
+        or {str(field.get("name") or "") for field in live.get("inputs") or ()}
+           != {str(field.get("name") or "") for field in expected_inputs
+               if isinstance(field, Mapping)}
+    ):
+        raise ActionCertificationError("dérive du contrat fournisseur détectée")
+    accounts = [row for row in provider.list_accounts(workspace_id, candidate.app)
+                if row.get("healthy") is True]
+    if len(accounts) != 1:
+        raise ActionCertificationError("un compte de test sain et non ambigu est requis")
+    try:
+        output = provider.execute_action(
+            workspace_id, effective.component_key, effective.component_version,
+            str(accounts[0]["id"]), effective.validate_inputs(inputs),
+        )
+    except Exception as exc:  # noqa: BLE001 - provider detail stays private
+        raise ActionCertificationError("lecture fournisseur non certifiable") from exc
+    semantic_read_evidence(output, raw, semantic_contract=effective.semantic_contract)
+    return output, effective
+
+
+def cascade_discovery_values(
+    *, workspace_id: str, target_candidates: tuple[Any, ...],
+    candidates_path: pathlib.Path, managed_path: pathlib.Path,
+    provider_factory: Any, maximum_depth: int = 4, maximum_calls: int = 12,
+) -> dict[str, Any]:
+    """Discover dependent resource IDs by chaining bounded read probes.
+
+    Only safe, Composio-managed reads can enter the cascade.  Each probe is
+    schema-rechecked and tenant-account-checked just like a promotion, but its
+    output stays in memory and it grants no execution authority by itself.
+    """
+    if not 1 <= int(maximum_depth) <= 4 or not 1 <= int(maximum_calls) <= 12:
+        raise ActionCertificationError("budget de découverte invalide")
+    catalog = CandidateActionCatalog.from_file(candidates_path)
+    managed = ManagedActionCatalog.from_file(managed_path)
+    targets = tuple(target_candidates)
+    apps = {str(row.app) for row in targets if str(row.provider) == "composio"}
+    if not apps:
+        return {"values": {}, "attempted": 0, "resolved": 0, "depth": 0}
+    candidates = catalog.discovery_chain_candidates(apps, targets, maximum_per_app=8)
+    values: dict[str, dict[str, Any]] = {app: {} for app in apps}
+    attempted = 0
+    completed: set[str] = set()
+    depth_used = 0
+    for depth in range(1, int(maximum_depth) + 1):
+        progress = False
+        for candidate in candidates:
+            if attempted >= int(maximum_calls) or candidate.key in completed:
+                continue
+            try:
+                inputs = automatic_read_probe_inputs(
+                    candidate_id=candidate.key, candidates_path=candidates_path,
+                    resolved_values=values.get(str(candidate.app), {}),
+                )
+            except (ActionCertificationError, CandidateCatalogError):
+                continue
+            if inputs is None:
+                continue
+            attempted += 1
+            completed.add(candidate.key)
+            try:
+                operation = automatic_operation(
+                    candidate_id=candidate.key, candidates_path=candidates_path,
+                    managed=managed,
+                )
+                output, contract = _validated_candidate_read(
+                    workspace_id=workspace_id, candidate_id=candidate.key,
+                    operation=operation, inputs=inputs, candidates_path=candidates_path,
+                    managed=managed, provider_factory=provider_factory,
+                )
+                discovered = discovery_probe_values(output, operation=contract.operation)
+            except (ActionCertificationError, CandidateCatalogError, ManagedCatalogError,
+                    RuntimeError, OSError, ValueError):
+                continue
+            bucket = values.setdefault(str(candidate.app), {})
+            before = len(bucket)
+            for key, value in discovered.items():
+                if key not in bucket and len(bucket) < 80:
+                    bucket[key] = value
+            progress = progress or len(bucket) > before
+        depth_used = depth
+        if attempted >= int(maximum_calls) or not progress:
+            break
+    return {
+        "values": values, "attempted": attempted,
+        "resolved": sum(len(item) for item in values.values()), "depth": depth_used,
+    }
 
 
 def _output_shape(output: Any) -> str:
@@ -280,48 +467,19 @@ def certify_read(
     if (candidate.provider != "composio" or candidate.effect != "read"
             or not candidate.sandbox_read_eligible):
         raise ActionCertificationError("seules les lectures sandbox éligibles sont certifiables")
-    fields = raw.get("inputs")
-    if not isinstance(fields, list):
-        raise ActionCertificationError("schéma candidat invalide")
-    allowed = frozenset(str(field.get("name") or "") for field in fields if isinstance(field, Mapping))
-    required = frozenset(str(field.get("name") or "") for field in fields
-                         if isinstance(field, Mapping) and field.get("required") is True)
-    if set(inputs) - allowed or required - set(inputs):
-        raise ActionCertificationError("fixture hors schéma candidat")
-    contract = ManagedActionContract(
-        provider="composio", operation=operation, app=candidate.app,
-        component_key=operation, component_version="1.0.0",
-        provider_action=candidate.action, provider_version=candidate.version,
-        effect=Effect.READ, allowed_inputs=allowed, required_inputs=required,
-    )
     existing = ManagedActionCatalog.from_file(managed_path)
     if any(row.operation == operation or row.provider_action == candidate.action
            for row in existing.contracts("composio")):
         raise ActionCertificationError("contrat déjà présent ou opération occupée")
-    provider = provider_factory(ManagedActionCatalog((*existing.contracts(), contract)))
-    inspector = getattr(provider, "inspect_candidate_read", None)
-    if not callable(inspector):
-        raise ActionCertificationError("preuve live du contrat fournisseur absente")
-    try:
-        live = inspector(candidate.app, candidate.action, candidate.version)
-    except Exception as exc:  # noqa: BLE001 - provider details remain private
-        raise ActionCertificationError("contrat fournisseur live non certifiable") from exc
-    if (
-        not isinstance(live, Mapping)
-        or str(live.get("schema_hash") or "") != str(raw.get("schema_hash") or "")
-        or {str(field.get("name") or "") for field in live.get("inputs") or ()} != allowed
-    ):
-        raise ActionCertificationError("dérive du contrat fournisseur détectée")
-    accounts = [row for row in provider.list_accounts(workspace_id, candidate.app)
-                if row.get("healthy") is True]
-    if len(accounts) != 1:
-        raise ActionCertificationError("un compte de test sain et non ambigu est requis")
-    output = provider.execute_action(
-        workspace_id, contract.component_key, contract.component_version,
-        str(accounts[0]["id"]), inputs,
+    output, contract = _validated_candidate_read(
+        workspace_id=workspace_id, candidate_id=candidate_id, operation=operation,
+        inputs=inputs, candidates_path=candidates_path, managed=existing,
+        provider_factory=provider_factory,
     )
     output_type = _output_shape(output)
-    semantic = semantic_read_evidence(output, raw)
+    semantic = semantic_read_evidence(
+        output, raw, semantic_contract=contract.semantic_contract,
+    )
     rows = [
         {
             "provider": row.provider, "operation": row.operation, "app": row.app,
@@ -331,6 +489,7 @@ def certify_read(
             "required_inputs": sorted(row.required_inputs),
             "required_any_of": [sorted(group) for group in row.required_any_of],
             "idempotent": row.idempotent, "delivery_semantics": row.delivery_semantics,
+            "semantic_contract": row.semantic_contract,
         }
         for row in (*existing.contracts(), contract)
     ]

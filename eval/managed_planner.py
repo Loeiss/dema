@@ -94,6 +94,10 @@ def planner_prompt(request: str, answers: str, catalog: ManagedActionCatalog,
             "required_inputs": sorted(contract.required_inputs),
             "required_any_of": [sorted(group) for group in contract.required_any_of],
             "delivery": contract.write_delivery_semantics,
+            # This is metadata-only (shape and field names), never a prior
+            # customer response. It tells the planner what a certified read can
+            # genuinely feed into later business steps.
+            "read_semantics": contract.semantic_contract,
         })
     triggers = [{
         "operation": contract.operation,

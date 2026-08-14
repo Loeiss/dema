@@ -66,6 +66,8 @@ class ActionCertificationStore:
                   last_requested_at INTEGER NOT NULL,
                   certified_operation TEXT,
                   output_shape TEXT,
+                  delivery_semantics TEXT,
+                  replay_verified INTEGER,
                   certified_at INTEGER,
                   failure_category TEXT,
                   PRIMARY KEY(workspace_id,candidate_id)
@@ -81,6 +83,8 @@ class ActionCertificationStore:
             for name, declaration in (
                 ("certified_operation", "TEXT"),
                 ("output_shape", "TEXT"),
+                ("delivery_semantics", "TEXT"),
+                ("replay_verified", "INTEGER"),
                 ("certified_at", "INTEGER"),
                 ("failure_category", "TEXT"),
             ):
@@ -137,7 +141,8 @@ class ActionCertificationStore:
             rows = db.execute("""
                 SELECT candidate_id,app,action,effect,state,request_count,
                        first_requested_at,last_requested_at,
-                       certified_operation,output_shape,certified_at,failure_category
+                       certified_operation,output_shape,delivery_semantics,replay_verified,
+                       certified_at,failure_category
                 FROM action_certification_requests WHERE workspace_id=?
                 ORDER BY last_requested_at DESC,candidate_id
             """, (workspace,)).fetchall()
@@ -186,6 +191,55 @@ class ActionCertificationStore:
                 WHERE workspace_id=? AND candidate_id=?
             """, (state, operation_value, shape, now if certified else None,
                   failure, now, workspace, candidate))
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+        finally:
+            db.close()
+        rows = self.list(workspace, candidate_ids={candidate})
+        if len(rows) != 1:  # pragma: no cover - protected by transaction
+            raise ActionCertificationStoreError("résultat de certification absent")
+        return rows[0]
+
+    def finish_write(
+        self, workspace_id: str, candidate_id: str, *, operation: str,
+        delivery_semantics: str,
+    ) -> dict[str, Any]:
+        """Promote one write only after its controlled real-effect/replay test.
+
+        This method intentionally has no ``certified=False`` shortcut: a failed
+        real effect remains a queued review rather than becoming an executable
+        contract.  No destination, argument, provider response, or credential is
+        stored here.
+        """
+        workspace = _safe(workspace_id, "workspace_id")
+        candidate = _safe(candidate_id, "candidate_id")
+        operation_value = _safe(operation, "operation")
+        semantics = str(delivery_semantics or "").strip().lower()
+        if semantics not in {"idempotent", "at_most_once"}:
+            raise ActionCertificationStoreError("sémantique de livraison invalide")
+        now = int(self._clock())
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""
+                SELECT effect,state FROM action_certification_requests
+                WHERE workspace_id=? AND candidate_id=?
+            """, (workspace, candidate)).fetchone()
+            if row is None:
+                raise LookupError("demande de certification introuvable")
+            if str(row["effect"]) != "write" or str(row["state"]) not in {
+                "needs_write_review", "certification_failed",
+            }:
+                raise ActionCertificationStoreError("écriture non certifiable")
+            db.execute("""
+                UPDATE action_certification_requests
+                SET state='certified_write',certified_operation=?,
+                    delivery_semantics=?,replay_verified=1,certified_at=?,
+                    output_shape=NULL,failure_category=NULL,last_requested_at=?
+                WHERE workspace_id=? AND candidate_id=?
+            """, (operation_value, semantics, now, now, workspace, candidate))
             db.execute("COMMIT")
         except Exception:
             db.execute("ROLLBACK")

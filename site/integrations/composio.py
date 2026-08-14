@@ -22,6 +22,7 @@ from eval.automation_ir import Effect
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedCatalogError
 from eval.managed_trigger_catalog import ManagedTriggerCatalog
 from eval.action_catalog_sync import CatalogSyncError, candidate_contract_metadata
+from eval.semantic_contracts import SemanticContractError, validate_read_semantics
 
 from .managed_auth import canonical_from_provider, composio_app, provider_app
 
@@ -667,16 +668,23 @@ class ComposioProvider:
         except ManagedCatalogError:
             return None
 
-    def inspect_candidate_read(
-        self, app: str, provider_action: str, provider_version: str,
+    def inspect_candidate_action(
+        self, app: str, provider_action: str, provider_version: str, *,
+        expected_effect: str,
     ) -> dict[str, Any]:
-        """Re-read an exact provider schema before a candidate can be certified."""
+        """Re-read an exact non-destructive provider schema before certification.
+
+        Candidate metadata is never executable authority.  This endpoint is a
+        narrow, live revalidation step used by the read cascade and by the
+        separate, operator-authorised write-fixture certification path.
+        """
         # Candidate discovery is intentionally wider than the reviewed pilot
         # aliases used by executable contracts.
         native_app = composio_app(app)
         action = str(provider_action or "").strip().upper()
         version = str(provider_version or "").strip()
-        if not action or len(action) > 240 or not version or len(version) > 80:
+        if (not action or len(action) > 240 or not version or len(version) > 80
+                or expected_effect not in {"read", "write"}):
             raise ComposioAPIError("invalid_candidate_contract")
         definition = self._request(
             "GET", f"/api/v3.1/tools/{quote(action, safe='')}",
@@ -690,11 +698,19 @@ class ComposioProvider:
             metadata["action"] != action
             or metadata["app"] != native_app
             or metadata["version"] != version
-            or metadata["effect"] != "read"
-            or metadata["strict_read"] is not True
+            or metadata["effect"] != expected_effect
+            or (expected_effect == "read" and metadata["strict_read"] is not True)
         ):
             raise ComposioAPIError("candidate_contract_changed")
         return metadata
+
+    def inspect_candidate_read(
+        self, app: str, provider_action: str, provider_version: str,
+    ) -> dict[str, Any]:
+        """Backwards-compatible exact inspection for safe read candidates."""
+        return self.inspect_candidate_action(
+            app, provider_action, provider_version, expected_effect="read",
+        )
 
     def execute_action(
         self, workspace_id: str, component_key: str, component_version: str,
@@ -755,4 +771,10 @@ class ComposioProvider:
         )
         if not isinstance(response, Mapping) or response.get("successful") is not True:
             raise ComposioAPIError("execution_failed")
-        return response.get("data")
+        output = response.get("data")
+        if contract.effect is Effect.READ and contract.semantic_contract:
+            try:
+                validate_read_semantics(output, contract.semantic_contract)
+            except SemanticContractError as exc:
+                raise ComposioAPIError("semantic_contract_failed") from exc
+        return output
