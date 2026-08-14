@@ -109,6 +109,52 @@ def test_composio_managed_link_accounts_and_delete_are_workspace_scoped():
     assert any(call[0] == "DELETE" and "revoke_on_delete=true" in call[1] for call in transport.calls)
 
 
+def test_composio_lists_all_bounded_connected_account_pages_without_cross_tenant_rows():
+    class PaginatedAccounts:
+        def __init__(self):
+            self.user_id = ""
+            self.cursors = []
+
+        def __call__(self, method, url, headers, body, timeout):
+            query = parse_qs(urlsplit(url).query)
+            if method == "GET" and "/auth_configs?" in url:
+                return 200, {"items": []}
+            if method == "POST" and url.endswith("/auth_configs"):
+                return 201, {"auth_config": {"id": "ac_managed", "is_composio_managed": True}}
+            if method == "GET" and url.endswith("/toolkits/gmail"):
+                return 200, {"slug": "gmail", "composio_managed_auth_schemes": ["OAUTH2"]}
+            if method == "POST" and url.endswith("/connected_accounts/link"):
+                self.user_id = json.loads(body)["user_id"]
+                return 201, {"redirect_url": "https://connect.composio.dev/link/ln_page_test"}
+            if method == "GET" and "/connected_accounts?" in url:
+                cursor = query.get("cursor", [""])[0]
+                self.cursors.append(cursor)
+                if not cursor:
+                    return 200, {"items": [
+                        {"id": "ca_one", "user_id": self.user_id, "status": "ACTIVE", "toolkit": {"slug": "gmail"}},
+                        {"id": "ca_foreign", "user_id": "not-ours", "status": "ACTIVE", "toolkit": {"slug": "slack"}},
+                    ], "next_cursor": "page_2"}
+                if cursor == "page_2":
+                    return 200, {"items": [
+                        {"id": "ca_two", "user_id": self.user_id, "status": "ACTIVE", "toolkit": {"slug": "slack"}},
+                        {"id": "ca_old", "user_id": self.user_id, "status": "EXPIRED", "toolkit": {"slug": "notion"}},
+                    ], "next_cursor": None}
+            raise AssertionError(f"unexpected call {method} {url}")
+
+    transport = PaginatedAccounts()
+    provider = ComposioProvider.from_env(_composio_env(), transport=transport)
+    provider.create_connect_link("workspace-a", "gmail")
+
+    accounts = provider.list_accounts("workspace-a")
+
+    assert transport.cursors == ["", "page_2"]
+    assert accounts == [
+        {"id": "ca_one", "name": "Compte autorisé", "app": "gmail", "healthy": True, "dead": False, "disconnect_supported": True},
+        {"id": "ca_two", "name": "Compte autorisé", "app": "slack", "healthy": True, "dead": False, "disconnect_supported": True},
+        {"id": "ca_old", "name": "Compte autorisé", "app": "notion", "healthy": False, "dead": True, "disconnect_supported": True},
+    ]
+
+
 def test_composio_long_tail_apps_are_discoverable_but_only_exact_toolkit_connects():
     transport = ComposioTransport()
     provider = ComposioProvider.from_env(_composio_env(), transport=transport)

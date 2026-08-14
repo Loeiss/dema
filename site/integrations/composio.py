@@ -34,6 +34,7 @@ SecretValidator = Callable[[str, float], Mapping[str, Any]]
 
 _TELEGRAM_TOKEN_RE = re.compile(r"^[1-9][0-9]{4,19}:[A-Za-z0-9_-]{20,200}$")
 _CATALOG_CURSOR_RE = re.compile(r"^[A-Za-z0-9_=-]{1,512}$")
+_MAX_CONNECTED_ACCOUNT_PAGES = 25
 
 
 class ComposioConfigurationError(RuntimeError):
@@ -587,35 +588,56 @@ class ComposioProvider:
             raise ComposioAPIError("invalid_account_response")
 
     def list_accounts(self, workspace_id: str, app: str | None = None) -> list[dict[str, Any]]:
+        """List every bounded page of accounts owned by one Fluxo workspace.
+
+        Composio caps its page size below the value requested by some projects.
+        Reading only the first page made a busy OAuth onboarding look as if many
+        successfully connected applications were missing.  Pagination stays
+        tenant-filtered, cursor-validated and bounded to prevent an upstream
+        cursor loop from turning a profile refresh into an unbounded request.
+        """
         user_id = _external_user_id(workspace_id)
         native = composio_app(app) if app is not None else None
-        response = self._request("GET", "/api/v3.1/connected_accounts", query={
-            "user_ids": [user_id], "toolkit_slugs": [native] if native else None,
-            "limit": 100, "account_type": "PRIVATE",
-        })
-        rows = response.get("items") if isinstance(response, Mapping) else None
-        if not isinstance(rows, list):
-            raise ComposioAPIError("invalid_response")
         result = []
-        for row in rows:
-            if not isinstance(row, Mapping) or str(row.get("user_id") or "") != user_id:
-                continue
-            toolkit = row.get("toolkit") if isinstance(row.get("toolkit"), Mapping) else {}
-            native_app = str(toolkit.get("slug") or "")
-            try:
-                native_app = composio_app(native_app)
-            except ValueError:
-                continue
-            account_id = str(row.get("id") or "")
-            if not account_id or len(account_id) > 240:
-                continue
-            status = str(row.get("status") or "").upper()
-            result.append({
-                "id": account_id, "name": str(row.get("alias") or "Compte autorisé")[:160],
-                "app": native_app, "healthy": status == "ACTIVE",
-                "dead": status in {"FAILED", "REVOKED", "EXPIRED", "DELETED"},
-                "disconnect_supported": True,
+        seen_accounts: set[str] = set()
+        seen_cursors: set[str] = set()
+        cursor: str | None = None
+        for _ in range(_MAX_CONNECTED_ACCOUNT_PAGES):
+            response = self._request("GET", "/api/v3.1/connected_accounts", query={
+                "user_ids": [user_id], "toolkit_slugs": [native] if native else None,
+                "limit": 100, "account_type": "PRIVATE", "cursor": cursor,
             })
+            rows = response.get("items") if isinstance(response, Mapping) else None
+            if not isinstance(rows, list):
+                raise ComposioAPIError("invalid_response")
+            for row in rows:
+                if not isinstance(row, Mapping) or str(row.get("user_id") or "") != user_id:
+                    continue
+                toolkit = row.get("toolkit") if isinstance(row.get("toolkit"), Mapping) else {}
+                native_app = str(toolkit.get("slug") or "")
+                try:
+                    native_app = composio_app(native_app)
+                except ValueError:
+                    continue
+                account_id = str(row.get("id") or "")
+                if not account_id or len(account_id) > 240 or account_id in seen_accounts:
+                    continue
+                seen_accounts.add(account_id)
+                status = str(row.get("status") or "").upper()
+                result.append({
+                    "id": account_id, "name": str(row.get("alias") or "Compte autorisé")[:160],
+                    "app": native_app, "healthy": status == "ACTIVE",
+                    "dead": status in {"FAILED", "REVOKED", "EXPIRED", "DELETED"},
+                    "disconnect_supported": True,
+                })
+            raw_next = response.get("next_cursor") if isinstance(response, Mapping) else None
+            next_cursor = str(raw_next or "").strip()
+            if not next_cursor:
+                break
+            if not _CATALOG_CURSOR_RE.fullmatch(next_cursor) or next_cursor in seen_cursors:
+                raise ComposioAPIError("invalid_response")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
         return result
 
     def delete_account(self, workspace_id: str, account_id: str) -> None:
