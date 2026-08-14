@@ -7,6 +7,7 @@ import pytest
 
 from eval.action_candidate_planner import (
     AUTHORITY, CandidateAction, CandidateActionCatalog, CandidateCatalogError,
+    automatic_read_preflight_selection,
     capability_review_status, capability_selection_prompt, parse_candidate_selection,
     detects_pure_compute_request, parse_capability_selection,
 )
@@ -102,6 +103,30 @@ def test_official_n8n_reference_enables_preflight_not_unconditional_execution(tm
     assert row.automatic_read_preflight_eligible is True
     assert row.prompt_dict()["upstream_reference"] == "n8n_official"
     assert row.prompt_dict()["preflight"] == "automatic_real_read"
+
+
+def test_recovery_selection_keeps_only_exact_safe_unpromoted_reads() -> None:
+    root = CandidateAction(
+        "composio", "asana", "ASANA_LIST_PROJECTS", "v1", "List projects",
+        "read", "read_sandbox_candidate", True, True, (),
+    )
+    dependent = CandidateAction(
+        "composio", "asana", "ASANA_LIST_TASKS", "v1", "List tasks",
+        "read", "read_sandbox_candidate", True, True, ("project_gid",),
+    )
+    write = CandidateAction(
+        "composio", "asana", "ASANA_CREATE_TASK", "v1", "Create task",
+        "write", "quarantined_write", False, True, (),
+    )
+    managed = ManagedActionCatalog([ManagedActionContract(
+        provider="composio", operation="asana.list_projects", app="asana",
+        component_key="asana.list_projects", component_version="1.0.0",
+        provider_action="ASANA_LIST_PROJECTS", provider_version="v1",
+        effect=Effect.READ, allowed_inputs=frozenset(), required_inputs=frozenset(),
+    )])
+    assert automatic_read_preflight_selection(
+        [dependent, write, root], managed,
+    ) == (dependent,)
 
 
 def test_planner_can_select_only_exact_supplied_candidate():

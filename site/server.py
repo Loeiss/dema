@@ -163,6 +163,7 @@ from managed_intake import (contextualize_questions, discovery_operations,  # no
                             resource_prompt_context)
 from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       CandidateCatalogError,
+                                      automatic_read_preflight_selection,
                                       capability_review_status,
                                       capability_selection_prompt,
                                       detects_pure_compute_request,
@@ -1679,9 +1680,14 @@ def _select_managed_capabilities(
         ask, answers, _managed_action_catalog(), provider_id, candidate_shortlist,
         internal_capabilities=internal_capabilities,
     )
+    received_payload = False
     for payload in _managed_json_attempts(
         prompt, request_text, cap=90, on_usage=on_usage,
     ):
+        # A response that fails validation is not an outage: falling back from
+        # it could silently disregard an invalid or hallucinated model choice.
+        # Only a true absence of payloads may use the deterministic recovery.
+        received_payload = True
         try:
             selected = parse_capability_selection(
                 payload, _managed_action_catalog(), provider_id,
@@ -1693,6 +1699,22 @@ def _select_managed_capabilities(
             )
         except CandidateCatalogError:
             continue
+    # A transient LLM/provider outage must not turn a known provider action
+    # into a dead end.  Continue with bounded, exact read preflights from the
+    # local Composio shortlist; live schema + account + semantic checks still
+    # decide whether any action can be promoted.  We deliberately never infer
+    # a write/destructive action here.
+    if not received_payload:
+        recovery = automatic_read_preflight_selection(
+            candidate_shortlist, _managed_action_catalog(), maximum=12,
+        )
+        if recovery:
+            return {
+                "covered": True, "certified_operations": [],
+                "candidate_actions": recovery,
+                "internal_capabilities": list(internal_capabilities),
+                "missing_capabilities": [],
+            }
     raise ManagedPlannerError("sélection de capacités absente")
 
 

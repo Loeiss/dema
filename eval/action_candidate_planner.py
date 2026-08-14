@@ -494,6 +494,40 @@ def _unpromoted_candidates(
     )
 
 
+def automatic_read_preflight_selection(
+    shortlist: Iterable[CandidateAction], managed: ManagedActionCatalog, *,
+    maximum: int = 12,
+) -> tuple[CandidateAction, ...]:
+    """Choose safe, exact read probes when the capability LLM is unavailable.
+
+    This is a recovery path, not an authority shortcut.  It can only return
+    actions already supplied by the lexical/provider shortlist, excludes any
+    promoted contract and excludes every write or destructive action.  The
+    server must still revalidate the live schema, tenant account and semantic
+    output before promotion.
+    """
+    if not 1 <= int(maximum) <= 12:
+        raise CandidateCatalogError("limite de prévol invalide")
+    eligible = (
+        candidate for candidate in _unpromoted_candidates(shortlist, managed)
+        if candidate.provider == "composio"
+        and candidate.effect == "read"
+        and candidate.sandbox_read_eligible
+        and candidate.managed_auth_available
+    )
+    # Preserve shortlist relevance first.  A value-free root read is preferred
+    # over a dependent action, and an n8n-observed schema wins an equal tie.
+    ranked = sorted(
+        enumerate(eligible),
+        key=lambda item: (
+            bool(item[1].required_inputs),
+            not item[1].upstream_n8n_supported,
+            item[0],
+        ),
+    )
+    return tuple(candidate for _index, candidate in ranked[:int(maximum)])
+
+
 def parse_candidate_selection(
     payload: Mapping[str, Any], shortlist: Iterable[CandidateAction], *, maximum: int = 12,
     managed: ManagedActionCatalog | None = None,

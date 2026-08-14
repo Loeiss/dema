@@ -673,6 +673,25 @@ def test_selector_stops_without_recursive_loop_when_no_read_is_certified(monkeyp
     assert len(selections) == 1
 
 
+def test_selector_recovers_safe_read_preflights_when_capability_model_fails(monkeypatch) -> None:
+    selected = CandidateAction(
+        provider="composio", app="asana", action="ASANA_LIST_TASKS",
+        version="20260812_00", name="List tasks", effect="read",
+        status="read_sandbox_candidate", sandbox_read_eligible=True,
+        managed_auth_available=True, required_inputs=(),
+    )
+    monkeypatch.setattr(
+        server, "_managed_json_attempts", lambda *args, **kwargs: (),
+    )
+    monkeypatch.setattr(server, "_managed_action_catalog", lambda: ManagedActionCatalog())
+    result = server._select_managed_capabilities(
+        "Liste mes tâches Asana", "Liste mes tâches Asana", "", "composio",
+        (selected,), {}, False,
+    )
+    assert result["candidate_actions"] == (selected,)
+    assert result["certified_operations"] == []
+
+
 def test_selector_bounds_total_real_read_attempts_across_resumes(monkeypatch) -> None:
     monkeypatch.setenv("FLUXO_AUTO_CERT_MAX_ACTIONS", "3")
     candidates = tuple(
