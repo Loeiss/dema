@@ -273,6 +273,102 @@ def test_managed_plan_pins_compute_step_to_certified_runtime(monkeypatch) -> Non
     assert attempt["steps"][0]["runtime_version"] == "3.12-reviewed"
 
 
+def test_hierarchical_planning_locks_structure_before_value_binding(monkeypatch) -> None:
+    operations = ["linear.list_issues"]
+    hierarchy = {
+        "applicable": True, "name": "Issues Linear",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 3600}},
+        "blocks": [{
+            "step_id": "issues", "block": "discover",
+            "operation": "linear.list_issues", "objective": "Lire les issues",
+            "depends_on": [],
+        }],
+    }
+    bound = {
+        "applicable": True, "name": "Issues Linear",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 3600}},
+        "steps": [{
+            "step_id": "issues", "operation": "linear.list_issues",
+            "inputs": {"first": 10}, "depends_on": [],
+        }], "mini_software": None,
+    }
+    prepared = object()
+    monkeypatch.setattr(
+        server, "_managed_json_attempts", lambda *args, **kwargs: iter([hierarchy]),
+    )
+    monkeypatch.setattr(
+        server, "_managed_prepared_attempts",
+        lambda *args, **kwargs: iter([(bound, prepared, None)]),
+    )
+    attempts = list(server._managed_planning_attempts(
+        "STRICT", "Lis Linear", "", "composio", "build-hierarchy",
+        validated_operations=operations, validated_internal_capabilities=[], cap=120,
+    ))
+    assert attempts == [(bound, prepared, None)]
+
+
+def test_hierarchical_planning_rejects_binder_structure_change(monkeypatch) -> None:
+    hierarchy = {
+        "applicable": True, "name": "Issues Linear",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 3600}},
+        "blocks": [{
+            "step_id": "issues", "block": "discover",
+            "operation": "linear.list_issues", "objective": "Lire les issues",
+            "depends_on": [],
+        }],
+    }
+    changed = {
+        "applicable": True, "name": "Issues Linear",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 3600}},
+        "steps": [{
+            "step_id": "issues", "operation": "linear.list_teams",
+            "inputs": {}, "depends_on": [],
+        }], "mini_software": None,
+    }
+    monkeypatch.setattr(
+        server, "_managed_json_attempts", lambda *args, **kwargs: iter([hierarchy]),
+    )
+    monkeypatch.setattr(
+        server, "_managed_prepared_attempts",
+        lambda *args, **kwargs: iter([(changed, object(), None)]),
+    )
+    attempt = next(server._managed_hierarchical_prepared_attempts(
+        "STRICT", "Lis Linear", "", "composio", "build-hierarchy",
+        validated_operations=["linear.list_issues"],
+        validated_internal_capabilities=[], cap=120,
+    ))
+    assert attempt[1] is None
+    assert attempt[2] == "hierarchie_modifiee"
+
+
+def test_empty_hierarchical_refusal_falls_back_to_legacy_strict_planner(monkeypatch) -> None:
+    hierarchy_refusal = {
+        "applicable": False, "candidate_actions": [], "missing_values": [],
+    }
+    legacy = {
+        "applicable": True, "name": "Issues Linear",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 3600}},
+        "steps": [{"step_id": "issues", "operation": "linear.list_issues",
+                   "inputs": {"first": 10}, "depends_on": []}],
+        "mini_software": None,
+    }
+    prepared = object()
+    monkeypatch.setattr(
+        server, "_managed_hierarchical_prepared_attempts",
+        lambda *args, **kwargs: iter([(hierarchy_refusal, None, None)]),
+    )
+    monkeypatch.setattr(
+        server, "_managed_prepared_attempts",
+        lambda *args, **kwargs: iter([(legacy, prepared, None)]),
+    )
+    attempts = list(server._managed_planning_attempts(
+        "STRICT", "Lis Linear", "", "composio", "build-fallback",
+        validated_operations=["linear.list_issues"],
+        validated_internal_capabilities=[], cap=120,
+    ))
+    assert attempts[-1] == (legacy, prepared, None)
+
+
 def test_managed_failure_category_never_contains_raw_error() -> None:
     assert server._safe_managed_failure_category(
         server.ManagedPlannerError("private-customer-value")

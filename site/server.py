@@ -154,6 +154,9 @@ from managed_compiler import (ManagedCompileContext, ManagedMultiProviderCompile
 from managed_executor import ExecutionMode, ManagedGraphExecutor  # noqa: E402
 from managed_planner import (ManagedPlannerError, parse_logical_plan,  # noqa: E402
                              parse_missing_values, planner_prompt)
+from hierarchical_planner import (HierarchicalPlan, HierarchicalPlannerError,  # noqa: E402
+                                  allowed_hierarchy_operations, binding_prompt,
+                                  hierarchy_prompt, validate_bound_hierarchy)
 from managed_intake import (contextualize_questions, discovery_operations,  # noqa: E402
                             intake_default_context, resource_options,
                             resource_prompt_context)
@@ -2361,6 +2364,86 @@ def _managed_prepared_attempts(
                 "graphe JSON complet avec toutes les applications demandées."
             )
         yield payload, prepared, issue
+
+
+def _managed_hierarchical_prepared_attempts(
+    base_prompt: str, request_text: str, answers: str, provider_id: str,
+    build_id: str, *, validated_operations, validated_internal_capabilities,
+    cap: int, on_usage=None,
+):
+    """Plan structure first, then bind values against the immutable DAG.
+
+    This generic path avoids asking one model to discover operations, invent the
+    dependency graph and configure every provider schema in a single response.
+    If no hierarchy validates, callers may still use the older strict planner as
+    a compatibility fallback; neither path can execute outside the same catalog.
+    """
+    allowed = allowed_hierarchy_operations(
+        _managed_action_catalog(), provider_id, validated_operations,
+        internal_capabilities=validated_internal_capabilities,
+    )
+    prompt = hierarchy_prompt(
+        request_text, answers, _managed_action_catalog(), provider_id,
+        validated_operations,
+        internal_capabilities=validated_internal_capabilities,
+    )
+    for raw_hierarchy in _managed_json_attempts(
+        prompt, request_text, cap=min(cap, 90), on_usage=on_usage,
+    ):
+        try:
+            hierarchy = HierarchicalPlan.from_mapping(
+                raw_hierarchy, allowed_operations=allowed,
+            )
+        except (HierarchicalPlannerError, TypeError, ValueError):
+            continue
+        locked_prompt = binding_prompt(base_prompt, hierarchy)
+        for payload, prepared, issue in _managed_prepared_attempts(
+            locked_prompt, request_text, provider_id, build_id,
+            cap=cap, on_usage=on_usage,
+        ):
+            try:
+                validate_bound_hierarchy(payload, hierarchy)
+            except HierarchicalPlannerError:
+                yield payload, None, "hierarchie_modifiee"
+                continue
+            yield payload, prepared, issue
+            if prepared is not None or payload.get("applicable") is not True:
+                break
+        # A valid hierarchy is an operator-safe structural decision. Do not spend
+        # again on alternative hierarchies after its bounded binder cascade.
+        break
+
+
+def _managed_planning_attempts(
+    base_prompt: str, request_text: str, answers: str, provider_id: str,
+    build_id: str, *, validated_operations, validated_internal_capabilities,
+    cap: int, on_usage=None,
+):
+    """Prefer hierarchical planning and retain the strict legacy binder fallback."""
+    yielded: set[str] = set()
+    for attempt in _managed_hierarchical_prepared_attempts(
+        base_prompt, request_text, answers, provider_id, build_id,
+        validated_operations=validated_operations,
+        validated_internal_capabilities=validated_internal_capabilities,
+        cap=cap, on_usage=on_usage,
+    ):
+        fingerprint = json.dumps(attempt[0], ensure_ascii=False, sort_keys=True)
+        yielded.add(fingerprint)
+        yield attempt
+        if attempt[1] is not None:
+            return
+        if attempt[0].get("applicable") is not True and (
+            attempt[0].get("missing_values") or attempt[0].get("candidate_actions")
+        ):
+            return
+    for attempt in _managed_prepared_attempts(
+        base_prompt, request_text, provider_id, build_id,
+        cap=cap, on_usage=on_usage,
+    ):
+        fingerprint = json.dumps(attempt[0], ensure_ascii=False, sort_keys=True)
+        if fingerprint in yielded:
+            continue
+        yield attempt
 
 
 def _cheap_first_allowed(checklist: dict) -> bool:
@@ -9354,9 +9437,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         request_text=_managed_request_text,
                     )
                 else:
-                    for _attempted_payload, _attempted_plan, _plan_issue in _managed_prepared_attempts(
-                        _managed_prompt, _managed_request_text, cap=120,
-                        provider_id=_managed_provider, build_id=job,
+                    for _attempted_payload, _attempted_plan, _plan_issue in _managed_planning_attempts(
+                        _managed_prompt, _managed_request_text, answers,
+                        _managed_provider, job, cap=120,
+                        validated_operations=_known_operations,
+                        validated_internal_capabilities=_capabilities[
+                            "internal_capabilities"
+                        ],
                         on_usage=meter.usage("gen", "managed_logical_plan"),
                     ):
                         if _attempted_payload.get("applicable") is not True:
@@ -11894,8 +11981,13 @@ class H(BaseHTTPRequestHandler):
                         prepared = _prepare_managed_plan(
                             provider_id, payload, build_id, request_text=request_text,
                         )
-                    attempts = () if prepared is not None else _managed_prepared_attempts(
-                        prompt, request_text, provider_id, build_id, cap=120,
+                    attempts = () if prepared is not None else _managed_planning_attempts(
+                        prompt, request_text, str(body.get("answers") or ""),
+                        provider_id, build_id, cap=120,
+                        validated_operations=capabilities["certified_operations"],
+                        validated_internal_capabilities=capabilities[
+                            "internal_capabilities"
+                        ],
                     )
                     for attempted, candidate_plan, _plan_issue in attempts:
                         if attempted.get("applicable") is not True:
