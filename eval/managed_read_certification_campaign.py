@@ -47,12 +47,16 @@ def _already_certified(catalog: ManagedActionCatalog, candidate: CandidateAction
     )
 
 
-def _candidates(catalog: CandidateActionCatalog, managed: ManagedActionCatalog) -> tuple[CandidateAction, ...]:
+def _candidates(
+    catalog: CandidateActionCatalog, managed: ManagedActionCatalog,
+    healthy_apps: frozenset[str],
+) -> tuple[CandidateAction, ...]:
     """Return deterministic, safe candidates, preferring low-input discovery."""
     rows = [
         row for row in catalog._rows  # private only inside this evaluator
         if row.provider == "composio" and row.effect == "read"
         and row.sandbox_read_eligible and row.managed_auth_available
+        and row.app in healthy_apps
         and not _already_certified(managed, row)
     ]
     rows.sort(key=lambda row: (len(row.required_inputs), row.app, row.action, row.version))
@@ -111,8 +115,22 @@ def run_campaign(
         raise ManagedReadCampaignError("budget de lectures invalide")
     candidate_catalog = CandidateActionCatalog.from_file(candidates_path)
     initial = ManagedActionCatalog.from_file(managed_path)
-    selected = _candidates(candidate_catalog, initial)
-    healthy_apps: dict[str, bool] = {}
+    # One tenant-owned inventory call bounds the campaign to applications the
+    # customer actually connected. It avoids making one remote call for every
+    # catalogue app before even reaching a plausible action.
+    try:
+        inventory_provider = provider_factory(initial)
+        inventory = inventory_provider.list_accounts(workspace)
+    except Exception as exc:  # noqa: BLE001 - no provider detail is public
+        raise ManagedReadCampaignError("inventaire des comptes indisponible") from exc
+    healthy_count: dict[str, int] = {}
+    for account in inventory:
+        if isinstance(account, Mapping) and account.get("healthy") is True:
+            app = str(account.get("app") or "").strip()
+            if app:
+                healthy_count[app] = healthy_count.get(app, 0) + 1
+    healthy_apps = frozenset(app for app, count in healthy_count.items() if count == 1)
+    selected = _candidates(candidate_catalog, initial, healthy_apps)
     attempts: list[dict[str, str]] = []
     certified = 0
     provider_reads = 0
@@ -123,22 +141,6 @@ def run_campaign(
     for candidate in selected:
         if certified >= int(max_certifications) or provider_reads >= int(max_provider_reads):
             break
-        if candidate.app not in healthy_apps:
-            try:
-                probe_provider = provider_factory(ManagedActionCatalog.from_file(managed_path))
-                accounts = [
-                    row for row in probe_provider.list_accounts(workspace, candidate.app)
-                    if row.get("healthy") is True
-                ]
-                healthy_apps[candidate.app] = len(accounts) == 1
-            except Exception:  # noqa: BLE001 - provider state stays private
-                healthy_apps[candidate.app] = False
-        if not healthy_apps[candidate.app]:
-            skipped += 1
-            attempts.append({"candidate": candidate.key, "status": "skipped_account"})
-            _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
-                            skipped=skipped, attempts=attempts)
-            continue
         try:
             inputs = automatic_read_probe_inputs(
                 candidate_id=candidate.key, candidates_path=candidates_path,
@@ -201,6 +203,7 @@ def run_campaign(
         "certified": certified,
         "provider_reads": provider_reads,
         "skipped": skipped,
+        "healthy_apps": len(healthy_apps),
         "stopped": (
             "certification_limit" if certified >= int(max_certifications)
             else "read_budget" if provider_reads >= int(max_provider_reads)

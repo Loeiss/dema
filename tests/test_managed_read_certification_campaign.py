@@ -13,8 +13,9 @@ class _Provider:
     def __init__(self, catalog):
         self.catalog = catalog
 
-    def list_accounts(self, _workspace: str, app: str):
-        return [{"id": f"account-{app}", "healthy": True}]
+    def list_accounts(self, _workspace: str, app: str | None = None):
+        app = app or "acme"
+        return [{"id": f"account-{app}", "healthy": True, "app": app}]
 
     def inspect_candidate_read(self, app: str, action: str, version: str):
         inputs = []
@@ -68,6 +69,7 @@ def test_campaign_certifies_bounded_safe_reads_without_persisting_outputs(tmp_pa
     )
     assert result["certified"] == 2
     assert result["provider_reads"] == 2
+    assert result["healthy_apps"] == 1
     assert result["stopped"] == "certification_limit"
     assert [row["status"] for row in result["attempts"]] == ["certified", "certified"]
     assert len(_Provider.calls) == 2
@@ -88,7 +90,7 @@ def test_campaign_skips_an_app_without_exactly_one_healthy_account(tmp_path):
     candidates, managed = _files(tmp_path)
 
     class NoAccountProvider(_Provider):
-        def list_accounts(self, _workspace, _app):
+        def list_accounts(self, _workspace, _app=None):
             return []
 
     result = run_campaign(
@@ -97,6 +99,7 @@ def test_campaign_skips_an_app_without_exactly_one_healthy_account(tmp_path):
     )
     assert result["certified"] == 0
     assert result["provider_reads"] == 0
-    assert result["skipped"] == 2
-    assert {row["status"] for row in result["attempts"]} == {"skipped_account"}
+    assert result["healthy_apps"] == 0
+    assert result["skipped"] == 0
+    assert result["attempts"] == []
     assert json.loads(managed.read_text()) == []
