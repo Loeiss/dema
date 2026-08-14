@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from eval.action_candidate_planner import AUTHORITY
 from eval.action_catalog_sync import _schema_hash
-from eval.managed_read_certification_campaign import run_campaign
+from eval.managed_read_certification_campaign import (
+    ManagedReadCampaignError,
+    _exclusive_campaign_lock,
+    run_campaign,
+)
 
 
 class _Provider:
@@ -103,3 +109,11 @@ def test_campaign_skips_an_app_without_exactly_one_healthy_account(tmp_path):
     assert result["skipped"] == 0
     assert result["attempts"] == []
     assert json.loads(managed.read_text()) == []
+
+
+def test_campaign_lock_refuses_a_second_concurrent_runner(tmp_path):
+    _candidates, managed = _files(tmp_path)
+    with _exclusive_campaign_lock(managed):
+        with pytest.raises(ManagedReadCampaignError, match="déjà active"):
+            with _exclusive_campaign_lock(managed):
+                pass

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import pathlib
@@ -93,6 +95,33 @@ def _write_progress(
             os.unlink(temporary)
 
 
+@contextmanager
+def _exclusive_campaign_lock(managed_path: pathlib.Path):
+    """Prevent concurrent promotion campaigns from racing on one manifest."""
+    path = pathlib.Path(f"{managed_path}.campaign.lock")
+    if path.is_symlink():
+        raise ManagedReadCampaignError("verrou de campagne invalide")
+    flags = os.O_CREAT | os.O_RDWR
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise ManagedReadCampaignError("verrou de campagne indisponible") from exc
+    try:
+        os.fchmod(descriptor, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ManagedReadCampaignError("une campagne de certification est déjà active") from exc
+        yield
+    finally:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+
 def run_campaign(
     *, workspace_id: str, candidates_path: pathlib.Path, managed_path: pathlib.Path,
     provider_factory: Callable[[ManagedActionCatalog], Any],
@@ -113,104 +142,105 @@ def run_campaign(
         raise ManagedReadCampaignError("limite de certifications invalide")
     if not int(max_certifications) <= int(max_provider_reads) <= 300:
         raise ManagedReadCampaignError("budget de lectures invalide")
-    candidate_catalog = CandidateActionCatalog.from_file(candidates_path)
-    initial = ManagedActionCatalog.from_file(managed_path)
-    # One tenant-owned inventory call bounds the campaign to applications the
-    # customer actually connected. It avoids making one remote call for every
-    # catalogue app before even reaching a plausible action.
-    try:
-        inventory_provider = provider_factory(initial)
-        inventory = inventory_provider.list_accounts(workspace)
-    except Exception as exc:  # noqa: BLE001 - no provider detail is public
-        raise ManagedReadCampaignError("inventaire des comptes indisponible") from exc
-    healthy_count: dict[str, int] = {}
-    for account in inventory:
-        if isinstance(account, Mapping) and account.get("healthy") is True:
-            app = str(account.get("app") or "").strip()
-            if app:
-                healthy_count[app] = healthy_count.get(app, 0) + 1
-    healthy_apps = frozenset(app for app, count in healthy_count.items() if count == 1)
-    selected = _candidates(candidate_catalog, initial, healthy_apps)
-    attempts: list[dict[str, str]] = []
-    certified = 0
-    provider_reads = 0
-    skipped = 0
-    _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
-                    skipped=skipped, attempts=attempts)
-
-    for candidate in selected:
-        if certified >= int(max_certifications) or provider_reads >= int(max_provider_reads):
-            break
+    with _exclusive_campaign_lock(managed_path):
+        candidate_catalog = CandidateActionCatalog.from_file(candidates_path)
+        initial = ManagedActionCatalog.from_file(managed_path)
+        # One tenant-owned inventory call bounds the campaign to applications the
+        # customer actually connected. It avoids making one remote call for every
+        # catalogue app before even reaching a plausible action.
         try:
-            inputs = automatic_read_probe_inputs(
-                candidate_id=candidate.key, candidates_path=candidates_path,
-            )
-        except (ActionCertificationError, ValueError):
-            inputs = None
-        if inputs is None:
-            remaining = int(max_provider_reads) - provider_reads
-            if remaining < 2:
-                break
-            try:
-                cascade = cascade_discovery_values(
-                    workspace_id=workspace, target_candidates=(candidate,),
-                    candidates_path=candidates_path, managed_path=managed_path,
-                    provider_factory=provider_factory,
-                    maximum_depth=4, maximum_calls=min(12, remaining - 1),
-                )
-                provider_reads += int(cascade["attempted"])
-                inputs = automatic_read_probe_inputs(
-                    candidate_id=candidate.key, candidates_path=candidates_path,
-                    resolved_values=(cascade.get("values") or {}).get(candidate.app, {}),
-                )
-            except (ActionCertificationError, ManagedCatalogError, OSError, RuntimeError, ValueError):
-                inputs = None
-        if inputs is None:
-            skipped += 1
-            attempts.append({"candidate": candidate.key, "status": "needs_resource"})
-            _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
-                            skipped=skipped, attempts=attempts)
-            continue
-        if provider_reads >= int(max_provider_reads):
-            break
-        try:
-            # The function performs one actual, schema-revalidated read and
-            # atomically promotes only metadata if it succeeds.
-            # Reload after an earlier promotion: the name must never collide
-            # with a contract added during this same campaign.
-            operation = automatic_operation(
-                candidate_id=candidate.key,
-                candidates_path=candidates_path,
-                managed=ManagedActionCatalog.from_file(managed_path),
-            )
-            result = certify_read(
-                workspace_id=workspace, candidate_id=candidate.key,
-                operation=operation, inputs=inputs, candidates_path=candidates_path,
-                managed_path=managed_path, provider_factory=provider_factory,
-            )
-            provider_reads += 1
-            certified += 1
-            attempts.append({
-                "candidate": candidate.key, "status": "certified",
-                "operation": str(result["operation"]),
-            })
-        except (ActionCertificationError, ManagedCatalogError, OSError, RuntimeError, ValueError):
-            provider_reads += 1
-            attempts.append({"candidate": candidate.key, "status": "rejected"})
+            inventory_provider = provider_factory(initial)
+            inventory = inventory_provider.list_accounts(workspace)
+        except Exception as exc:  # noqa: BLE001 - no provider detail is public
+            raise ManagedReadCampaignError("inventaire des comptes indisponible") from exc
+        healthy_count: dict[str, int] = {}
+        for account in inventory:
+            if isinstance(account, Mapping) and account.get("healthy") is True:
+                app = str(account.get("app") or "").strip()
+                if app:
+                    healthy_count[app] = healthy_count.get(app, 0) + 1
+        healthy_apps = frozenset(app for app, count in healthy_count.items() if count == 1)
+        selected = _candidates(candidate_catalog, initial, healthy_apps)
+        attempts: list[dict[str, str]] = []
+        certified = 0
+        provider_reads = 0
+        skipped = 0
         _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
                         skipped=skipped, attempts=attempts)
-    return {
-        "certified": certified,
-        "provider_reads": provider_reads,
-        "skipped": skipped,
-        "healthy_apps": len(healthy_apps),
-        "stopped": (
-            "certification_limit" if certified >= int(max_certifications)
-            else "read_budget" if provider_reads >= int(max_provider_reads)
-            else "candidates_exhausted"
-        ),
-        "attempts": attempts,
-    }
+
+        for candidate in selected:
+            if certified >= int(max_certifications) or provider_reads >= int(max_provider_reads):
+                break
+            try:
+                inputs = automatic_read_probe_inputs(
+                    candidate_id=candidate.key, candidates_path=candidates_path,
+                )
+            except (ActionCertificationError, ValueError):
+                inputs = None
+            if inputs is None:
+                remaining = int(max_provider_reads) - provider_reads
+                if remaining < 2:
+                    break
+                try:
+                    cascade = cascade_discovery_values(
+                        workspace_id=workspace, target_candidates=(candidate,),
+                        candidates_path=candidates_path, managed_path=managed_path,
+                        provider_factory=provider_factory,
+                        maximum_depth=4, maximum_calls=min(12, remaining - 1),
+                    )
+                    provider_reads += int(cascade["attempted"])
+                    inputs = automatic_read_probe_inputs(
+                        candidate_id=candidate.key, candidates_path=candidates_path,
+                        resolved_values=(cascade.get("values") or {}).get(candidate.app, {}),
+                    )
+                except (ActionCertificationError, ManagedCatalogError, OSError, RuntimeError, ValueError):
+                    inputs = None
+            if inputs is None:
+                skipped += 1
+                attempts.append({"candidate": candidate.key, "status": "needs_resource"})
+                _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
+                                skipped=skipped, attempts=attempts)
+                continue
+            if provider_reads >= int(max_provider_reads):
+                break
+            try:
+                # The function performs one actual, schema-revalidated read and
+                # atomically promotes only metadata if it succeeds.
+                # Reload after an earlier promotion: the name must never collide
+                # with a contract added during this same campaign.
+                operation = automatic_operation(
+                    candidate_id=candidate.key,
+                    candidates_path=candidates_path,
+                    managed=ManagedActionCatalog.from_file(managed_path),
+                )
+                result = certify_read(
+                    workspace_id=workspace, candidate_id=candidate.key,
+                    operation=operation, inputs=inputs, candidates_path=candidates_path,
+                    managed_path=managed_path, provider_factory=provider_factory,
+                )
+                provider_reads += 1
+                certified += 1
+                attempts.append({
+                    "candidate": candidate.key, "status": "certified",
+                    "operation": str(result["operation"]),
+                })
+            except (ActionCertificationError, ManagedCatalogError, OSError, RuntimeError, ValueError):
+                provider_reads += 1
+                attempts.append({"candidate": candidate.key, "status": "rejected"})
+            _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
+                            skipped=skipped, attempts=attempts)
+        return {
+            "certified": certified,
+            "provider_reads": provider_reads,
+            "skipped": skipped,
+            "healthy_apps": len(healthy_apps),
+            "stopped": (
+                "certification_limit" if certified >= int(max_certifications)
+                else "read_budget" if provider_reads >= int(max_provider_reads)
+                else "candidates_exhausted"
+            ),
+            "attempts": attempts,
+        }
 
 
 def _main() -> None:
