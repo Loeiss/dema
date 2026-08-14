@@ -900,7 +900,7 @@ def _prepare_managed_plan(provider_id: str, payload: dict[str, Any], build_id: s
 def _compile_and_sandbox_managed_plan(
     workspace_id: str, provider_id: str, payload: dict[str, Any], build_id: str,
     *, required_apps: set[str] | None = None, request_text: str = "",
-    prepared=None,
+    prepared=None, persist: bool = True,
 ) -> dict[str, Any] | None:
     """Compile one untrusted logical plan with server-owned accounts and sandbox it."""
     catalog = _managed_action_catalog()
@@ -958,6 +958,14 @@ def _compile_and_sandbox_managed_plan(
     ).execute(automation)
     if sandbox.status != "succeeded":
         raise ManagedPlannerError("test à blanc managé non concluant")
+    operations = [step.operation for step in planned.logical.steps]
+    if not persist:
+        return {
+            "sandbox": sandbox.to_dict(),
+            "provider": "multi-runtime",
+            "operations": operations,
+            "activation_ready": False,
+        }
     created = _persist_managed_graph(workspace_id, planned.name, automation)
     mini_app = None
     mini_spec = (
@@ -986,7 +994,6 @@ def _compile_and_sandbox_managed_plan(
                 workspace_id, str(created["id"]),
             )
             raise
-    operations = [step.operation for step in planned.logical.steps]
     response = {
         "automation": created,
         "sandbox": sandbox.to_dict(),
@@ -1609,7 +1616,7 @@ def _select_and_certify_managed_capabilities(
             )
             break
         outcome = _automatic_read_certification(
-            workspace_id, candidates, maximum=min(3, remaining),
+            workspace_id, candidates, maximum=remaining,
         )
         total_attempted += int(outcome["attempted"])
         total_certified += int(outcome["certified"])
@@ -2642,10 +2649,10 @@ def _managed_planning_attempts(
         yield attempt
         if attempt[1] is not None:
             return
-        if attempt[0].get("applicable") is not True and (
-            attempt[0].get("missing_values") or attempt[0].get("candidate_actions")
-        ):
-            return
+        # A weaker hierarchical binder can mistakenly ask for a value that a
+        # strict planner knows how to derive from an already-certified read.
+        # Keep the refusal as a deferred fallback for the HTTP caller, but still
+        # give the independent strict path a chance to build a valid graph.
     for attempt in _managed_prepared_attempts(
         base_prompt, request_text, provider_id, build_id,
         cap=cap, on_usage=on_usage, workspace_id=workspace_id,
@@ -12169,7 +12176,6 @@ class H(BaseHTTPRequestHandler):
                         validated_internal_capabilities=capabilities[
                             "internal_capabilities"
                         ],
-                        workspace_id=session["workspace_id"],
                     )
                     if detects_called_contacts_vertical(request_text):
                         prompt += "\n\n" + called_contacts_planner_instruction()
@@ -12201,40 +12207,47 @@ class H(BaseHTTPRequestHandler):
                         validated_internal_capabilities=capabilities[
                             "internal_capabilities"
                         ],
+                        workspace_id=session["workspace_id"],
                     )
+                    deferred_questions = None
+                    deferred_candidate_selection = None
                     for attempted, candidate_plan, _plan_issue in attempts:
                         if attempted.get("applicable") is not True:
                             if attempted.get("missing_values"):
-                                questions = parse_missing_values(attempted)
-                                return {
-                                    "ok": True, "applicable": False,
-                                    "status": "needs_input",
-                                    "questions": [
-                                        {"key": row["key"], "q": row["question"], "opts": []}
-                                        for row in questions
-                                    ],
-                                    "certified_operations": capabilities["certified_operations"],
-                                    "candidate_actions": [], "fallback": None,
-                                }
+                                deferred_questions = parse_missing_values(attempted)
+                                continue
                             selected_raw = attempted.get("candidate_actions")
                             if isinstance(selected_raw, list) and selected_raw:
-                                selected = parse_candidate_selection(
+                                deferred_candidate_selection = parse_candidate_selection(
                                     attempted, candidate_shortlist,
                                     managed=_managed_action_catalog(),
                                 )
-                                queued = _action_certification_store().enqueue(
-                                    session["workspace_id"], selected,
-                                )
-                                return {
-                                    "ok": True, "applicable": False,
-                                    "status": "certification_required",
-                                    "candidate_actions": queued, "fallback": None,
-                                }
+                                continue
                             continue
                         if candidate_plan is not None:
                             payload, prepared = attempted, candidate_plan
                             break
                     if payload is None or prepared is None:
+                        if deferred_questions:
+                            return {
+                                "ok": True, "applicable": False,
+                                "status": "needs_input",
+                                "questions": [
+                                    {"key": row["key"], "q": row["question"], "opts": []}
+                                    for row in deferred_questions
+                                ],
+                                "certified_operations": capabilities["certified_operations"],
+                                "candidate_actions": [], "fallback": None,
+                            }
+                        if deferred_candidate_selection:
+                            queued = _action_certification_store().enqueue(
+                                session["workspace_id"], deferred_candidate_selection,
+                            )
+                            return {
+                                "ok": True, "applicable": False,
+                                "status": "certification_required",
+                                "candidate_actions": queued, "fallback": None,
+                            }
                         return {"ok": False, "applicable": False,
                                 "candidate_actions": [],
                                 "unsupported_services": sorted(unsupported),

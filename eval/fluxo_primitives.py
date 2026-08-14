@@ -13,7 +13,7 @@ class PrimitiveError(ValueError):
 
 
 PRIMITIVES = frozenset({
-    "data.aggregate", "data.filter", "data.gmail_draft_candidates",
+    "data.aggregate", "data.deduplicate", "data.filter", "data.gmail_draft_candidates",
     "data.gmail_journal_rows", "data.paginate", "data.project_table",
     "flow.wait", "flow.subworkflow",
 })
@@ -27,6 +27,7 @@ _FILTER_OPERATORS = {
 _FILTER_MAX_CONDITIONS = 20
 _FILTER_MAX_IN_VALUES = 100
 _FILTER_MAX_STRING_LENGTH = 4_096
+_DEDUP_MAX_KEYS = 5
 
 
 def _gmail_nested_mapping(value: Any, *, depth: int = 0) -> Mapping[str, Any]:
@@ -249,6 +250,7 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
     value = dict(inputs)
     allowed = {
         "data.aggregate": {"items", "function", "field"},
+        "data.deduplicate": {"items", "key_paths", "keep", "normalize", "max_items"},
         "data.filter": {"items", "conditions", "combinator", "max_items"},
         "data.gmail_draft_candidates": {"profile", "threads"},
         "data.gmail_journal_rows": {"messages"},
@@ -261,6 +263,7 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
         raise PrimitiveError("arguments primitive hors contrat")
     required = {
         "data.aggregate": {"items", "function"},
+        "data.deduplicate": {"items", "key_paths"},
         "data.filter": {"items", "conditions"},
         "data.gmail_draft_candidates": {"profile", "threads"},
         "data.gmail_journal_rows": {"messages"},
@@ -275,6 +278,25 @@ def validate_primitive(operation: str, inputs: Mapping[str, Any]) -> dict[str, A
         "count", "sum", "average", "min", "max",
     }:
         raise PrimitiveError("agrégation non certifiée")
+    if name == "data.deduplicate":
+        paths = value.get("key_paths")
+        keep = value.get("keep", "first")
+        normalize = value.get("normalize", "exact")
+        maximum = value.get("max_items", 1_000)
+        if (not isinstance(paths, (list, tuple))
+                or not 1 <= len(paths) <= _DEDUP_MAX_KEYS
+                or keep not in {"first", "last"}
+                or normalize not in {"exact", "casefold_trim"}
+                or not isinstance(maximum, int) or isinstance(maximum, bool)
+                or not 1 <= maximum <= 10_000):
+            raise PrimitiveError("déduplication invalide")
+        normalized_paths = []
+        for path in paths:
+            normalized = _normalize_source_path(path, "clé de déduplication invalide")
+            if normalized in normalized_paths:
+                raise PrimitiveError("clé de déduplication dupliquée")
+            normalized_paths.append(normalized)
+        value["key_paths"] = normalized_paths
     if name == "data.filter":
         conditions = value.get("conditions")
         combinator = value.get("combinator", "and")
@@ -377,6 +399,43 @@ def execute_instant_primitive(operation: str, inputs: Mapping[str, Any]) -> Any:
     items = value["items"]
     if not isinstance(items, (list, tuple)) or len(items) > 10_000:
         raise PrimitiveError("collection primitive invalide")
+    if operation == "data.deduplicate":
+        maximum = value.get("max_items", 1_000)
+        if len(items) > maximum or any(not isinstance(item, Mapping) for item in items):
+            raise PrimitiveError("collection de déduplication invalide")
+
+        def identity(item: Mapping[str, Any]) -> tuple[tuple[str, Any], ...]:
+            parts: list[tuple[str, Any]] = []
+            for path in value["key_paths"]:
+                present, candidate = _resolve_filter_path(item, path)
+                kind = _filter_scalar_kind(candidate) if present else None
+                if not present or kind not in {"string", "number", "boolean"}:
+                    raise PrimitiveError("clé de déduplication absente ou invalide")
+                if value.get("normalize", "exact") == "casefold_trim":
+                    if not isinstance(candidate, str):
+                        raise PrimitiveError("normalisation de déduplication invalide")
+                    candidate = candidate.strip().casefold()
+                    if not candidate:
+                        raise PrimitiveError("clé de déduplication vide")
+                parts.append((kind, candidate))
+            return tuple(parts)
+
+        keyed = [(identity(item), item) for item in items]
+        selected: dict[tuple[tuple[str, Any], ...], Mapping[str, Any]] = {}
+        order: list[tuple[tuple[str, Any], ...]] = []
+        for key, item in keyed:
+            if key not in selected:
+                order.append(key)
+                selected[key] = item
+            elif value.get("keep", "first") == "last":
+                selected[key] = item
+        deduplicated = [selected[key] for key in order]
+        return {
+            "items": deduplicated,
+            "input_count": len(items),
+            "output_count": len(deduplicated),
+            "duplicate_count": len(items) - len(deduplicated),
+        }
     if operation == "data.filter":
         maximum = value.get("max_items", 1_000)
         if len(items) > maximum or any(not isinstance(item, Mapping) for item in items):

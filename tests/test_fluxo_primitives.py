@@ -67,6 +67,66 @@ def test_filter_supports_bounded_exact_conditions_and_safe_paths() -> None:
     }) == {"items": [items[0], items[1]]}
 
 
+def test_deduplicate_is_bounded_deterministic_and_reports_counts() -> None:
+    first = {"email": " Alice@Example.test ", "name": "Alice initiale"}
+    duplicate = {"email": "alice@example.test", "name": "Alice récente"}
+    bob = {"email": "bob@example.test", "name": "Bob"}
+    inputs = {
+        "items": [first, duplicate, bob],
+        "key_paths": [["email"]],
+        "normalize": "casefold_trim",
+        "keep": "first",
+        "max_items": 10,
+    }
+    assert execute_instant_primitive("data.deduplicate", inputs) == {
+        "items": [first, bob],
+        "input_count": 3,
+        "output_count": 2,
+        "duplicate_count": 1,
+    }
+    inputs["keep"] = "last"
+    assert execute_instant_primitive("data.deduplicate", inputs)["items"] == [
+        duplicate, bob,
+    ]
+
+
+def test_deduplicate_rejects_missing_unsafe_or_ambiguous_keys() -> None:
+    invalid = [
+        {"items": [], "key_paths": []},
+        {"items": [], "key_paths": [["__proto__"]]},
+        {"items": [], "key_paths": [["email"], ["email"]]},
+        {"items": [{"name": "Alice"}], "key_paths": [["email"]]},
+        {"items": [{"email": "   "}], "key_paths": [["email"]],
+         "normalize": "casefold_trim"},
+        {"items": [{"id": 1}], "key_paths": [["id"]],
+         "normalize": "casefold_trim"},
+        {"items": [{"email": "a"}, {"email": "b"}],
+         "key_paths": [["email"]], "max_items": 1},
+    ]
+    for inputs in invalid:
+        try:
+            execute_instant_primitive("data.deduplicate", inputs)
+        except PrimitiveError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError(f"unsafe deduplication accepted: {inputs!r}")
+
+
+def test_deduplicate_control_step_roundtrips() -> None:
+    step = AutomationStep(
+        step_id="deduplicate", kind=StepKind.CONTROL, effect=Effect.READ,
+        provider="fluxo", operation="data.deduplicate", inputs={
+            "items": [{"email": "a@example.test"}],
+            "key_paths": [["email"]],
+        },
+    )
+    restored = AutomationStep.from_dict(step.to_dict())
+    assert restored.operation == "data.deduplicate"
+    assert execute_instant_primitive(restored.operation, restored.inputs)[
+        "output_count"
+    ] == 1
+
+
 def test_filter_numeric_comparisons_are_exact_and_deterministic() -> None:
     cases = {
         "lt": [1],

@@ -229,8 +229,21 @@ class ComposioProvider:
         server global would otherwise leave that worker on stale authority until
         a process restart.
         """
-        if not isinstance(catalog, ManagedActionCatalog):
+        # ``site/server.py`` can be launched both as a module and as a direct
+        # script. In the latter mode Python may load the same immutable catalog
+        # class once as ``managed_action_catalog`` and once as
+        # ``eval.managed_action_catalog``. An ``isinstance`` check then rejects
+        # the genuine freshly reloaded authority even though its contract is
+        # identical. Validate the narrow interface instead; callers still
+        # cannot manufacture authority because only the server-owned private
+        # manifest reaches this method.
+        if (not callable(getattr(catalog, "require", None))
+                or not callable(getattr(catalog, "contracts", None))):
             raise TypeError("catalogue managé invalide")
+        try:
+            tuple(catalog.contracts("composio"))
+        except Exception as exc:  # noqa: BLE001 - closed trust boundary
+            raise TypeError("catalogue managé invalide") from exc
         with self._catalog_lock:
             self._catalog = catalog
 

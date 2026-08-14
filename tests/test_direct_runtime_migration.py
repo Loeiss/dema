@@ -430,6 +430,38 @@ def test_empty_hierarchical_refusal_falls_back_to_legacy_strict_planner(monkeypa
     assert attempts[-1] == (legacy, prepared, None)
 
 
+def test_hierarchical_missing_value_is_deferred_until_strict_fallback(monkeypatch) -> None:
+    premature_question = {
+        "applicable": False, "candidate_actions": [],
+        "missing_values": [{"key": "channel_id", "question": "Quel canal ?"}],
+    }
+    legacy = {
+        "applicable": True, "name": "Issues Linear",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 3600}},
+        "steps": [{"step_id": "issues", "operation": "linear.list_issues",
+                   "inputs": {"first": 10}, "depends_on": []}],
+        "mini_software": None,
+    }
+    prepared = object()
+    monkeypatch.setattr(
+        server, "_managed_hierarchical_prepared_attempts",
+        lambda *args, **kwargs: iter([(premature_question, None, None)]),
+    )
+    monkeypatch.setattr(
+        server, "_managed_prepared_attempts",
+        lambda *args, **kwargs: iter([(legacy, prepared, None)]),
+    )
+    attempts = list(server._managed_planning_attempts(
+        "STRICT", "Lis Linear", "", "composio", "build-fallback",
+        validated_operations=["linear.list_issues"],
+        validated_internal_capabilities=[], cap=120,
+    ))
+    assert attempts == [
+        (premature_question, None, None),
+        (legacy, prepared, None),
+    ]
+
+
 def test_managed_failure_category_never_contains_raw_error() -> None:
     assert server._safe_managed_failure_category(
         server.ManagedPlannerError("private-customer-value")
@@ -517,7 +549,7 @@ def test_selector_auto_certifies_then_resumes_same_build(monkeypatch) -> None:
     assert result["candidate_actions"] == []
     assert result["certified_operations"] == ["asana.list_tasks"]
     assert certification == {"attempted": 1, "certified": 1, "pending": []}
-    assert calls == [("workspace-a", (selected,), 3)]
+    assert calls == [("workspace-a", (selected,), 8)]
 
 
 def test_connection_first_preflight_exposes_no_account_identifier(monkeypatch) -> None:
@@ -722,7 +754,7 @@ def test_selector_adapts_certification_budget_from_environment(monkeypatch) -> N
     )
     assert result["certified_operations"] == ["asana.list_tasks"]
     assert certification["certified"] == 4
-    assert maxima == [3, 3, 3, 3]
+    assert maxima == [11, 10, 9, 8]
 
 
 def test_queue_to_real_read_promotion_hot_reload_is_metadata_only(tmp_path, monkeypatch) -> None:

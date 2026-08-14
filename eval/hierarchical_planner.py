@@ -53,8 +53,8 @@ def operation_block(operation: str, effect: Effect | str | None = None) -> Unive
         return UniversalBlock.FILTER
     if value in {"data.aggregate", "data.paginate"}:
         return UniversalBlock.AGGREGATE
-    if value in {"data.project_table", "data.gmail_draft_candidates", "data.gmail_journal_rows",
-                 "compute.transform"}:
+    if value in {"data.deduplicate", "data.project_table", "data.gmail_draft_candidates",
+                 "data.gmail_journal_rows", "compute.transform"}:
         return UniversalBlock.TRANSFORM
     if value == "flow.wait":
         return UniversalBlock.WAIT

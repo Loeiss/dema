@@ -1,0 +1,287 @@
+{
+  "account_ids_persisted": false,
+  "customer_outputs_persisted": false,
+  "eligible_as_holdout": false,
+  "evaluation_role": "authored_development_campaign",
+  "generated_at": "2026-08-14T12:38:20.586550+00:00",
+  "mode": "real_reads_captured_writes",
+  "results": [
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "crm_digest",
+      "missing_values": 3,
+      "status": "needs_input",
+      "stratum": "certified_core"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "slack_alert",
+      "reads_succeeded": 3,
+      "status": "passed",
+      "steps": 4,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 0
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "notion_watch",
+      "reads_succeeded": 3,
+      "status": "passed",
+      "steps": 4,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 0
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "gmail_journal",
+      "reads_succeeded": 6,
+      "status": "passed",
+      "steps": 7,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 1
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "crm_enrichment",
+      "reads_succeeded": 3,
+      "status": "passed",
+      "steps": 3,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 0
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "gmail_draft_review",
+      "reads_succeeded": 5,
+      "status": "passed",
+      "steps": 6,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 1
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "hubspot_deal_digest",
+      "reads_succeeded": 2,
+      "status": "passed",
+      "steps": 2,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 0
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "notion_database_digest",
+      "reads_succeeded": 3,
+      "status": "passed",
+      "steps": 4,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 0
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "slack_thread_digest",
+      "reads_succeeded": 3,
+      "status": "passed",
+      "steps": 4,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 0
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "sheets_quality_report",
+      "reads_succeeded": 3,
+      "status": "passed",
+      "steps": 4,
+      "steps_failed": 0,
+      "stratum": "certified_core",
+      "writes_captured": 0
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "candidate_actions": 1,
+      "case_id": "airtable_inventory",
+      "missing_capabilities": 2,
+      "status": "certification_and_capability_gap",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "candidate_actions": 1,
+      "case_id": "github_issue_watch",
+      "missing_capabilities": 0,
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "dropbox_document_search",
+      "missing_values": 1,
+      "status": "needs_input",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "case_id": "trello_board_review",
+      "failure_category": "validation",
+      "status": "capability_failed",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "stripe_payment_report",
+      "failure_category": "managed_planner",
+      "status": "sandbox_failed",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "case_id": "asana_overdue_tasks",
+      "failure_category": "validation",
+      "status": "capability_failed",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "linear_bug_triage",
+      "missing_values": 1,
+      "status": "needs_input",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "case_id": "shopify_order_review",
+      "failure_category": "validation",
+      "status": "capability_failed",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "candidate_actions": 1,
+      "case_id": "salesforce_lead_digest",
+      "missing_capabilities": 0,
+      "status": "certification_required",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "case_id": "quickbooks_invoice_watch",
+      "failure_category": "validation",
+      "status": "capability_failed",
+      "stratum": "long_tail_candidate"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "crm_deduplicate",
+      "status": "plan_invalid",
+      "stratum": "composition"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "csv_fuzzy_match",
+      "missing_values": 3,
+      "status": "needs_input",
+      "stratum": "composition"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "invoice_aggregation",
+      "missing_values": 4,
+      "status": "needs_input",
+      "stratum": "composition"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "gmail_attachment_pipeline",
+      "missing_values": 1,
+      "status": "needs_input",
+      "stratum": "composition"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "hubspot_pagination",
+      "missing_capabilities": 3,
+      "status": "no_exact_capability",
+      "stratum": "composition"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "slack_foreach_summary",
+      "missing_values": 1,
+      "status": "needs_input",
+      "stratum": "composition"
+    },
+    {
+      "case_id": "notion_subworkflow",
+      "failure_category": "validation",
+      "status": "capability_failed",
+      "stratum": "composition"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "webhook_lead_score",
+      "missing_values": 1,
+      "status": "needs_input",
+      "stratum": "composition"
+    },
+    {
+      "case_id": "delayed_followup",
+      "failure_category": "validation",
+      "status": "capability_failed",
+      "stratum": "composition"
+    },
+    {
+      "automatic_reads_attempted": 0,
+      "automatic_reads_certified": 0,
+      "case_id": "mini_dashboard",
+      "missing_values": 1,
+      "status": "needs_input",
+      "stratum": "composition"
+    }
+  ],
+  "schema_version": 1,
+  "summary": {
+    "automatic_reads_attempted": 0,
+    "automatic_reads_certified": 0,
+    "cases": 30,
+    "passed": 9,
+    "reads_succeeded": 31,
+    "status_counts": {
+      "capability_failed": 6,
+      "certification_and_capability_gap": 1,
+      "certification_required": 2,
+      "needs_input": 9,
+      "no_exact_capability": 1,
+      "passed": 9,
+      "plan_invalid": 1,
+      "sandbox_failed": 1
+    },
+    "steps": 38,
+    "writes_captured": 2
+  }
+}
