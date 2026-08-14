@@ -290,3 +290,53 @@ def test_cascade_discovers_two_hop_resource_ids_without_persisting_values(tmp_pa
     assert result["attempted"] >= 2 and result["depth"] >= 2
     assert result["values"]["acme"]["task_id"] == "task-private"
     assert "task-private" not in managed_path.read_text()
+
+
+def test_cascade_absorbs_provider_read_failure_without_breaking_build(tmp_path):
+    """A temporary discovery outage is a pending certification, never a crash."""
+    inputs = [{"name": "pageSize", "type": "integer", "required": False}]
+    outputs = [{"name": "items", "type": "array", "required": True}]
+    candidate_path = tmp_path / "candidates.json"
+    candidate_path.write_text(json.dumps({
+        "schema_version": "1.0", "authority": AUTHORITY, "candidates": [{
+            "provider": "composio", "app": "acme", "action": "ACME_LIST_ITEMS",
+            "version": "20260814_00", "name": "List items", "effect": "read",
+            "status": "read_sandbox_candidate", "sandbox_read_eligible": True,
+            "managed_auth_available": True, "inputs": inputs, "outputs": outputs,
+            "schema_hash": _schema_hash(inputs, outputs),
+        }],
+    }))
+    candidate_path.chmod(0o600)
+    managed_path = tmp_path / "managed.json"
+    managed_path.write_text("[]")
+    managed_path.chmod(0o600)
+
+    class FailingProvider:
+        def __init__(self, _catalog):
+            pass
+
+        def list_accounts(self, _workspace, _app):
+            return [{"id": "account-1", "healthy": True}]
+
+        def inspect_candidate_read(self, app, action, version):
+            return {
+                "app": app, "action": action, "version": version,
+                "effect": "read", "strict_read": True, "inputs": inputs,
+                "outputs": outputs, "schema_hash": _schema_hash(inputs, outputs),
+            }
+
+        def execute_action(self, *_args):
+            raise RuntimeError("temporary provider failure")
+
+    from eval.action_candidate_planner import CandidateActionCatalog
+    target = CandidateActionCatalog.from_file(candidate_path).require(
+        "composio:acme:ACME_LIST_ITEMS@20260814_00"
+    )
+    result = cascade_discovery_values(
+        workspace_id="workspace-a", target_candidates=(target,),
+        candidates_path=candidate_path, managed_path=managed_path,
+        provider_factory=FailingProvider,
+    )
+    assert result["attempted"] == 1
+    assert result["resolved"] == 0
+    assert result["values"] == {"acme": {}}

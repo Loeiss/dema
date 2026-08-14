@@ -18,15 +18,17 @@ import tempfile
 from typing import Any, Mapping
 
 try:
-    from .action_candidate_planner import CandidateActionCatalog
+    from .action_candidate_planner import CandidateActionCatalog, CandidateCatalogError
     from .automation_ir import Effect
-    from .managed_action_catalog import ManagedActionCatalog, ManagedActionContract
+    from .managed_action_catalog import (ManagedActionCatalog, ManagedActionContract,
+                                         ManagedCatalogError)
     from .semantic_contracts import (SemanticContractError, derive_read_semantic_contract,
                                      validate_read_semantics)
 except ImportError:  # pragma: no cover
-    from action_candidate_planner import CandidateActionCatalog
+    from action_candidate_planner import CandidateActionCatalog, CandidateCatalogError
     from automation_ir import Effect
-    from managed_action_catalog import ManagedActionCatalog, ManagedActionContract
+    from managed_action_catalog import (ManagedActionCatalog, ManagedActionContract,
+                                        ManagedCatalogError)
     from semantic_contracts import (SemanticContractError, derive_read_semantic_contract,
                                     validate_read_semantics)
 
