@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Mapping
 import json
+import os
 import pathlib
 import sys
+import tempfile
 from typing import Any
 
 try:
@@ -57,10 +59,41 @@ def _candidates(catalog: CandidateActionCatalog, managed: ManagedActionCatalog) 
     return tuple(rows)
 
 
+def _write_progress(
+    path: pathlib.Path | None, *, certified: int, provider_reads: int,
+    skipped: int, attempts: list[dict[str, str]],
+) -> None:
+    """Atomically persist aggregate, secret-free campaign progress when asked."""
+    if path is None:
+        return
+    target = pathlib.Path(path)
+    if target.is_symlink() or not target.parent.is_dir():
+        raise ManagedReadCampaignError("chemin de progression invalide")
+    status = str(attempts[-1].get("status") if attempts else "starting")
+    payload = json.dumps({
+        "certified": certified,
+        "provider_reads": provider_reads,
+        "skipped": skipped,
+        "attempts": len(attempts),
+        "last_status": status,
+    }, ensure_ascii=False, sort_keys=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(temporary, target)
+        target.chmod(0o600)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def run_campaign(
     *, workspace_id: str, candidates_path: pathlib.Path, managed_path: pathlib.Path,
     provider_factory: Callable[[ManagedActionCatalog], Any],
     max_certifications: int = 30, max_provider_reads: int = 90,
+    progress_path: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     """Promote safe reads, returning only secret-free campaign telemetry.
 
@@ -84,6 +117,8 @@ def run_campaign(
     certified = 0
     provider_reads = 0
     skipped = 0
+    _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
+                    skipped=skipped, attempts=attempts)
 
     for candidate in selected:
         if certified >= int(max_certifications) or provider_reads >= int(max_provider_reads):
@@ -101,6 +136,8 @@ def run_campaign(
         if not healthy_apps[candidate.app]:
             skipped += 1
             attempts.append({"candidate": candidate.key, "status": "skipped_account"})
+            _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
+                            skipped=skipped, attempts=attempts)
             continue
         try:
             inputs = automatic_read_probe_inputs(
@@ -129,6 +166,8 @@ def run_campaign(
         if inputs is None:
             skipped += 1
             attempts.append({"candidate": candidate.key, "status": "needs_resource"})
+            _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
+                            skipped=skipped, attempts=attempts)
             continue
         if provider_reads >= int(max_provider_reads):
             break
@@ -156,6 +195,8 @@ def run_campaign(
         except (ActionCertificationError, ManagedCatalogError, OSError, RuntimeError, ValueError):
             provider_reads += 1
             attempts.append({"candidate": candidate.key, "status": "rejected"})
+        _write_progress(progress_path, certified=certified, provider_reads=provider_reads,
+                        skipped=skipped, attempts=attempts)
     return {
         "certified": certified,
         "provider_reads": provider_reads,
@@ -178,6 +219,8 @@ def _main() -> None:
                         default=ROOT / "data/managed_action_candidates.json")
     parser.add_argument("--managed", type=pathlib.Path,
                         default=ROOT / "data/managed_actions.local.json")
+    parser.add_argument("--progress-file", type=pathlib.Path,
+                        help="fichier local 0600 de suivi agrégé, sans données client")
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT / "site"))
     from integrations.composio import ComposioProvider
@@ -186,6 +229,7 @@ def _main() -> None:
         managed_path=args.managed, provider_factory=lambda catalog: ComposioProvider.from_env(catalog=catalog),
         max_certifications=args.max_certifications,
         max_provider_reads=args.max_provider_reads,
+        progress_path=args.progress_file,
     )
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
 

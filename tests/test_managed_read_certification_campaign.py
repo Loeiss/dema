@@ -64,6 +64,7 @@ def test_campaign_certifies_bounded_safe_reads_without_persisting_outputs(tmp_pa
     result = run_campaign(
         workspace_id="workspace-test", candidates_path=candidates, managed_path=managed,
         provider_factory=_Provider, max_certifications=2, max_provider_reads=3,
+        progress_path=tmp_path / "progress.json",
     )
     assert result["certified"] == 2
     assert result["provider_reads"] == 2
@@ -75,6 +76,12 @@ def test_campaign_certifies_bounded_safe_reads_without_persisting_outputs(tmp_pa
     assert "__fluxo_certification_no_match_" not in stored
     assert "account-acme" not in stored
     assert len(json.loads(stored)) == 2
+    progress = json.loads((tmp_path / "progress.json").read_text())
+    assert progress == {
+        "attempts": 2, "certified": 2, "last_status": "certified",
+        "provider_reads": 2, "skipped": 0,
+    }
+    assert "ACME" not in (tmp_path / "progress.json").read_text()
 
 
 def test_campaign_skips_an_app_without_exactly_one_healthy_account(tmp_path):
