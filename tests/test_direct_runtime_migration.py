@@ -492,7 +492,7 @@ def test_main_build_capability_selector_queues_exact_uncertified_action(monkeypa
     assert result["covered"] is True
 
 
-def test_capability_selector_rejects_candidate_outside_dynamic_shortlist(monkeypatch) -> None:
+def test_capability_selector_recovers_from_candidate_outside_dynamic_shortlist(monkeypatch) -> None:
     candidate = server._action_candidate_catalog().shortlist(
         "Liste mes tâches Asana", limit=20,
     )
@@ -503,11 +503,14 @@ def test_capability_selector_rejects_candidate_outside_dynamic_shortlist(monkeyp
         ],
         "internal_capabilities": [], "missing_capabilities": [],
     }]))
-    with pytest.raises(server.ManagedPlannerError, match="sélection de capacités absente"):
-        server._select_managed_capabilities(
-            "Liste mes tâches Asana", "Liste mes tâches Asana", "", "composio",
-            candidate, {}, False,
-        )
+    result = server._select_managed_capabilities(
+        "Liste mes tâches Asana", "Liste mes tâches Asana", "", "composio",
+        candidate, {}, False,
+    )
+    assert result["candidate_actions"]
+    assert all(row.app == "asana" for row in result["candidate_actions"])
+    assert all(row.effect == "read" for row in result["candidate_actions"])
+    assert all(row.action != "SLACK_DELETE_CHANNEL" for row in result["candidate_actions"])
 
 
 def test_selector_auto_certifies_then_resumes_same_build(monkeypatch) -> None:
