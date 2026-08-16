@@ -29,5 +29,7 @@ git merge --ff-only origin/main -q 2>/dev/null \
 # nouveau moteur récupéré -> on redémarre le serveur local avec
 lsof -ti:8800 | xargs kill 2>/dev/null
 sleep 1
-nohup python3 site/server.py >> /tmp/fluxo-local.log 2>&1 &
+# uv fournit Python 3.12 : depuis le pivot d'août le moteur exige >=3.10, le Mac n'a que 3.9
+UV_BIN=$(command -v uv || echo /opt/homebrew/bin/uv)
+nohup "$UV_BIN" run --python 3.12 python site/server.py >> /tmp/fluxo-local.log 2>&1 &
 echo "$(date '+%Y-%m-%d %H:%M') moteur mis à jour -> $(git rev-parse --short HEAD)" >> /tmp/fluxo-sync.log
