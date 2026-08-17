@@ -38,7 +38,8 @@ avec le contenu prêt à copier dans Notion. Cas concernés :
    → rappelle en UNE ligne au début : « Claim au board d'abord — vérifie que Loeis
    n'est pas déjà dessus », puis fais le travail demandé.
 
-Si un MCP Notion est connecté à ta session : crée directement les entrées au lieu du
-bloc à copier (base Tâches : database ff4eeab39d8545df8b3338105d3811bf, base
-Décisions : database ef4ddd11859d4722a7ab0d5091ecdbb9) et dis ce que tu as créé.
-Sinon, le bloc « 📋 POUR LE BOARD » suffit — ne l'oublie jamais.
+IMPORTANT — Claude ne crée JAMAIS de tickets ou de décisions lui-même dans Notion,
+même si un MCP Notion est connecté. Il PROPOSE via le bloc « 📋 POUR LE BOARD »
+(prêt à copier) et c'est Leo qui décide et crée. Ne jamais oublier ce bloc quand
+c'est pertinent. (Bases, pour référence en lecture seule : Tâches
+ff4eeab39d8545df8b3338105d3811bf · Décisions ef4ddd11859d4722a7ab0d5091ecdbb9.)
