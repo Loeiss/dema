@@ -18,8 +18,12 @@ Règle d'équipe : rien de >30 min ne se code sans ticket assigné au board (« 
   dans docs/ uniquement, jamais à la racine.
 
 ### Ton obligation à chaque session
-À la FIN de chaque réponse où c'est pertinent, produis un bloc « 📋 POUR LE BOARD »
-avec le contenu prêt à copier dans Notion. Cas concernés :
+RÈGLE DE SOBRIÉTÉ (Leo, 17/08) : ne propose un ticket QUE si c'est un vrai travail
+identifié, concret et qui restera à faire — jamais une idée générée au fil de la
+discussion, jamais un ticket par sujet évoqué. Dans le doute : pas de ticket.
+Le format par défaut est UNE LIGNE en fin de réponse (« à ajouter au board : … »),
+pas un pavé. Le bloc détaillé ci-dessous ne sert que pour un vrai chantier structurant.
+Cas concernés :
 
 1. Tu identifies un travail qui ne sera PAS fait dans cette session (bug découvert,
    amélioration, dette technique, follow-up) → ticket format :
