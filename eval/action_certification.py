@@ -315,6 +315,7 @@ def _candidate_read_contract(
         provider_action=candidate.action, provider_version=candidate.version,
         effect=Effect.READ, allowed_inputs=allowed, required_inputs=required,
         semantic_contract=derive_read_semantic_contract(candidate.action, fields),
+        schema_hash=str(raw.get("schema_hash") or ""),
     )
 
 
@@ -496,6 +497,7 @@ def certify_read(
             "required_any_of": [sorted(group) for group in row.required_any_of],
             "idempotent": row.idempotent, "delivery_semantics": row.delivery_semantics,
             "semantic_contract": row.semantic_contract,
+            "schema_hash": row.schema_hash,
         }
         for row in (*existing.contracts(), contract)
     ]
@@ -511,6 +513,120 @@ def certify_read(
             os.unlink(temporary)
     return {"certified": True, "operation": operation, "effect": "read",
             "output_shape": output_type, **semantic}
+
+
+def certify_schema_bound_read(
+    *, candidate_id: str, candidates_path: pathlib.Path,
+    managed_path: pathlib.Path, provider_factory: Any,
+    certification_store: Any | None = None,
+) -> dict[str, Any]:
+    """Promote a strict read from exact live metadata, without tenant data.
+
+    This path is intentionally independent from managed OAuth availability.
+    It validates the provider-owned schema and strict read classification, then
+    creates planning authority. Actual execution still requires a healthy
+    account owned by the tenant and revalidates the pinned contract.
+    """
+    catalog = CandidateActionCatalog.from_file(candidates_path)
+    candidate = catalog.require(candidate_id)
+    raw = _raw_candidate(candidates_path, candidate_id)
+    if candidate.provider != "composio" or candidate.effect != "read" \
+            or not candidate.schema_hash:
+        raise ActionCertificationError("lecture candidate non éligible")
+    existing = ManagedActionCatalog.from_file(managed_path)
+    present = next((
+        row for row in existing.contracts("composio")
+        if row.app == candidate.app
+        and row.provider_action.upper() == candidate.action.upper()
+        and row.provider_version == candidate.version
+        and row.schema_hash == candidate.schema_hash
+    ), None)
+    if present is not None:
+        return {
+            "certified": True, "operation": present.operation,
+            "effect": "read", "output_shape": "object", "proof": "schema_bound",
+        }
+    operation = automatic_operation(
+        candidate_id=candidate_id, candidates_path=candidates_path, managed=existing,
+    )
+    contract = _candidate_read_contract(candidate, raw, operation)
+    provider = provider_factory(ManagedActionCatalog((*existing.contracts(), contract)))
+    # Schema-bound planning authority is deliberately weaker than a tenant-data
+    # probe. A provider action can be an exact read while Composio marks the
+    # surrounding OAuth/toolkit surface as broad. Requiring ``strict_read``
+    # here incorrectly strands attachment and account-metadata reads forever.
+    # Production execution still requires the tenant-owned account and checks
+    # this exact pinned schema immediately before the call.
+    schema_inspector = getattr(provider, "inspect_candidate_schema", None)
+    inspector = (
+        (lambda app, action, version: schema_inspector(
+            app, action, version, expected_effect="read",
+        ))
+        if callable(schema_inspector)
+        else getattr(provider, "inspect_candidate_read", None)
+    )
+    if not callable(inspector):
+        raise ActionCertificationError("preuve live du contrat fournisseur absente")
+    try:
+        live = inspector(candidate.app, candidate.action, candidate.version)
+    except Exception as exc:  # noqa: BLE001 - provider details remain private
+        raise ActionCertificationError("contrat fournisseur live non certifiable") from exc
+    expected_inputs = {
+        str(field.get("name") or "") for field in (raw.get("inputs") or ())
+        if isinstance(field, Mapping)
+    }
+    if (
+        not isinstance(live, Mapping)
+        or str(live.get("app") or "") != candidate.app
+        or str(live.get("action") or "").upper() != candidate.action.upper()
+        or str(live.get("version") or "") != candidate.version
+        or str(live.get("effect") or "") != "read"
+        or str(live.get("schema_hash") or "") != candidate.schema_hash
+        or {
+            str(field.get("name") or "") for field in (live.get("inputs") or ())
+            if isinstance(field, Mapping)
+        } != expected_inputs
+    ):
+        raise ActionCertificationError("dérive du contrat fournisseur détectée")
+    rows = [
+        {
+            "provider": row.provider, "operation": row.operation, "app": row.app,
+            "component_key": row.component_key, "component_version": row.component_version,
+            "provider_action": row.provider_action,
+            "provider_version": row.provider_version,
+            "effect": row.effect.value, "allowed_inputs": sorted(row.allowed_inputs),
+            "required_inputs": sorted(row.required_inputs),
+            "required_any_of": [sorted(group) for group in row.required_any_of],
+            "idempotent": row.idempotent,
+            "delivery_semantics": row.delivery_semantics,
+            "semantic_contract": row.semantic_contract, "schema_hash": row.schema_hash,
+        }
+        for row in (*existing.contracts(), contract)
+    ]
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{managed_path.name}.", dir=managed_path.parent,
+    )
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(rows, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, managed_path)
+        managed_path.chmod(0o600)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    if certification_store is not None:
+        certification_store.register_global_proof(
+            candidate, operation=operation, output_shape="object",
+            proof_environment="schema_only",
+        )
+    return {
+        "certified": True, "operation": operation, "effect": "read",
+        "output_shape": "object", "proof": "schema_bound",
+    }
 
 
 def main() -> int:

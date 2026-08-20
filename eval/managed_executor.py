@@ -249,7 +249,8 @@ class ManagedGraphExecutor:
                  automation_id: str, mode: ExecutionMode = ExecutionMode.SANDBOX,
                  ledger: IdempotencyLedger | None = None,
                  output_sink: Callable[[str, Any], None] | None = None,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None,
+                 sandbox_read_outputs: Mapping[str, Any] | None = None):
         self.providers = dict(providers)
         self.workspace_id = str(workspace_id)
         self.automation_id = str(automation_id)
@@ -257,6 +258,13 @@ class ManagedGraphExecutor:
         self.ledger = ledger
         self.output_sink = output_sink
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        # Operator-owned benchmark fixtures may replace READ outputs in sandbox
+        # mode.  The provider contract is still checked, but no customer API is
+        # contacted.  Production mode deliberately ignores this test-only input.
+        self.sandbox_read_outputs = {
+            str(step_id): json.loads(json.dumps(value, allow_nan=False))
+            for step_id, value in (sandbox_read_outputs or {}).items()
+        }
 
     def execute(
         self, automation: AutomationIR, *, trigger_payload: Mapping[str, Any] | None = None,
@@ -356,6 +364,9 @@ class ManagedGraphExecutor:
             executor = getattr(provider, "execute_code", None)
             if executor is None:
                 raise ManagedExecutionError("runtime_not_certified")
+            if (self.mode is ExecutionMode.SANDBOX
+                    and step.step_id in self.sandbox_read_outputs):
+                return self.sandbox_read_outputs[step.step_id]
             return executor(
                 self.workspace_id, step.runtime, step.runtime_version,
                 step.source, inputs,
@@ -366,6 +377,9 @@ class ManagedGraphExecutor:
             raise ManagedExecutionError("effect_not_certified")
         if step.effect is Effect.DESTRUCTIVE:
             raise ManagedExecutionError("destructive_action_blocked")
+        if (self.mode is ExecutionMode.SANDBOX and step.effect is Effect.READ
+                and step.step_id in self.sandbox_read_outputs):
+            return self.sandbox_read_outputs[step.step_id]
         if self.mode is ExecutionMode.SANDBOX and step.effect is not Effect.READ:
             return {"captured": True, "effect": step.effect.value}
         reservation = None

@@ -1,0 +1,78 @@
+{
+  "development": {
+    "cases": 30,
+    "difficulty": {
+      "hard": 10,
+      "medium": 10,
+      "simple": 10
+    },
+    "domains": {
+      "Comptabilité / archivage": 1,
+      "Facturation / génération de documents": 1,
+      "IT ops": 1,
+      "Leads / routing commercial": 1,
+      "Paiements / alerting": 1,
+      "RH": 1,
+      "data ops": 1,
+      "document_ops": 1,
+      "e-commerce": 1,
+      "ecommerce_ops": 1,
+      "finance": 4,
+      "hôtellerie": 1,
+      "immobilier": 1,
+      "knowledge management": 1,
+      "marketing": 2,
+      "ops internes": 1,
+      "prospection": 1,
+      "revenue_ops": 1,
+      "santé/services": 1,
+      "services": 1,
+      "support": 2,
+      "veille": 1,
+      "vente": 3
+    },
+    "sha256": "sha256:51f807b7c07695b31a4a64c3d1ee63ecfc7a7a106812ed199a2e08150bc459d3"
+  },
+  "generated_at": "2026-08-17T16:44:27.119082+00:00",
+  "internal_holdout": {
+    "cases": 30,
+    "difficulty": {
+      "hard": 10,
+      "medium": 10,
+      "simple": 10
+    },
+    "domains": {
+      "BTP/terrain": 1,
+      "CRM / import de contacts": 1,
+      "Facturation / relances impayés": 1,
+      "Leads / notifications": 1,
+      "RH": 2,
+      "association": 1,
+      "contenu": 2,
+      "e-commerce": 3,
+      "finance": 1,
+      "immobilier": 3,
+      "marketing": 4,
+      "ops internes": 1,
+      "prospection": 3,
+      "restauration": 1,
+      "santé": 1,
+      "services": 2,
+      "veille": 1,
+      "vente": 1
+    },
+    "eligible_for_marketing_claim": false,
+    "sha256": "sha256:18764ceb1d0da79e4485c12ead04c1e1baadcb69f568c4170bd367a1b125be48"
+  },
+  "name": "DEMA Reliability Benchmark v1",
+  "roles": {
+    "development": "eval/stratified_dev30.jsonl",
+    "external_blind_holdout": "data/managed_hidden_holdout.jsonl (private, gitignored)",
+    "internal_holdout": "eval/stratified_holdout30.jsonl"
+  },
+  "schema_version": 1,
+  "separation": {
+    "case_id_overlap": 0,
+    "normalized_prompt_overlap": 0
+  }
+}

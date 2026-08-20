@@ -8,7 +8,8 @@ import pytest
 from eval.action_candidate_planner import AUTHORITY
 from eval.action_certification import (automatic_operation,
                                        automatic_read_probe_inputs,
-                                       cascade_discovery_values, certify_read, discovery_probe_values,
+                                       cascade_discovery_values, certify_read,
+                                       certify_schema_bound_read, discovery_probe_values,
                                        semantic_read_evidence)
 from eval.managed_action_catalog import ManagedActionCatalog, ManagedActionContract
 from eval.automation_ir import Effect
@@ -103,6 +104,53 @@ def test_certification_refuses_live_schema_drift(tmp_path):
     else:  # pragma: no cover
         raise AssertionError("schéma fournisseur dérivé certifié")
     assert managed.read_text() == "[]"
+
+
+def test_schema_bound_read_accepts_exact_schema_without_strict_live_probe(tmp_path):
+    inputs = [{"name": "message_id", "type": "string", "required": True}]
+    outputs = [{"name": "file", "type": "object", "required": True}]
+    candidates = tmp_path / "candidates.json"
+    candidates.write_text(json.dumps({
+        "schema_version": "1.0", "authority": AUTHORITY, "candidates": [{
+            "provider": "composio", "app": "gmail",
+            "action": "GMAIL_GET_ATTACHMENT", "version": "20260817_00",
+            "name": "Get attachment", "effect": "read",
+            "status": "quarantined_read_ambiguous",
+            "sandbox_read_eligible": False, "managed_auth_available": True,
+            "inputs": inputs, "outputs": outputs,
+            "schema_hash": _schema_hash(inputs, outputs),
+        }],
+    }))
+    candidates.chmod(0o600)
+    managed = tmp_path / "managed.json"
+    managed.write_text("[]")
+    managed.chmod(0o600)
+
+    class SchemaOnlyProvider:
+        def __init__(self, _catalog):
+            pass
+
+        def inspect_candidate_schema(self, app, action, version, *, expected_effect):
+            assert expected_effect == "read"
+            return {
+                "app": app, "action": action, "version": version,
+                "effect": "read", "strict_read": False,
+                "inputs": inputs, "outputs": outputs,
+                "schema_hash": _schema_hash(inputs, outputs),
+            }
+
+        def inspect_candidate_read(self, *_args):  # pragma: no cover
+            raise AssertionError("schema-only promotion must not require a live probe")
+
+    result = certify_schema_bound_read(
+        candidate_id="composio:gmail:GMAIL_GET_ATTACHMENT@20260817_00",
+        candidates_path=candidates, managed_path=managed,
+        provider_factory=SchemaOnlyProvider,
+    )
+    assert result["proof"] == "schema_bound"
+    assert ManagedActionCatalog.from_file(managed).require_operation(
+        "composio", "gmail.get_attachment",
+    ).provider_action == "GMAIL_GET_ATTACHMENT"
 
 
 def _candidate_file(tmp_path, *, required=False, with_limit=False):

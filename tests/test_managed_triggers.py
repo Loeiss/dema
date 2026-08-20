@@ -5,12 +5,18 @@ from eval.managed_trigger_catalog import ManagedTriggerCatalog, ManagedTriggerEr
 
 def test_trigger_catalog_exposes_reviewed_first_party_events() -> None:
     catalog = ManagedTriggerCatalog()
-    assert len(catalog.contracts()) == 9
+    assert len(catalog.contracts()) == 11
     assert catalog.require_operation("fluxo.public_webhook").provider == "fluxo"
     assert catalog.require_operation("gmail.new_message").provider_version == "20260721_00"
     assert catalog.require_operation("slack.channel_message").app == "slack"
     assert catalog.require_operation("notion.page_created").app == "notion"
     assert catalog.require_operation("google_sheets.new_rows").app == "google_sheets"
+    assert catalog.require_operation("stripe.payment_failed").provider_slug == (
+        "STRIPE_PAYMENT_FAILED_TRIGGER"
+    )
+    assert catalog.require_operation("stripe.invoice_payment_succeeded").provider_version == (
+        "20260817_00"
+    )
 
 
 def test_trigger_config_fails_closed() -> None:

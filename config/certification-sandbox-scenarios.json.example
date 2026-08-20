@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "scenarios": [
+    {
+      "sandbox_id": "example-crm-behavioral-v1",
+      "action": "EXAMPLE_CRM_DELETE_CONTACT",
+      "schema_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "spec": {
+        "operation": "delete",
+        "collection": "contacts",
+        "id_input": "contact_id"
+      },
+      "initial_state": {
+        "contacts": [
+          {
+            "id": "unrelated-contact",
+            "name": "Must remain unchanged"
+          }
+        ]
+      }
+    }
+  ]
+}

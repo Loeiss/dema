@@ -417,6 +417,31 @@ def test_dataflow_condition_foreach_and_production_idempotence():
     assert again.status == "succeeded" and len(writer.calls) == 2
 
 
+def test_sandbox_read_fixture_exercises_dataflow_without_provider_call():
+    read = FakeProvider("read")
+    automation = AutomationIR(build_id="graph-benchmark", steps=(
+        _read_graph(trigger=False).steps[0],
+        AutomationStep(
+            step_id="write", kind=StepKind.INTEGRATION_ACTION, effect=Effect.WRITE,
+            provider="writer", component_key="sheet.upsert", component_version="1.0.0",
+            account_ref="benchmark:writer:sheets",
+            inputs={"value": {"$item": {"path": ["value"]}}}, depends_on=("read",),
+            foreach={"items": {"$ref": {"step": "read", "path": ["items"]}},
+                     "max_items": 10},
+            idempotency_key="upsert-benchmark",
+        ),
+    ))
+    writer = FakeProvider("write", True, "idempotent")
+    result = ManagedGraphExecutor(
+        {"composio": read, "writer": writer}, workspace_id="workspace-a",
+        automation_id="benchmark-a", mode=ExecutionMode.SANDBOX,
+        sandbox_read_outputs={"read": {"items": [{"value": "synthetic"}]}},
+    ).execute(automation)
+    assert result.status == "succeeded"
+    assert [step.status for step in result.steps] == ["succeeded", "captured"]
+    assert read.calls == [] and writer.calls == []
+
+
 def test_foreach_can_select_one_bounded_field_from_the_current_item():
     read = FakeProvider("read")
     automation = AutomationIR(build_id="graph-item-path", steps=(

@@ -7,7 +7,7 @@ import pytest
 
 from eval.action_candidate_planner import (
     AUTHORITY, CandidateAction, CandidateActionCatalog, CandidateCatalogError,
-    automatic_read_preflight_selection,
+    automatic_read_preflight_selection, automatic_sandbox_preflight_selection,
     capability_review_status, capability_selection_prompt, parse_candidate_selection,
     detects_pure_compute_request, parse_capability_selection,
 )
@@ -37,7 +37,8 @@ def test_shortlist_prefers_exact_requested_application():
         "candidate_id": rows[0].key, "application": "hubspot",
         "action": "HUBSPOT_SEARCH_CONTACTS", "name": "Search contacts",
         "effect": "read", "summary": "", "required_inputs": ["query"],
-        "preflight": "automatic_real_read", "upstream_reference": "provider_schema",
+        "preflight": "automatic_real_read", "connection": "managed_oauth",
+        "upstream_reference": "provider_schema",
     }
 
 
@@ -61,6 +62,19 @@ def test_requested_apps_are_derived_from_catalog_without_a_hand_alias_list():
     assert catalog.requested_apps(
         "Envoyer le résultat à client@gmail.com"
     ) == frozenset()
+
+
+def test_common_business_word_is_not_treated_as_an_app_without_explicit_context():
+    catalog = CandidateActionCatalog([
+        CandidateAction(
+            "composio", "segment", "SEGMENT_TRACK_EVENT", "20260812_00",
+            "Track event", "write", "quarantined_write", False, True, (),
+        ),
+    ])
+    assert catalog.requested_apps(
+        "Router le lead selon le pays, le segment et la charge"
+    ) == frozenset()
+    assert catalog.requested_apps("Envoie cet événement via Segment") == frozenset({"segment"})
 
 
 def test_candidate_summary_is_bounded_and_visible_but_never_authoritative(tmp_path):
@@ -103,6 +117,20 @@ def test_official_n8n_reference_enables_preflight_not_unconditional_execution(tm
     assert row.automatic_read_preflight_eligible is True
     assert row.prompt_dict()["upstream_reference"] == "n8n_official"
     assert row.prompt_dict()["preflight"] == "automatic_real_read"
+
+
+def test_sandbox_selection_does_not_require_managed_auth() -> None:
+    unmanaged = CandidateAction(
+        "composio", "sora", "OPENAI_CREATE_VIDEO", "v1", "Create video",
+        "write", "quarantined_write", False, False, ("prompt",),
+        schema_hash="a" * 64,
+    )
+    managed = ManagedActionCatalog()
+    assert unmanaged.automatic_read_preflight_eligible is False
+    assert unmanaged.synthetic_sandbox_eligible is True
+    assert unmanaged.prompt_dict()["preflight"] == "synthetic_sandbox"
+    assert unmanaged.prompt_dict()["connection"] == "customer_auth_configuration_required"
+    assert automatic_sandbox_preflight_selection((unmanaged,), managed) == (unmanaged,)
 
 
 def test_recovery_selection_keeps_only_exact_safe_unpromoted_reads() -> None:

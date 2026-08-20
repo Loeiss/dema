@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 import sys
+import hashlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "site"))
 
@@ -9,12 +10,12 @@ from action_certification_store import ActionCertificationStore
 from eval.action_candidate_planner import CandidateAction
 
 
-def _row(effect="read", eligible=True):
+def _row(effect="read", eligible=True, *, version="20260812_00", schema_hash=""):
     return CandidateAction(
         provider="composio", app="hubspot", action=f"HUBSPOT_{effect.upper()}",
-        version="20260812_00", name="Action", effect=effect,
+        version=version, name="Action", effect=effect,
         status="candidate", sandbox_read_eligible=eligible,
-        managed_auth_available=True, required_inputs=(),
+        managed_auth_available=True, required_inputs=(), schema_hash=schema_hash,
     )
 
 
@@ -93,3 +94,46 @@ def test_controlled_write_outcome_can_only_promote_a_queued_write(tmp_path):
     assert result["replay_verified"] == 1
     raw = (tmp_path / "queue.sqlite3").read_bytes()
     assert b"destination" not in raw and b"provider_output" not in raw
+
+
+def test_global_schema_proof_is_reused_across_tenants_and_version_labels(tmp_path):
+    store = ActionCertificationStore({
+        "FLUXO_ACTION_CERTIFICATION_DB": str(tmp_path / "queue.sqlite3"),
+    }, clock=lambda: 101)
+    schema_hash = hashlib.sha256(b"stable-schema").hexdigest()
+    first = _row(schema_hash=schema_hash)
+    store.enqueue("workspace-a", [first])
+    store.finish(
+        "workspace-a", first.key, certified=True,
+        operation="hubspot.read_contacts", output_shape="object",
+    )
+
+    newer = _row(version="20260820_00", schema_hash=schema_hash)
+    reused = store.enqueue("workspace-b", [newer])
+    assert reused[0]["state"] == "certified_global"
+    assert reused[0]["certified_operation"] == "hubspot.read_contacts"
+    assert store.global_proof(newer)["schema_hash"] == schema_hash
+
+
+def test_destructive_sandbox_proof_is_recorded_without_execution_authority(tmp_path):
+    store = ActionCertificationStore({
+        "FLUXO_ACTION_CERTIFICATION_DB": str(tmp_path / "queue.sqlite3"),
+    }, clock=lambda: 111)
+    schema_hash = hashlib.sha256(b"destructive-schema").hexdigest()
+    candidate = _row("destructive", False, schema_hash=schema_hash)
+    store.enqueue("workspace-a", [candidate])
+    proof = store.register_global_proof(
+        candidate, operation="hubspot.delete_contact", replay_verified=True,
+        proof_environment="official_sandbox", target_ownership_verified=True,
+        cleanup_verified=True,
+    )
+    assert proof["state"] == "sandbox_verified_destructive"
+    assert proof["proof_environment"] == "official_sandbox"
+    assert proof["target_ownership_verified"] == 1
+    local = store.list("workspace-a")[0]
+    assert local["state"] == "sandbox_verified_activation_required"
+    assert local["cleanup_verified"] == 1
+
+    reused = store.enqueue("workspace-b", [candidate])[0]
+    assert reused["state"] == "sandbox_verified_activation_required"
+    assert reused["state"] != "certified_global"

@@ -729,15 +729,16 @@ class ComposioProvider:
         except ManagedCatalogError:
             return None
 
-    def inspect_candidate_action(
+    def inspect_candidate_schema(
         self, app: str, provider_action: str, provider_version: str, *,
         expected_effect: str,
     ) -> dict[str, Any]:
-        """Re-read an exact non-destructive provider schema before certification.
+        """Re-read an exact provider schema without granting execution authority.
 
-        Candidate metadata is never executable authority.  This endpoint is a
-        narrow, live revalidation step used by the read cascade and by the
-        separate, operator-authorised write-fixture certification path.
+        A broad OAuth scope may make a new read ineligible for automatic probing,
+        but it does not change the effect of an already reviewed exact action.
+        Version reconciliation therefore uses this schema-only inspection and
+        still requires an identical full input/output hash.
         """
         # Candidate discovery is intentionally wider than the reviewed pilot
         # aliases used by executable contracts.
@@ -760,8 +761,20 @@ class ComposioProvider:
             or metadata["app"] != native_app
             or metadata["version"] != version
             or metadata["effect"] != expected_effect
-            or (expected_effect == "read" and metadata["strict_read"] is not True)
         ):
+            raise ComposioAPIError("candidate_contract_changed")
+        return metadata
+
+    def inspect_candidate_action(
+        self, app: str, provider_action: str, provider_version: str, *,
+        expected_effect: str,
+    ) -> dict[str, Any]:
+        """Re-read a candidate eligible for a fresh automatic certification."""
+        metadata = self.inspect_candidate_schema(
+            app, provider_action, provider_version,
+            expected_effect=expected_effect,
+        )
+        if expected_effect == "read" and metadata["strict_read"] is not True:
             raise ComposioAPIError("candidate_contract_changed")
         return metadata
 
@@ -816,6 +829,7 @@ class ComposioProvider:
             or metadata["app"] != native_app
             or metadata["version"] != contract.provider_version
             or metadata["effect"] != contract.effect.value
+            or (contract.schema_hash and metadata["schema_hash"] != contract.schema_hash)
             or not contract.allowed_inputs <= live_inputs
             or not live_required <= contract.required_inputs
         ):

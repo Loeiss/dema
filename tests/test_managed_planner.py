@@ -82,6 +82,8 @@ def test_prompt_distinguishes_safe_table_keys_from_provider_paths():
     assert "Google Sheets" in prompt
     assert "n'est PAS un mini-logiciel Fluxo" in prompt
     assert "tableau de bord Fluxo" in prompt
+    assert "schedule de polling" in prompt
+    assert "n'invente jamais un événement provider" in prompt
 
 
 def test_prompt_rejects_validated_capability_missing_from_catalog():

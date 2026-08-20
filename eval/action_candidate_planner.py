@@ -41,6 +41,16 @@ _DISCOVERY_NOISE = frozenset({
 })
 _IDENTIFIER_MARKERS = frozenset({"id", "gid", "uuid", "key"})
 _DISCOVERY_ACTION_RE = re.compile(r"(?:^|_)(?:find|get|list|search|browse|enumerate)(?:_|$)", re.I)
+_AMBIGUOUS_SINGLE_WORD_APPS = frozenset({
+    # Provider registries contain a handful of brands whose slug is also a
+    # common business word.  Treating any occurrence as an explicit app makes
+    # requests such as "router par segment" depend on the Segment product.
+    "segment", "line", "set", "limit", "wait", "sort", "merge", "medium",
+})
+_INTEGRATION_CONTEXT = frozenset({
+    "app", "application", "connecte", "connecter", "connexion", "dans",
+    "depuis", "integration", "intégration", "sur", "via", "with",
+})
 
 
 class CandidateCatalogError(ValueError):
@@ -84,6 +94,18 @@ def _tokens(value: Any) -> frozenset[str]:
         "ajoute": {"add", "create"}, "ajouter": {"add", "create"},
         "cree": {"create"}, "creer": {"create"}, "modifie": {"update"},
         "modifier": {"update"}, "email": {"mail", "message"},
+        "lance": {"run", "start", "execute"},
+        "lancer": {"run", "start", "execute"},
+        "execute": {"execute", "run"}, "executer": {"execute", "run"},
+        "acteur": {"actor"}, "acteurs": {"actors"},
+        "declenche": {"trigger", "start"}, "declencher": {"trigger", "start"},
+        "enregistre": {"save", "store", "upload"},
+        "enregistrer": {"save", "store", "upload"},
+        "synchronise": {"sync"}, "synchroniser": {"sync"},
+        "publie": {"publish", "post"}, "publier": {"publish", "post"},
+        "supprime": {"delete", "remove"}, "supprimer": {"delete", "remove"},
+        "archive": {"archive"}, "archiver": {"archive"},
+        "annule": {"cancel"}, "annuler": {"cancel"},
         "courriel": {"email", "mail", "message"},
         # Provider registries overwhelmingly describe actions in English. Keep
         # this mapping semantic and bounded so French customer requests retrieve
@@ -96,10 +118,44 @@ def _tokens(value: Any) -> frozenset[str]:
         "projet": {"project"}, "projets": {"projects"},
         "prospect": {"lead"}, "prospects": {"leads"},
         "retard": {"overdue", "due"}, "echec": {"failed", "failure"},
+        "transcrit": {"transcribe", "transcription"},
+        "transcrire": {"transcribe", "transcription"},
+        "transcription": {"transcribe", "speech", "audio"},
+        "audio": {"audio", "speech", "transcribe"},
+        "ocr": {"ocr", "extract", "document"},
+        "document": {"document", "file", "extract", "ocr"},
+        "documents": {"documents", "files", "extract", "ocr"},
+        "extraire": {"extract", "parse"}, "extrait": {"extract", "parse"},
+        "contenu": {"content", "generate"}, "genere": {"generate", "create"},
+        "generer": {"generate", "create"}, "video": {"video", "media"},
+        "image": {"image", "media"}, "images": {"images", "media"},
+        "web": {"web", "url", "fetch", "scrape"},
+        "page": {"page", "url", "fetch"}, "pages": {"pages", "url", "fetch"},
+        "embedding": {"embedding", "vector"},
+        "embeddings": {"embeddings", "vectors"},
+        "vecteur": {"vector", "embedding"}, "vecteurs": {"vectors", "embeddings"},
+        "sora": {"openai", "video", "generate"},
+        "feuille": {"sheet", "spreadsheet"}, "feuilles": {"sheets", "spreadsheets"},
+        "ligne": {"row", "line"}, "lignes": {"rows", "lines"},
+        "ecriture": {"write", "append", "update"},
+        "journalisation": {"log", "append"},
+        "connaissance": {"knowledge"}, "connaissances": {"knowledge"},
+        "politique": {"policy"},
+        "stockage": {"store", "upsert", "index"},
+        "stocker": {"store", "upsert", "index"},
+        "indexe": {"index", "upsert"}, "indexer": {"index", "upsert"},
+        "vectorielle": {"vector"}, "vectorielles": {"vectors"},
     }
     for token in tuple(tokens):
         tokens.update(translations.get(token, ()))
     return frozenset(tokens)
+
+
+def _literal_tokens(value: Any) -> frozenset[str]:
+    """Tokenize provider metadata without expanding customer-language aliases."""
+    normalized = unicodedata.normalize("NFKD", str(value or "").lower())
+    normalized = "".join(char for char in normalized if not unicodedata.combining(char))
+    return frozenset(_TOKEN.findall(normalized))
 
 
 @dataclass(frozen=True)
@@ -118,6 +174,8 @@ class CandidateAction:
     required_inputs: tuple[str, ...]
     summary: str = ""
     upstream_n8n_supported: bool = False
+    schema_hash: str = ""
+    credential_routes: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(cls, row: Mapping[str, Any]) -> "CandidateAction":
@@ -144,6 +202,9 @@ class CandidateAction:
         summary = " ".join(str(
             row.get("summary") or row.get("description") or name
         ).split())[:500]
+        schema_hash = str(row.get("schema_hash") or "").lower()
+        if schema_hash and not re.fullmatch(r"[0-9a-f]{64}", schema_hash):
+            raise CandidateCatalogError("empreinte de schéma candidate invalide")
         return cls(
             provider=provider, app=app, action=action, version=version, name=name,
             effect=effect, status=status,
@@ -155,6 +216,14 @@ class CandidateAction:
             upstream_n8n_supported=(
                 isinstance(row.get("n8n_reference"), Mapping)
                 and row["n8n_reference"].get("matched") is True
+            ),
+            schema_hash=schema_hash,
+            credential_routes=tuple(dict.fromkeys(
+                str(value)[:80] for value in (row.get("credential_routes") or ())
+                if _SAFE.fullmatch(str(value))
+            )) or (
+                ("composio_managed_oauth",) if row.get("managed_auth_available") is True
+                else ("customer_auth_setup",)
             ),
         )
 
@@ -177,6 +246,24 @@ class CandidateAction:
             and self.managed_auth_available
         )
 
+    @property
+    def synthetic_sandbox_eligible(self) -> bool:
+        """Whether an exact action can be modeled without tenant credentials."""
+        return (
+            self.provider == "composio"
+            and self.effect in {"read", "write", "destructive"}
+            and bool(self.schema_hash)
+        )
+
+    @property
+    def connection_route(self) -> str:
+        """Return a secret-free account setup state, never execution authority."""
+        if self.managed_auth_available or "composio_managed_oauth" in self.credential_routes:
+            return "managed_oauth"
+        if any(value.startswith("hosted_") for value in self.credential_routes):
+            return "hosted_customer_credentials"
+        return "customer_auth_configuration_required"
+
     def prompt_dict(self) -> dict[str, Any]:
         """Return only bounded metadata useful to the planner."""
         return {
@@ -186,8 +273,10 @@ class CandidateAction:
             "required_inputs": list(self.required_inputs),
             "preflight": (
                 "automatic_real_read" if self.automatic_read_preflight_eligible
-                else "controlled_effect_or_mapping_required"
+                else "synthetic_sandbox" if self.synthetic_sandbox_eligible
+                else "effect_classification_required"
             ),
+            "connection": self.connection_route,
             "upstream_reference": (
                 "n8n_official" if self.upstream_n8n_supported else "provider_schema"
             ),
@@ -205,6 +294,11 @@ class CandidateActionCatalog:
         self._by_key = {row.key: row for row in rows}
         self._tokens = {
             row.key: _tokens(
+                f"{row.app} {row.action} {row.name} {row.summary}"
+            ) for row in rows
+        }
+        self._literal_tokens = {
+            row.key: _literal_tokens(
                 f"{row.app} {row.action} {row.name} {row.summary}"
             ) for row in rows
         }
@@ -248,6 +342,8 @@ class CandidateActionCatalog:
             str(value).lower() for value in extra_apps if str(value).strip()
         }
         windows = self._request_windows(f"{request} {answers}")
+        if "gohighlevel" in windows:
+            windows = frozenset((*windows, "highlevel"))
         by_compact: dict[str, str] = {}
         # Prefer the server contract spelling when two provider slugs differ only
         # by separators (``google_sheets`` / ``googlesheets``).
@@ -257,9 +353,31 @@ class CandidateActionCatalog:
             value = str(app).lower()
             if value:
                 by_compact[self._compact(value)] = value
+        raw_text = str(f"{request} {answers}")
+        normalized_words = re.findall(
+            r"[a-z0-9]+", unicodedata.normalize("NFKD", raw_text.lower()),
+        )
+
+        def explicit_ambiguous_reference(compact: str) -> bool:
+            if compact not in _AMBIGUOUS_SINGLE_WORD_APPS:
+                return True
+            # A brand-like capitalisation ("Segment") or a nearby integration
+            # phrase ("via segment", "dans l'application Segment") is explicit.
+            if re.search(rf"(?<![A-Za-z0-9]){re.escape(compact.title())}(?![A-Za-z0-9])", raw_text):
+                return True
+            for index, word in enumerate(normalized_words):
+                if word != compact:
+                    continue
+                nearby = set(normalized_words[max(0, index - 3):index + 4])
+                if nearby & _INTEGRATION_CONTEXT:
+                    return True
+            return False
+
         return frozenset(
             app for compact, app in by_compact.items()
-            if len(compact) >= 3 and (
+            if len(compact) >= 3
+            and explicit_ambiguous_reference(compact)
+            and (
                 compact in windows
                 # Provider slugs are often plural (``googlesheets``) while a
                 # customer naturally writes the singular (``Google Sheet``).
@@ -333,6 +451,38 @@ class CandidateActionCatalog:
         score -= len(action_tokens & _DISCOVERY_NOISE) * 15
         return max(0, score)
 
+    def _capability_score(self, row: CandidateAction, query: frozenset[str]) -> int:
+        """Boost exact long-tail capability verbs over coincidental nouns."""
+        action = _literal_tokens(row.action)
+        score = 0
+        profiles = (
+            ({"transcribe", "transcription", "speech", "audio"},
+             {"transcribe", "transcription", "speech"}),
+            ({"ocr", "document", "extract"}, {"ocr", "extract", "parse"}),
+            ({"web", "url", "fetch", "scrape"},
+             {"scrape", "webpage", "website", "fetch", "content", "extract"}),
+            ({"video", "generate"}, {"video", "generate", "create"}),
+            ({"embedding", "embeddings", "vector", "vectors"},
+             {"embedding", "embeddings", "vector", "vectors", "upsert", "index", "store"}),
+            ({"email", "mail", "message", "send"},
+             {"email", "mail", "message", "send"}),
+            ({"sheet", "sheets", "spreadsheet", "row", "line"},
+             {"append", "update", "upsert", "row", "values"}),
+            ({"pdf", "html", "document", "generate", "convert"},
+             {"pdf", "html", "document", "generate", "convert"}),
+            ({"knowledge", "base", "policy", "documentation"},
+             {"knowledge", "base", "content", "documentation", "search"}),
+        )
+        for intent, verbs in profiles:
+            if len(query & intent) >= 2:
+                score += len(action & verbs) * 45
+                if not action & verbs:
+                    score -= 15
+        if action & {"account", "credential", "status"} \
+                and query & {"ocr", "transcribe", "scrape", "embedding", "generate"}:
+            score -= 25
+        return score
+
     def _discovery_rows(
         self, app: str, query: frozenset[str], *, resources: frozenset[str] = frozenset(),
         maximum: int = 4,
@@ -394,6 +544,10 @@ class CandidateActionCatalog:
         except KeyError as exc:
             raise CandidateCatalogError("action candidate inconnue") from exc
 
+    def rows(self) -> tuple[CandidateAction, ...]:
+        """Return the immutable candidate set for offline readiness audits."""
+        return self._rows
+
     def shortlist(self, request: str, answers: str = "", *, limit: int = 60) -> tuple[CandidateAction, ...]:
         """Rank a small lexical shortlist without sending the full registry to an LLM."""
         if not 1 <= limit <= 100:
@@ -404,13 +558,21 @@ class CandidateActionCatalog:
         requested_apps = set(self.requested_apps(request, answers))
         scored = []
         for row in self._rows:
-            if requested_apps and row.app not in requested_apps:
+            capability_score = self._capability_score(row, query)
+            if row.app in requested_apps:
+                capability_score = 0
+            # Explicitly named apps get priority, but they must not exclude a
+            # complementary provider needed for another capability (for
+            # example Gmail in a Calendly + HubSpot request).
+            if requested_apps and row.app not in requested_apps and capability_score <= 0:
                 continue
-            overlap = query & self._tokens[row.key]
+            overlap = query & self._literal_tokens[row.key]
             if not overlap:
                 continue
-            app_tokens = _tokens(row.app)
+            app_tokens = _literal_tokens(row.app)
             score = len(overlap) * 10 + len(query & app_tokens) * 25
+            score += 200 if row.app in requested_apps else 0
+            score += capability_score
             score += 4 if row.managed_auth_available else 0
             score += 3 if row.sandbox_read_eligible else 0
             scored.append((score, row.app in query, row.key, row))
@@ -526,6 +688,29 @@ def automatic_read_preflight_selection(
         ),
     )
     return tuple(candidate for _index, candidate in ranked[:int(maximum)])
+
+
+def automatic_sandbox_preflight_selection(
+    shortlist: Iterable[CandidateAction], managed: ManagedActionCatalog, *,
+    maximum: int = 12,
+) -> tuple[CandidateAction, ...]:
+    """Choose exact candidates that can be prepared without tenant credentials.
+
+    This is planning/certification readiness only. It deliberately includes
+    writes and destructive actions because the synthetic sandbox is isolated;
+    destructive proofs still never grant production execution authority.
+    """
+    if not 1 <= int(maximum) <= 12:
+        raise CandidateCatalogError("limite de sandbox invalide")
+    eligible = [
+        row for row in _unpromoted_candidates(shortlist, managed)
+        if row.synthetic_sandbox_eligible
+    ]
+    ranked = sorted(enumerate(eligible), key=lambda item: (
+        {"read": 0, "write": 1, "destructive": 2}.get(item[1].effect, 3),
+        bool(item[1].required_inputs), item[0],
+    ))
+    return tuple(row for _index, row in ranked[:int(maximum)])
 
 
 def parse_candidate_selection(

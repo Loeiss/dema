@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "sandboxes": [
+    {
+      "sandbox_id": "example-crm-provider-test-v1",
+      "provider": "composio",
+      "app": "example_crm",
+      "environment": "official_sandbox",
+      "actions": [
+        "EXAMPLE_CRM_CREATE_CONTACT",
+        "EXAMPLE_CRM_UPDATE_CONTACT",
+        "EXAMPLE_CRM_DELETE_CONTACT"
+      ],
+      "effects": [
+        "write",
+        "destructive"
+      ],
+      "isolation_verified": true,
+      "production_writes_blocked": true,
+      "fixture_lifecycle": true
+    },
+    {
+      "sandbox_id": "example-crm-behavioral-v1",
+      "provider": "composio",
+      "app": "example_crm",
+      "environment": "synthetic",
+      "actions": [
+        "*"
+      ],
+      "effects": [
+        "read",
+        "write",
+        "destructive"
+      ],
+      "isolation_verified": true,
+      "production_writes_blocked": true,
+      "fixture_lifecycle": true
+    }
+  ]
+}

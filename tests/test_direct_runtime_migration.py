@@ -38,6 +38,118 @@ def test_newly_certified_apps_reach_the_direct_managed_builder() -> None:
     assert unsupported == set()
 
 
+def test_certified_apps_stay_discoverable_when_candidate_catalog_is_absent(
+    monkeypatch,
+) -> None:
+    catalog = ManagedActionCatalog([ManagedActionContract(
+        provider="composio", operation="gmail.send_email", app="gmail",
+        component_key="gmail.send", component_version="1.0.0",
+        provider_action="GMAIL_SEND_EMAIL", provider_version="20260814_00",
+        effect=Effect.WRITE,
+        allowed_inputs=frozenset({"recipient_email", "subject", "body"}),
+        required_inputs=frozenset({"recipient_email", "subject", "body"}),
+    )])
+    monkeypatch.setattr(server, "_managed_action_catalog", lambda: catalog)
+    monkeypatch.setattr(
+        server, "_action_candidate_catalog",
+        lambda: (_ for _ in ()).throw(server.CandidateCatalogError("absent")),
+    )
+
+    apps, unsupported = server._managed_request_apps("Envoie un email avec Gmail")
+
+    assert apps == {"gmail"}
+    assert unsupported == set()
+
+
+def test_candidate_catalog_status_is_secret_free(monkeypatch) -> None:
+    monkeypatch.setattr(
+        server, "_action_candidate_catalog",
+        lambda: (_ for _ in ()).throw(server.CandidateCatalogError("private path")),
+    )
+    assert server._action_candidate_catalog_status() == {
+        "ready": False,
+        "candidate_count": 0,
+        "diagnostic_code": "candidate_catalog_unavailable",
+    }
+
+
+def test_candidate_and_managed_google_slugs_share_one_connection_bucket() -> None:
+    assert server._canonical_managed_app("googlesheets") == "google_sheets"
+    assert server._canonical_managed_app("google_sheets") == "google_sheets"
+    assert server._canonical_managed_app("google_drive") == "googledrive"
+
+
+def test_job_status_contract_exposes_capability_diagnostics() -> None:
+    required = {
+        "managed_stage", "candidate_catalog_ready", "capability_diagnostic_code",
+        "required_apps", "certified_operations", "candidate_actions",
+        "missing_capabilities", "missing_connections", "managed_failure_category",
+    }
+    assert required <= set(server._JOB_STATUS_FIELDS)
+
+
+def test_explicit_site_webhook_is_bound_to_certified_fluxo_trigger() -> None:
+    payload = {
+        "applicable": True, "name": "Lead",
+        "trigger": {"kind": "event", "config": {
+            "provider": "composio", "operation": "webhook.received", "config": {},
+        }},
+        "steps": [], "mini_software": None,
+    }
+    normalized = server._canonicalize_managed_plan_trigger(
+        payload, "Quand le formulaire de mon site envoie un webhook, traite le lead",
+    )
+    assert normalized["trigger"] == {
+        "kind": "event", "config": {
+            "provider": "fluxo", "operation": "fluxo.public_webhook", "config": {},
+        },
+    }
+    assert payload["trigger"]["config"]["provider"] == "composio"
+
+
+def test_synthetic_webhook_lead_family_uses_only_certified_writes(monkeypatch) -> None:
+    catalog = ManagedActionCatalog([
+        ManagedActionContract(
+            provider="composio", operation="google_sheets.append_values",
+            app="google_sheets", component_key="sheets.append",
+            component_version="1.0.0", provider_action="SHEETS_APPEND",
+            provider_version="20260814_00", effect=Effect.WRITE,
+            allowed_inputs=frozenset({
+                "spreadsheetId", "range", "valueInputOption", "values",
+            }),
+            required_inputs=frozenset({
+                "spreadsheetId", "range", "valueInputOption", "values",
+            }), delivery_semantics="idempotent",
+        ),
+        ManagedActionContract(
+            provider="composio", operation="gmail.send_email", app="gmail",
+            component_key="gmail.send", component_version="1.0.0",
+            provider_action="GMAIL_SEND", provider_version="20260814_00",
+            effect=Effect.WRITE,
+            allowed_inputs=frozenset({"recipient_email", "subject", "body"}),
+            required_inputs=frozenset({"recipient_email", "subject", "body"}),
+            delivery_semantics="at_most_once",
+        ),
+    ])
+    monkeypatch.setattr(server, "_managed_action_catalog", lambda: catalog)
+    result = server._deterministic_synthetic_webhook_lead_plan(
+        "composio", ("google_sheets.append_values", "gmail.send_email"),
+        "benchmark-lead", request_text=(
+            "Quand le formulaire de mon site envoie un webhook, ajoute une ligne "
+            "dans mon Google Sheet « Leads 2026 » et envoie un email Gmail à "
+            "test@example.invalid."
+        ),
+    )
+    assert result is not None
+    payload, prepared = result
+    assert [step.operation for step in prepared.logical.steps] == [
+        "google_sheets.append_values", "gmail.send_email",
+    ]
+    assert prepared.trigger.config["operation"] == "fluxo.public_webhook"
+    assert payload["steps"][0]["inputs"]["spreadsheetId"].startswith("benchmark-")
+    assert payload["steps"][1]["inputs"]["recipient_email"] == "test@example.invalid"
+
+
 def test_certified_simple_read_assembles_without_another_model_call(monkeypatch) -> None:
     catalog = ManagedActionCatalog([ManagedActionContract(
         provider="composio", operation="linear.list_issues", app="linear",
@@ -250,6 +362,51 @@ def test_complex_crm_companions_accept_imperative_singular_sheet_wording() -> No
     assert set(selected["certified_operations"]) >= {
         "google_sheets.get_values", "google_sheets.upsert_rows",
     }
+
+
+def test_contact_form_path_prefers_global_send_and_append_contracts(monkeypatch) -> None:
+    catalog = ManagedActionCatalog([
+        ManagedActionContract(
+            provider="composio", operation="gmail.send_email", app="gmail",
+            component_key="gmail.send_email", component_version="1.0.0",
+            provider_action="GMAIL_SEND_EMAIL", provider_version="20260820_00",
+            effect=Effect.WRITE, allowed_inputs=frozenset({"to", "subject", "body"}),
+            required_inputs=frozenset({"to", "subject", "body"}),
+            delivery_semantics="at_most_once",
+        ),
+        ManagedActionContract(
+            provider="composio", operation="google_sheets.append_values",
+            app="google_sheets", component_key="google_sheets.append_values",
+            component_version="1.0.0", provider_action="GOOGLESHEETS_APPEND_VALUES",
+            provider_version="20260820_00", effect=Effect.WRITE,
+            allowed_inputs=frozenset({"values"}), required_inputs=frozenset({"values"}),
+            delivery_semantics="at_most_once",
+        ),
+    ])
+    monkeypatch.setattr(server, "_managed_action_catalog", lambda: catalog)
+    monkeypatch.setattr(
+        server, "_managed_request_apps",
+        lambda _text: ({"gmail", "google_sheets"}, set()),
+    )
+    draft = CandidateAction(
+        provider="composio", app="gmail", action="GMAIL_SEND_DRAFT",
+        version="20260820_00", name="Send draft", effect="write",
+        status="quarantined_write", sandbox_read_eligible=False,
+        managed_auth_available=True, required_inputs=("to",),
+    )
+    selected = server._complete_managed_capability_selection(
+        "Ajoute une ligne dans mon Google Sheet et envoie un email de bienvenue Gmail.",
+        "composio",
+        {
+            "covered": True, "certified_operations": [],
+            "candidate_actions": (draft,), "internal_capabilities": [],
+            "missing_capabilities": [],
+        },
+    )
+    assert set(selected["certified_operations"]) == {
+        "gmail.send_email", "google_sheets.append_values",
+    }
+    assert selected["candidate_actions"] == ()
 
 
 def test_redundant_cross_app_read_candidate_does_not_block_build() -> None:
@@ -824,7 +981,7 @@ def test_selector_adapts_certification_budget_from_environment(monkeypatch) -> N
     assert maxima == [11, 10, 9, 8]
 
 
-def test_queue_to_real_read_promotion_hot_reload_is_metadata_only(tmp_path, monkeypatch) -> None:
+def test_queue_to_schema_read_promotion_hot_reload_needs_no_customer_data(tmp_path, monkeypatch) -> None:
     inputs = [{"name": "pageSize", "type": "integer", "required": False}]
     outputs = [{"name": "items", "type": "array", "required": True}]
     candidate_path = tmp_path / "candidates.json"
@@ -888,9 +1045,7 @@ def test_queue_to_real_read_promotion_hot_reload_is_metadata_only(tmp_path, monk
     )
     assert result["attempted"] == 1 and result["certified"] == 1
     assert result["pending"][0]["state"] == "certified_read"
-    assert calls == [(
-        "workspace-a", "asana.list_tasks", "opaque-account", {"pageSize": 1},
-    )]
+    assert calls == []
     assert server._managed_action_catalog().require_operation(
         "composio", "asana.list_tasks",
     ).provider_action == "ASANA_LIST_TASKS"

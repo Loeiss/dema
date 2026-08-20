@@ -42,17 +42,27 @@ MAX_CANDIDATES = 50_000
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,240}$")
 _DESTRUCTIVE = {
     "archive", "cancel", "clear", "close", "delete", "disable", "disconnect",
-    "drop", "erase", "expel", "purge", "remove", "revoke", "terminate", "trash",
+    "deactivate", "destroy", "drop", "erase", "expel", "invalidate", "lock",
+    "purge", "remove", "reset", "revoke", "stop", "suspend", "terminate", "trash",
+    "unregister", "unlink", "unsubscribe", "wipe",
 }
 _WRITE = {
-    "add", "append", "assign", "attach", "comment", "compose", "create", "edit",
-    "enable", "invite", "mark", "merge", "move", "post", "publish", "react",
-    "reply", "send", "set", "share", "submit", "unarchive", "update", "upload",
-    "upsert", "write",
+    "add", "append", "approve", "assign", "attach", "authenticate", "change",
+    "clone", "comment", "complete", "compose", "copy", "create", "edit", "enable",
+    "execute", "generate", "import", "initialize", "insert", "invite", "issue", "link",
+    "manage", "mark", "merge", "move", "patch", "post", "publish", "put", "react",
+    "open", "register", "replace", "reply", "restore", "run", "save", "send", "set", "share",
+    "sign", "start", "submit", "sync", "test", "toggle", "track", "transfer", "trigger",
+    "unarchive", "unlock", "update", "upload", "upsert", "write",
 }
 _READ = {
-    "check", "count", "download", "fetch", "find", "get", "inspect", "list",
-    "lookup", "query", "read", "retrieve", "search", "verify", "view",
+    "analyze", "calculate", "capture", "check", "convert", "count", "decode", "detect",
+    "download", "encode", "estimate", "evaluate", "export", "extract", "fetch", "find",
+    "autocomplete", "availability", "content", "detail", "details", "format", "geocode",
+    "get", "growth", "hash", "history", "inspect", "list", "lookup", "metadata", "ocr",
+    "parse", "preview", "query", "read", "render", "report", "reputation", "resolve",
+    "retrieve", "scan", "scrape", "screenshot", "search", "status", "summarize",
+    "summary", "transcribe", "translate", "validate", "verify", "view",
 }
 _BROAD_SCOPE = re.compile(r"(?i)(?:write|modify|manage|full|send|compose|admin)")
 
@@ -317,6 +327,7 @@ def build_snapshot(
     toolkit_rows = source.toolkits()
     toolkit_versions: dict[str, str] = {}
     toolkit_managed_auth: dict[str, bool] = {}
+    toolkit_credential_routes: dict[str, tuple[str, ...]] = {}
     for row in toolkit_rows:
         slug = str(row.get("slug") or "").lower()
         meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
@@ -325,6 +336,30 @@ def build_snapshot(
         if _SAFE_ID.fullmatch(slug):
             toolkit_versions[slug] = version
             toolkit_managed_auth[slug] = bool(schemes)
+            advertised = {
+                str(value).strip().upper().replace("-", "_")
+                for value in (row.get("auth_schemes") or ())
+                if str(value).strip()
+            }
+            managed = {
+                str(value).strip().upper().replace("-", "_")
+                for value in schemes if str(value).strip()
+            }
+            routes: list[str] = []
+            if managed & {"OAUTH1", "OAUTH2", "OAUTH_2", "DCR_OAUTH"}:
+                routes.append("composio_managed_oauth")
+            if advertised & {"API_KEY", "APIKEY"}:
+                routes.append("hosted_api_key")
+            if advertised & {"BEARER", "BEARER_TOKEN"}:
+                routes.append("hosted_bearer")
+            if "BASIC" in advertised:
+                routes.append("hosted_basic")
+            if advertised & {"OAUTH1", "OAUTH2", "OAUTH_2", "DCR_OAUTH"} \
+                    and not managed:
+                routes.append("customer_oauth_setup")
+            toolkit_credential_routes[slug] = tuple(dict.fromkeys(routes)) or (
+                "customer_auth_setup",
+            )
 
     contract_by_action = _contract_index(certified)
     candidates: list[dict[str, Any]] = []
@@ -374,6 +409,12 @@ def build_snapshot(
             "sandbox_read_eligible": status in {"certified", "read_sandbox_candidate"},
             "operation": operation,
             "managed_auth_available": toolkit_managed_auth.get(app, False),
+            # Authentication readiness is independent from action/schema
+            # readiness. These values describe how a future tenant account can
+            # be connected; they are never execution authority or credentials.
+            "credential_routes": list(toolkit_credential_routes.get(
+                app, ("customer_auth_setup",),
+            )),
             "inputs": inputs,
             "outputs": outputs,
             "scopes": scopes,

@@ -8,6 +8,7 @@ into one evidence snapshot before another paid campaign is launched.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 from collections import Counter
 import json
 import pathlib
@@ -84,8 +85,19 @@ def repair_router_stats(repair_rows: list[dict[str, Any]],
 
 def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS,
                    data_dir: str | pathlib.Path | None = None) -> dict[str, Any]:
-    """Assemble the current evidence without spending API credits."""
-    from coverage import analyze
+    """Assemble the current evidence without spending API credits.
+
+    ``coverage`` is also the name of the common pytest coverage package.  Load
+    Fluxo's diagnostic module by path so a pre-imported third-party package can
+    never shadow ``eval/coverage.py`` during tests or operator runs.
+    """
+    coverage_spec = importlib.util.spec_from_file_location(
+        "fluxo_eval_coverage", HERE / "coverage.py"
+    )
+    if coverage_spec is None or coverage_spec.loader is None:
+        raise RuntimeError("module de couverture Fluxo introuvable")
+    fluxo_coverage = importlib.util.module_from_spec(coverage_spec)
+    coverage_spec.loader.exec_module(fluxo_coverage)
     from family_benchmark import load_cases
 
     cases = load_cases()
@@ -95,7 +107,7 @@ def build_snapshot(dev_results: pathlib.Path = DEFAULT_DEV_RESULTS,
     outcomes = Counter(str(row.get("client") or "inconnu") for row in dev_rows)
     evaluated = {str(row.get("id")) for row in dev_rows if row.get("id")}
 
-    failure_map = analyze()
+    failure_map = fluxo_coverage.analyze()
     top_failures = failure_map.get("classes") or []
     selected_data_dir = resolve_data_dir(data_dir)
     repair_rows = load_jsonl(telemetry_path("repair_pairs.jsonl", selected_data_dir))

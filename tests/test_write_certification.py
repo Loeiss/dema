@@ -11,7 +11,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "site"))
 from action_certification_store import ActionCertificationStore  # noqa: E402
 from eval.action_candidate_planner import AUTHORITY
 from eval.action_catalog_sync import _schema_hash
-from eval.write_certification import WriteCertificationError, certify_write
+from eval.certification_sandbox import (BehavioralSandboxSession,
+                                        CertificationSandboxRegistry)
+from eval.write_certification import (WriteCertificationError,
+                                      certify_sandboxed_action,
+                                      certify_schema_bound_write, certify_write)
+from eval.managed_action_catalog import ManagedActionCatalog
 
 
 def _paths(tmp_path):
@@ -108,3 +113,94 @@ def test_write_certification_refuses_non_disposable_or_wrong_destination(tmp_pat
             delivery_semantics="at_most_once", candidates_path=candidates,
             managed_path=managed, provider_factory=lambda _catalog: None,
         )
+
+
+def test_schema_bound_write_is_globally_prepared_without_external_effect(tmp_path):
+    candidates, managed, inputs, outputs = _paths(tmp_path)
+
+    class Provider:
+        def __init__(self, _catalog):
+            pass
+
+        def inspect_candidate_action(self, app, action, version, *, expected_effect):
+            return {
+                "app": app, "action": action, "version": version,
+                "effect": expected_effect, "inputs": inputs, "outputs": outputs,
+                "schema_hash": _schema_hash(inputs, outputs),
+            }
+
+        def execute_action(self, *args, **kwargs):  # pragma: no cover - safety tripwire
+            raise AssertionError("schema certification must not execute the write")
+
+    store = ActionCertificationStore({
+        "FLUXO_ACTION_CERTIFICATION_DB": str(tmp_path / "queue.sqlite3"),
+    })
+    from eval.action_candidate_planner import CandidateActionCatalog
+    candidate = CandidateActionCatalog.from_file(candidates).require(
+        "composio:slack:SLACK_SEND_MESSAGE@20260814_00"
+    )
+    store.enqueue("workspace-a", [candidate])
+    result = certify_schema_bound_write(
+        candidate_id=candidate.key, candidates_path=candidates,
+        managed_path=managed, provider_factory=Provider,
+        certification_store=store,
+    )
+    assert result["proof"] == "schema_bound"
+    contract = ManagedActionCatalog.from_file(managed).require_operation(
+        "composio", "slack.send_message",
+    )
+    assert contract.delivery_semantics == "at_most_once"
+    assert contract.schema_hash == _schema_hash(inputs, outputs)
+    proof = store.global_proof(candidate)
+    assert proof["state"] == "schema_bound_write"
+    assert proof["replay_verified"] == 0
+    assert proof["proof_environment"] == "schema_only"
+
+
+def test_destructive_action_is_observed_in_behavioral_sandbox_but_not_authorized(tmp_path):
+    candidates, managed, inputs, outputs = _paths(tmp_path)
+    payload = json.loads(candidates.read_text())
+    row = payload["candidates"][0]
+    row.update({
+        "action": "SLACK_DELETE_FIXTURE", "name": "Delete fixture",
+        "effect": "destructive", "status": "destructive_candidate",
+        "inputs": [{"name": "channel", "type": "string", "required": True}],
+    })
+    row["schema_hash"] = _schema_hash(row["inputs"], outputs)
+    candidates.write_text(json.dumps(payload))
+    candidates.chmod(0o600)
+    candidate_id = "composio:slack:SLACK_DELETE_FIXTURE@20260814_00"
+    registry = CertificationSandboxRegistry.from_mapping({
+        "schema_version": "1.0", "sandboxes": [{
+            "sandbox_id": "slack-behavioral-v1", "provider": "composio",
+            "app": "slack", "environment": "synthetic", "actions": ["*"],
+            "effects": ["destructive"], "isolation_verified": True,
+            "production_writes_blocked": True, "fixture_lifecycle": True,
+        }],
+    })
+
+    def factory(route, candidate):
+        return BehavioralSandboxSession(
+            route, candidate,
+            spec={
+                "schema_hash": row["schema_hash"], "operation": "delete",
+                "collection": "channels", "id_input": "channel",
+            },
+            initial_state={"channels": [{"id": "keep", "value": "untouched"}]},
+        )
+
+    store = ActionCertificationStore({
+        "FLUXO_ACTION_CERTIFICATION_DB": str(tmp_path / "queue.sqlite3"),
+    })
+    from eval.action_candidate_planner import CandidateActionCatalog
+    candidate = CandidateActionCatalog.from_file(candidates).require(candidate_id)
+    store.enqueue("workspace-a", [candidate])
+    result = certify_sandboxed_action(
+        candidate_id=candidate_id, candidates_path=candidates, managed_path=managed,
+        sandbox_registry=registry, sandbox_session_factory=factory,
+        certification_store=store,
+    )
+    assert result["proof_environment"] == "synthetic"
+    assert result["execution_authority"] is False
+    assert ManagedActionCatalog.from_file(managed).contracts() == ()
+    assert store.global_proof(candidate)["state"] == "sandbox_verified_destructive"

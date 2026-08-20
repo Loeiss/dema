@@ -1,0 +1,215 @@
+{
+  "claim_reason": "Code completeness is not outcome evidence. Paid baseline, unseen-app holdout, verifier/router shadow gates and external blind reliability evidence remain required.",
+  "codex_review_required": true,
+  "empirical_validation_complete": false,
+  "generated_at": "2026-08-17T19:31:08.466195+00:00",
+  "global_97_98_claim_allowed": false,
+  "implementation_complete": true,
+  "phases": [
+    {
+      "empirical_gate": "normalized baseline with terminal outcomes, UNKNOWN inspected, dev/holdout sealed",
+      "empirical_gate_passed": false,
+      "files": [
+        {
+          "path": "eval/reliability_taxonomy.py",
+          "sha256": "sha256:ca11c6d4cb9ab2774aab32425e7359cafe0a4631d54ed0a4397e81a9a32a4683"
+        },
+        {
+          "path": "eval/reliability_benchmark.py",
+          "sha256": "sha256:11bde882778d89ca7f29be4059fa93f9918d7faa8a68d398eb290dd0a20320fb"
+        }
+      ],
+      "id": "P0_RELIABILITY",
+      "implementation_complete": true,
+      "missing_files": [],
+      "missing_tests": [],
+      "mode": "diagnostic",
+      "tests": [
+        {
+          "path": "tests/test_reliability_taxonomy.py",
+          "sha256": "sha256:d421656c313f0d27d759bbcc5c5594eb9cbe32e9b4e3dc0854dcfdb46b3536b7"
+        },
+        {
+          "path": "tests/test_reliability_benchmark.py",
+          "sha256": "sha256:d13fe51a3ba3174f33b28ea607470c37c2a44157c08b1ee26788f544a24fb43b"
+        }
+      ],
+      "title": "Reliability Benchmark v1 + failure taxonomy"
+    },
+    {
+      "empirical_gate": "frozen pilot rerun with real provider spend and interpretable rows",
+      "empirical_gate_passed": false,
+      "files": [
+        {
+          "path": "eval/benchmark_session.py",
+          "sha256": "sha256:9eb3be96892a67cb617c74214a2cb9e6f41f9b46bbfab5bb79d9c2328f84b98a"
+        },
+        {
+          "path": "eval/campaign.py",
+          "sha256": "sha256:e0cf4483cb09be399b1c2564e545a808b104ac30f1225384dd63a3e04a2bb053"
+        },
+        {
+          "path": "tools/fluxo_dev.py",
+          "sha256": "sha256:73337fc84bfe530244a345c2503774598895517e55fc7aec34c390a082603b15"
+        },
+        {
+          "path": "fluxo-dev",
+          "sha256": "sha256:3299f643709128581cd92d02280e4c6695f2810880f1c66a90b1c58a5347014d"
+        }
+      ],
+      "id": "P0_PAID_BASELINE",
+      "implementation_complete": true,
+      "missing_files": [],
+      "missing_tests": [],
+      "mode": "operator_only",
+      "tests": [
+        {
+          "path": "tests/test_benchmark_session.py",
+          "sha256": "sha256:e0e541d701b9e534dba7eded1a01417e37b46cfdd8dbdee3a25d864452f1d9e5"
+        },
+        {
+          "path": "tests/test_campaign_auth.py",
+          "sha256": "sha256:b1d0dc43d1ebafe7f8d03ad27cb8d42262487d09918e9e48c3e24e5851719033"
+        },
+        {
+          "path": "tests/test_fluxo_dev.py",
+          "sha256": "sha256:bb71b75de7f9d6924eb1a3ae8d6fac35c5174938347cccb46230b3cf1b9ea67f"
+        }
+      ],
+      "title": "Authenticated budget-controlled paid baseline"
+    },
+    {
+      "empirical_gate": "private unseen pool committed before failures are inspected; generic fixes only",
+      "empirical_gate_passed": false,
+      "files": [
+        {
+          "path": "eval/unseen_app_benchmark.py",
+          "sha256": "sha256:02c4c51c9a4607935bfee580e67e3a6ebf2b9f3e257e776cf037ca41fb5ebe3f"
+        }
+      ],
+      "id": "P1_UNSEEN_APPS",
+      "implementation_complete": true,
+      "missing_files": [],
+      "missing_tests": [],
+      "mode": "diagnostic_private_holdout",
+      "tests": [
+        {
+          "path": "tests/test_unseen_app_benchmark.py",
+          "sha256": "sha256:0342bdfbc66a1e2cfe3189a54c73a07d9021c672043cd6e70814cc16642a2fa8"
+        }
+      ],
+      "title": "Leak-resistant unseen-app generalization benchmark"
+    },
+    {
+      "empirical_gate": "independent labels, disjoint calibration/evaluation, calibration + false-ready gate",
+      "empirical_gate_passed": false,
+      "files": [
+        {
+          "path": "eval/ml_core.py",
+          "sha256": "sha256:3430273c271895145efca0379d906cb8804a23cd470694d4852777ec3320cfbc"
+        },
+        {
+          "path": "eval/client_ready_verifier.py",
+          "sha256": "sha256:0bba60fd4518bb551178a7e79e4dba2a4fd11c7f9e1554090db71084f8ea151a"
+        }
+      ],
+      "id": "P2_VERIFIER",
+      "implementation_complete": true,
+      "missing_files": [],
+      "missing_tests": [],
+      "mode": "shadow_first",
+      "tests": [
+        {
+          "path": "tests/test_ml_core_reliability.py",
+          "sha256": "sha256:41c1d3d6b632c0fbe6f402c6b1951c8d809f90adbb696f5eb48cb2b501df73a2"
+        },
+        {
+          "path": "tests/test_client_ready_verifier.py",
+          "sha256": "sha256:6acbcccfd5f175dc3865a58c13d9838d1e8ca5646469c25482bc820e88131f99"
+        }
+      ],
+      "title": "Calibrated client-ready verifier"
+    },
+    {
+      "empirical_gate": "regret <= heuristic on independent client-ready-comparable validation cases",
+      "empirical_gate_passed": false,
+      "files": [
+        {
+          "path": "eval/ml_core.py",
+          "sha256": "sha256:3430273c271895145efca0379d906cb8804a23cd470694d4852777ec3320cfbc"
+        },
+        {
+          "path": "eval/learned_routing.py",
+          "sha256": "sha256:dda54bfb84f46e4ba7a36a74b9ea3864298e964e54c3463bda72b7688ea1e733"
+        },
+        {
+          "path": "eval/model_routing.py",
+          "sha256": "sha256:7da105ffaf99f7f1df0043a3dcc07dc04ff3172b5a42109af7dee9a87fd203e3"
+        }
+      ],
+      "id": "P2_LEARNED_ROUTING",
+      "implementation_complete": true,
+      "missing_files": [],
+      "missing_tests": [],
+      "mode": "shadow_first_deterministic_fallback",
+      "tests": [
+        {
+          "path": "tests/test_learned_routing.py",
+          "sha256": "sha256:9f2bb561f00c6015690ae4bb12e6223e684d42221a1689a189a1ac5ee9b7e4a3"
+        },
+        {
+          "path": "tests/test_model_routing.py",
+          "sha256": "sha256:0242b3a760dbc9b45dbd6b7d02b2ed67162716d0ed73e782f4331188f897afb6"
+        }
+      ],
+      "title": "Cost-aware learned routing"
+    },
+    {
+      "empirical_gate": "validated teacher artifacts improve dev and confirm on holdout vs random sampling",
+      "empirical_gate_passed": false,
+      "files": [
+        {
+          "path": "eval/active_learning.py",
+          "sha256": "sha256:ffc9bef388d6671125dfb65b0a2289af8580781495e0e536450fd8c1dc79533e"
+        }
+      ],
+      "id": "P2_ACTIVE_LEARNING",
+      "implementation_complete": true,
+      "missing_files": [],
+      "missing_tests": [],
+      "mode": "offline_selection",
+      "tests": [
+        {
+          "path": "tests/test_active_learning.py",
+          "sha256": "sha256:5a568c6d32d6eee02344ea1f8a767aab457e988f0bdac1e14f5e17e9868fc5a5"
+        }
+      ],
+      "title": "Budgeted frontier active learning"
+    },
+    {
+      "empirical_gate": "license-reviewed student matches quality gate on held-out split at lower cost/latency",
+      "empirical_gate_passed": false,
+      "files": [
+        {
+          "path": "eval/distillation_pilot.py",
+          "sha256": "sha256:29bf3a81a78254f8934fc99a8b3af93c66b8b317bac3afd4a7806fd4c06d7c6b"
+        }
+      ],
+      "id": "P3_DISTILLATION",
+      "implementation_complete": true,
+      "missing_files": [],
+      "missing_tests": [],
+      "mode": "dataset_and_shadow_gate_only",
+      "tests": [
+        {
+          "path": "tests/test_distillation_pilot.py",
+          "sha256": "sha256:840964b02fda9b22d80b32c041f8836ee13c78226d5dd4bb4cd679f084068535"
+        }
+      ],
+      "title": "Narrow validated distillation pilot"
+    }
+  ],
+  "production_authority_changed": false,
+  "program_version": "reliability-program-v1",
+  "schema_version": 1
+}

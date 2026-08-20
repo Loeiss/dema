@@ -21,6 +21,7 @@ data/managed_connected_apps_benchmark_report*.json
 # Catalogue fournisseur re-téléchargeable. Il contient uniquement des métadonnées
 # publiques, mais reste un état opérateur volumineux et non une autorité Git.
 data/managed_action_candidates.json
+data/managed_action_candidates_v2.json
 data/managed_action_catalog_sync_report.json
 data/planner_candidate_benchmark_report.json
 data/planner_candidate_benchmark_report_*.json
@@ -28,6 +29,8 @@ data/planner_composition_benchmark_report.json
 data/planner_table_output_report.json
 data/composio_certification_fixture.json
 data/action_certification_fixture.json
+data/certification_sandboxes.local.json
+data/certification_sandbox_scenarios.local.json
 data/vertical_acceptance_fixture.json
 data/managed_hidden_holdout.jsonl
 data/managed_hidden_holdout_results.jsonl
@@ -61,3 +64,18 @@ eval/results/*.pid
 # caches et miroirs publics re-téléchargeables (pas des sources du projet)
 sandbox_server/.cache/
 data/docs/
+# Reliability / ML operator state: private or reproducible local artifacts.
+data/fluxo_benchmark_session.cookie
+data/*.cookie
+data/unseen_app_holdout*.local.json
+data/client_ready_verifier*.local.json
+data/learned_router*.local.json
+data/active_learning*.local.json
+data/distillation*.local.json
+data/distillation*.local.jsonl
+# États de reprise d'une campagne : utiles localement, mais non nécessaires pour
+# reproduire les résultats JSONL figés.
+eval/results/*_state.json
+eval/results/*_state_progress.json
+# Snapshot opérateur régénéré après chaque commit de référence.
+data/reliability_holdout_candidate_freeze_*.json

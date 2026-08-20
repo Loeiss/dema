@@ -30,6 +30,7 @@ _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,180}$")
 _VERSION = re.compile(r"^(?:\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?|\d{8}_\d{2})$")
 _PROVIDERS = {"composio", "oomol", "pipedream"}
 _DELIVERY_SEMANTICS = {"none", "idempotent", "at_most_once"}
+_SCHEMA_HASH = re.compile(r"^[0-9a-f]{64}$")
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class ManagedActionContract:
     idempotent: bool = False
     delivery_semantics: str = "none"
     semantic_contract: Mapping[str, Any] | None = None
+    schema_hash: str = ""
 
     def __post_init__(self) -> None:
         provider = str(self.provider).lower()
@@ -85,6 +87,10 @@ class ManagedActionContract:
         if self.effect is not Effect.WRITE and semantics != "none":
             raise ManagedCatalogError("sémantique de livraison réservée aux écritures")
         object.__setattr__(self, "delivery_semantics", semantics)
+        schema_hash = str(self.schema_hash or "").lower()
+        if schema_hash and not _SCHEMA_HASH.fullmatch(schema_hash):
+            raise ManagedCatalogError("empreinte de schéma invalide")
+        object.__setattr__(self, "schema_hash", schema_hash)
         try:
             semantic = normalize_read_semantic_contract(self.semantic_contract)
         except SemanticContractError as exc:
@@ -165,7 +171,9 @@ class ManagedActionCatalog:
         if mode & 0o077:
             raise ManagedCatalogError("manifeste doit être en mode 0600")
         raw = json.loads(target.read_text(encoding="utf-8"))
-        if not isinstance(raw, list) or len(raw) > 500:
+        # Contracts are promoted on demand, not materialized eagerly, but the
+        # global catalog must eventually accommodate the long tail.
+        if not isinstance(raw, list) or len(raw) > 50_000:
             raise ManagedCatalogError("manifeste invalide")
         contracts = []
         for row in raw:
@@ -186,5 +194,6 @@ class ManagedActionCatalog:
                 idempotent=row.get("idempotent") is True,
                 delivery_semantics=row.get("delivery_semantics") or "none",
                 semantic_contract=row.get("semantic_contract"),
+                schema_hash=row.get("schema_hash") or "",
             ))
         return cls(contracts)

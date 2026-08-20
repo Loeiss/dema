@@ -1,0 +1,21 @@
+{
+  "catalog_generated_at": "2026-08-20T11:21:16.105178+00:00",
+  "customer_auth_configuration_required_actions": 35775,
+  "effect_classification_required": 4636,
+  "effects": {
+    "destructive": 5340,
+    "read": 24355,
+    "unknown": 4636,
+    "write": 12985
+  },
+  "hosted_customer_credentials_actions": 0,
+  "managed_oauth_actions": 11541,
+  "policy": {
+    "destructive_requires_explicit_activation": true,
+    "production_requires_tenant_connection": true,
+    "sandbox_requires_customer_key": false
+  },
+  "sandbox_ready": 42680,
+  "total_actions": 47316,
+  "total_apps": 1323
+}

@@ -70,6 +70,9 @@ def test_effect_classifier_is_conservative_about_optional_side_effects():
     assert classify_effect("GMAIL_LIST_MESSAGES", ["mark_as_read"]) == ("read", False)
     assert classify_effect("NOTION_DELETE_PAGE") == ("destructive", False)
     assert classify_effect("SLACK_SEND_MESSAGE") == ("write", False)
+    assert classify_effect("APIPIE_AI_TRANSCRIBE_AUDIO") == ("read", True)
+    assert classify_effect("OPENAI_GENERATE_VIDEO") == ("write", False)
+    assert classify_effect("ABLY_UNREGISTER_PUSH_DEVICE") == ("destructive", False)
     assert classify_effect("MYSTERY_DO_THING") == ("unknown", False)
 
 

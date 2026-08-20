@@ -22,6 +22,8 @@ try:
     from .action_certification import (ActionCertificationError, _raw_candidate,
                                        automatic_operation)
     from .automation_ir import AutomationIR, AutomationStep, Effect, StepKind
+    from .certification_sandbox import (CertificationSandboxRegistry,
+                                        run_sandbox_certification)
     from .managed_action_catalog import (ManagedActionCatalog, ManagedActionContract,
                                          ManagedCatalogError)
     from .managed_executor import ExecutionMode, ManagedGraphExecutor
@@ -29,6 +31,7 @@ except ImportError:  # pragma: no cover
     from action_candidate_planner import CandidateActionCatalog, CandidateCatalogError
     from action_certification import ActionCertificationError, _raw_candidate, automatic_operation
     from automation_ir import AutomationIR, AutomationStep, Effect, StepKind
+    from certification_sandbox import CertificationSandboxRegistry, run_sandbox_certification
     from managed_action_catalog import ManagedActionCatalog, ManagedActionContract, ManagedCatalogError
     from managed_executor import ExecutionMode, ManagedGraphExecutor
 
@@ -115,6 +118,7 @@ def _write_contract(candidate: Any, raw: Mapping[str, Any], operation: str, sema
         provider_action=candidate.action, provider_version=candidate.version,
         effect=Effect.WRITE, allowed_inputs=allowed, required_inputs=required,
         idempotent=semantics == "idempotent", delivery_semantics=semantics,
+        schema_hash=str(raw.get("schema_hash") or ""),
     )
 
 
@@ -153,6 +157,7 @@ def _persist_contract(path: pathlib.Path, catalog: ManagedActionCatalog, contrac
             "required_any_of": [sorted(group) for group in row.required_any_of],
             "idempotent": row.idempotent, "delivery_semantics": row.delivery_semantics,
             "semantic_contract": row.semantic_contract,
+            "schema_hash": row.schema_hash,
         }
         for row in (*catalog.contracts(), contract)
     ]
@@ -172,6 +177,120 @@ def _persist_contract(path: pathlib.Path, catalog: ManagedActionCatalog, contrac
         except FileNotFoundError:
             pass
         raise
+
+
+def certify_schema_bound_write(
+    *, candidate_id: str, candidates_path: pathlib.Path,
+    managed_path: pathlib.Path, provider_factory: Any,
+    certification_store: Any | None = None,
+) -> dict[str, Any]:
+    """Promote one exact non-destructive write without performing its effect.
+
+    The official live provider schema, action identity and conservative write
+    classification are pinned globally. Production delivery remains at-most-once
+    and provider execution revalidates the same schema immediately before the
+    user's explicitly activated effect. Unknown and destructive actions cannot
+    enter this path.
+    """
+    catalog = CandidateActionCatalog.from_file(candidates_path)
+    candidate = catalog.require(candidate_id)
+    raw = _raw_candidate(candidates_path, candidate_id)
+    if candidate.provider != "composio" or candidate.effect != "write" \
+            or not candidate.schema_hash:
+        raise WriteCertificationError("écriture candidate non éligible")
+    existing = ManagedActionCatalog.from_file(managed_path)
+    present = next((
+        row for row in existing.contracts("composio")
+        if row.app == candidate.app
+        and row.provider_action.upper() == candidate.action.upper()
+        and row.provider_version == candidate.version
+        and row.schema_hash == candidate.schema_hash
+    ), None)
+    if present is not None:
+        return {
+            "certified": True, "operation": present.operation,
+            "effect": "write", "delivery_semantics": present.delivery_semantics,
+            "proof": "schema_bound",
+        }
+    try:
+        operation = automatic_operation(
+            candidate_id=candidate_id, candidates_path=candidates_path,
+            managed=existing,
+        )
+        contract = _write_contract(candidate, raw, operation, "at_most_once")
+    except (ActionCertificationError, ManagedCatalogError) as exc:
+        raise WriteCertificationError("contrat d'écriture local invalide") from exc
+    provider = provider_factory(ManagedActionCatalog((*existing.contracts(), contract)))
+    _validate_live_write(provider, candidate, raw)
+    _persist_contract(managed_path, existing, contract)
+    if certification_store is not None:
+        certification_store.register_global_proof(
+            candidate, operation=operation, delivery_semantics="at_most_once",
+            schema_bound=True,
+        )
+    return {
+        "certified": True, "operation": operation, "effect": "write",
+        "delivery_semantics": "at_most_once", "proof": "schema_bound",
+    }
+
+
+def certify_sandboxed_action(
+    *, candidate_id: str, candidates_path: pathlib.Path,
+    managed_path: pathlib.Path, sandbox_registry: CertificationSandboxRegistry,
+    sandbox_session_factory: Any, certification_store: Any | None = None,
+) -> dict[str, Any]:
+    """Certify a write or observe a destructive action in an isolated sandbox.
+
+    Official provider sandboxes are selected ahead of behavioral sandboxes by
+    the registry.  Both routes must prove exact schema parity, ownership of a
+    disposable fixture, the expected state transition, replay safety and
+    cleanup.  Destructive evidence never creates production execution authority.
+    """
+    candidates = CandidateActionCatalog.from_file(candidates_path)
+    candidate = candidates.require(candidate_id)
+    if candidate.provider != "composio" or candidate.effect not in {"write", "destructive"}:
+        raise WriteCertificationError("action sandbox non éligible")
+    raw = _raw_candidate(candidates_path, candidate_id)
+    if str(raw.get("schema_hash") or "") != candidate.schema_hash:
+        raise WriteCertificationError("empreinte candidate incohérente")
+    existing = ManagedActionCatalog.from_file(managed_path)
+    try:
+        operation = automatic_operation(
+            candidate_id=candidate_id, candidates_path=candidates_path, managed=existing,
+        )
+        evidence = run_sandbox_certification(
+            candidate, registry=sandbox_registry,
+            session_factory=sandbox_session_factory,
+        )
+    except (ActionCertificationError, ManagedCatalogError, RuntimeError) as exc:
+        raise WriteCertificationError("preuve de sandbox invalide") from exc
+
+    if candidate.effect == "write":
+        if any(
+            row.provider_action.upper() == candidate.action.upper()
+            for row in existing.contracts("composio")
+        ):
+            raise WriteCertificationError("contrat déjà présent")
+        contract = _write_contract(candidate, raw, operation, "at_most_once")
+        _persist_contract(managed_path, existing, contract)
+    if certification_store is not None:
+        certification_store.register_global_proof(
+            candidate, operation=operation,
+            delivery_semantics="at_most_once" if candidate.effect == "write" else None,
+            replay_verified=True,
+            proof_environment=str(evidence["proof_environment"]),
+            target_ownership_verified=True, cleanup_verified=True,
+        )
+    return {
+        "certified": True,
+        "operation": operation,
+        "effect": candidate.effect,
+        "proof_environment": evidence["proof_environment"],
+        "target_ownership_verified": True,
+        "cleanup_verified": True,
+        "replay_verified": True,
+        "execution_authority": candidate.effect != "destructive",
+    }
 
 
 def certify_write(

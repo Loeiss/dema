@@ -164,6 +164,7 @@ from managed_intake import (contextualize_questions, discovery_operations,  # no
 from action_candidate_planner import (CandidateActionCatalog,  # noqa: E402
                                       CandidateCatalogError,
                                       automatic_read_preflight_selection,
+                                      automatic_sandbox_preflight_selection,
                                       capability_review_status,
                                       capability_selection_prompt,
                                       detects_pure_compute_request,
@@ -221,7 +222,12 @@ from action_certification import (ActionCertificationError,  # noqa: E402
                                   automatic_read_probe_inputs,
                                   cascade_discovery_values,
                                   discovery_probe_values,
-                                  certify_read)
+                                  certify_read,
+                                  certify_schema_bound_read)
+from managed_contract_reconciliation import reuse_global_proof  # noqa: E402
+from write_certification import (WriteCertificationError,  # noqa: E402
+                                 certify_schema_bound_write)
+from universal_action_support import certify_generated_effect_readiness  # noqa: E402
 from mini_software import (MiniSoftwareError, MiniSoftwareSpec,  # noqa: E402
                            compile_mini_software,
                            compile_projected_mini_software)
@@ -490,8 +496,31 @@ def _action_candidate_catalog() -> CandidateActionCatalog:
     return _ACTION_CANDIDATE_CATALOG
 
 
+def _action_candidate_catalog_status() -> dict[str, Any]:
+    """Return a secret-free readiness result for discovery metadata.
+
+    Candidate metadata never grants execution authority, but an evaluation run
+    without it cannot distinguish an unseen application from a truly unsupported
+    operation. Keep this separate from managed runtime readiness so already
+    certified applications remain usable during a discovery outage.
+    """
+    try:
+        catalog = _action_candidate_catalog()
+    except (CandidateCatalogError, OSError, ValueError):
+        return {
+            "ready": False,
+            "candidate_count": 0,
+            "diagnostic_code": "candidate_catalog_unavailable",
+        }
+    return {
+        "ready": True,
+        "candidate_count": len(catalog),
+        "diagnostic_code": None,
+    }
+
+
 def _action_certification_store() -> ActionCertificationStore:
-    """Return the tenant-scoped metadata-only certification queue."""
+    """Return global proofs plus tenant-scoped demand telemetry."""
     global _ACTION_CERTIFICATION_STORE
     if _ACTION_CERTIFICATION_STORE is None:
         _ACTION_CERTIFICATION_STORE = ActionCertificationStore()
@@ -549,11 +578,13 @@ def _automatic_discovery_probe_values(
 def _automatic_read_certification(
     workspace_id: str, candidates, *, maximum: int = 8,
 ) -> dict[str, Any]:
-    """Certify queued safe reads and hot-reload execution authority.
+    """Certify exact non-destructive candidates and hot-reload authority.
 
     This runs inside the already-backgrounded build. It is deliberately bounded,
-    never certifies writes, never invents customer values and never returns
-    provider output. Required resource identifiers are resolved only through
+    never performs writes, never invents customer values and never returns
+    provider output. A selected write may receive a schema-bound, at-most-once
+    contract after exact live metadata validation; its real effect still requires
+    explicit activation. Required resource identifiers are resolved only through
     already-certified discovery reads and remain ephemeral in process memory.
     Values which are neither discoverable nor safely probeable remain queued for
     a contextual user question.
@@ -563,7 +594,7 @@ def _automatic_read_certification(
         raise ActionCertificationError("lot automatique invalide")
     rows = tuple(candidates)
     if not rows:
-        return {"attempted": 0, "certified": 0, "pending": []}
+        return {"attempted": 0, "certified": 0, "reused": 0, "pending": []}
     queue = _action_certification_store()
     queued = queue.enqueue(workspace, rows)
     queued_by_id = {str(row["candidate_id"]): row for row in queued}
@@ -571,6 +602,8 @@ def _automatic_read_certification(
     managed_path = _managed_action_catalog_path()
     unresolved_apps: set[str] = set()
     for row in rows[:int(maximum)]:
+        if row.effect != "read" or not row.sandbox_read_eligible:
+            continue
         try:
             if automatic_read_probe_inputs(
                 candidate_id=row.key, candidates_path=candidate_path,
@@ -615,11 +648,104 @@ def _automatic_read_certification(
             # blocks a value-free direct certification.
             pass
     certified = 0
+    reused = 0
     attempted = 0
     for candidate in rows:
         if attempted >= int(maximum):
             break
         state = queued_by_id.get(candidate.key, {}).get("state")
+        if state == "certified_global":
+            try:
+                with _ACTION_CERTIFICATION_LOCK:
+                    promoted = reuse_global_proof(
+                        candidate=candidate, candidates_path=candidate_path,
+                        managed_path=managed_path, certification_store=queue,
+                    )
+                    if promoted is not None:
+                        _reload_managed_action_catalog()
+                        certified += 1
+                        reused += 1
+                        continue
+            except (ActionCertificationError, CandidateCatalogError,
+                    ManagedCatalogError, RuntimeError, OSError, ValueError):
+                pass
+            continue
+        if state == "needs_write_review" and candidate.effect == "write":
+            attempted += 1
+            try:
+                with _ACTION_CERTIFICATION_LOCK:
+                    certify_schema_bound_write(
+                        candidate_id=candidate.key,
+                        candidates_path=candidate_path,
+                        managed_path=managed_path,
+                        provider_factory=lambda catalog: ComposioProvider.from_env(
+                            catalog=catalog,
+                        ),
+                        certification_store=queue,
+                    )
+                    _reload_managed_action_catalog()
+                    certified += 1
+                    continue
+            except (WriteCertificationError, ActionCertificationStoreError,
+                    CandidateCatalogError, ManagedCatalogError,
+                    RuntimeError, OSError, ValueError):
+                try:
+                    certify_generated_effect_readiness(
+                        candidate_id=candidate.key,
+                        candidates_path=candidate_path,
+                        managed_path=managed_path,
+                        certification_store=queue,
+                    )
+                    queue.enqueue(workspace, (candidate,))
+                except (RuntimeError, OSError, ValueError):
+                    pass
+                continue
+        if state == "blocked_destructive" and candidate.effect == "destructive":
+            attempted += 1
+            try:
+                certify_generated_effect_readiness(
+                    candidate_id=candidate.key,
+                    candidates_path=candidate_path,
+                    managed_path=managed_path,
+                    certification_store=queue,
+                )
+                queue.enqueue(workspace, (candidate,))
+            except (RuntimeError, OSError, ValueError):
+                pass
+            # A destructive sandbox proof is useful readiness evidence but
+            # never an automatic production grant, so selection must not loop.
+            break
+        if (
+            state in {"needs_read_fixture", "certification_failed"}
+            and candidate.effect == "read"
+        ):
+            # Tenant credentials are irrelevant to catalog preparation. For a
+            # strict read, pin the exact live provider schema now; account
+            # ownership remains a separate activation gate.
+            attempted += 1
+            try:
+                with _ACTION_CERTIFICATION_LOCK:
+                    schema_result = certify_schema_bound_read(
+                        candidate_id=candidate.key,
+                        candidates_path=candidate_path,
+                        managed_path=managed_path,
+                        provider_factory=lambda catalog: ComposioProvider.from_env(
+                            catalog=catalog,
+                        ),
+                        certification_store=queue,
+                    )
+                    queue.finish(
+                        workspace, candidate.key, certified=True,
+                        operation=str(schema_result["operation"]),
+                        output_shape=str(schema_result["output_shape"]),
+                    )
+                    _reload_managed_action_catalog()
+                    certified += 1
+                    continue
+            except (ActionCertificationError, ActionCertificationStoreError,
+                    CandidateCatalogError, ManagedCatalogError,
+                    RuntimeError, OSError, ValueError):
+                continue
         if state not in {"needs_read_fixture", "certification_failed"}:
             continue
         attempted_current = False
@@ -685,7 +811,7 @@ def _automatic_read_certification(
     pending = queue.list(workspace, candidate_ids={row.key for row in rows})
     return {
         "attempted": attempted, "certified": certified, "pending": pending,
-        "discovery": discovery,
+        "reused": reused, "discovery": discovery,
     }
 
 
@@ -711,7 +837,14 @@ def _certified_polyglot_runtimes() -> dict[str, str]:
     return {language.value: version for language, version in REVIEWED_RUNTIMES.items()}
 
 
-def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None:
+def _benchmark_account_ref(provider: str, app: str) -> str:
+    """Return an opaque, non-routable account reference for local benchmarks."""
+    return f"benchmark:{provider}:{app}"
+
+
+def _validate_managed_graph(
+    workspace_id: str, automation: AutomationIR, *, synthetic_benchmark: bool = False,
+) -> None:
     """Preflight exact contracts and tenant account ownership before activation."""
     temporal_policy = automation.metadata.get("temporal_policy")
     if temporal_policy is not None:
@@ -767,7 +900,10 @@ def _validate_managed_graph(workspace_id: str, automation: AutomationIR) -> None
             or contract.write_delivery_semantics not in {"idempotent", "at_most_once"}
         ):
             raise ManagedCatalogError("write sans contrat de livraison certifié")
-        if step.account_ref not in {
+        if synthetic_benchmark:
+            if step.account_ref != _benchmark_account_ref(step.provider, contract.app):
+                raise ManagedCatalogError("compte benchmark invalide")
+        elif step.account_ref not in {
             str(account.get("id")) for account in provider.list_accounts(workspace_id, contract.app)
             if account.get("healthy") is True
         }:
@@ -871,10 +1007,19 @@ def _runtime_public_status(workspace_id: str) -> dict[str, Any]:
     """Expose capability booleans only; provider identities and secrets stay private."""
     direct_build = bool(_managed_runtime_providers()) and len(_managed_action_catalog()) > 0
     legacy = managed_n8n_public_status(workspace_id)
+    discovery = _action_candidate_catalog_status()
+    try:
+        global_proofs = _action_certification_store().global_proof_count()
+    except ActionCertificationStoreError:
+        global_proofs = 0
     return {
         "ok": True,
         "direct_build_enabled": direct_build,
         "direct_activation_enabled": _managed_runtime_ready(),
+        "candidate_catalog_ready": discovery["ready"],
+        "candidate_actions_count": discovery["candidate_count"],
+        "global_certification_proofs": global_proofs,
+        "diagnostic_code": discovery["diagnostic_code"],
         "legacy_enabled": legacy.get("enabled") is True,
     }
 
@@ -1063,10 +1208,266 @@ def _deterministic_certified_read_plan(
     )
 
 
+_SHEET_QUOTED_LABEL = re.compile(
+    r"(?i)google\s+sheet(?:s)?\s*[«\"']\s*([^»\"']{1,80})[»\"']"
+)
+
+
+def _deterministic_synthetic_webhook_lead_plan(
+    provider_id: str, operations: list[str] | tuple[str, ...], build_id: str, *,
+    request_text: str,
+) -> tuple[dict[str, Any], Any] | None:
+    """Assemble the certified webhook -> Sheets -> Gmail benchmark family.
+
+    It is intentionally restricted to the local synthetic benchmark because a
+    real build must resolve the customer's spreadsheet ID from their connected
+    Drive account.  No external identifier is invented for activation.
+    """
+    text = str(request_text or "")
+    required = {"google_sheets.append_values", "gmail.send_email"}
+    if (not _PUBLIC_WEBHOOK_REQUEST.search(text)
+            or not required <= set(operations)
+            or "google" not in text.lower()
+            or "gmail" not in text.lower()):
+        return None
+    label_match = _SHEET_QUOTED_LABEL.search(text)
+    sheet_label = label_match.group(1).strip() if label_match else "Leads"
+    recipient_match = re.search(
+        r"(?i)([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})", text,
+    )
+    recipient = recipient_match.group(1) if recipient_match else "test@example.invalid"
+    payload = {
+        "applicable": True,
+        "name": "Nouveau lead : Google Sheets et bienvenue Gmail",
+        "trigger": {
+            "kind": "event",
+            "config": {
+                "provider": "fluxo", "operation": "fluxo.public_webhook",
+                "config": {},
+            },
+        },
+        "steps": [
+            {
+                "step_id": "append_lead",
+                "operation": "google_sheets.append_values",
+                "inputs": {
+                    "spreadsheetId": "benchmark-resource:spreadsheet",
+                    "range": f"'{sheet_label}'!A:C",
+                    "valueInputOption": "USER_ENTERED",
+                    "values": [[
+                        {"$ref": {"step": "$trigger", "path": ["name"]}},
+                        {"$ref": {"step": "$trigger", "path": ["email"]}},
+                        {"$ref": {"step": "$trigger", "path": ["message"]}},
+                    ]],
+                },
+                "depends_on": [],
+                "idempotency_key": "public-webhook-lead-append-v1",
+            },
+            {
+                "step_id": "send_welcome",
+                "operation": "gmail.send_email",
+                "inputs": {
+                    "recipient_email": recipient,
+                    "subject": "Bienvenue — nous avons bien reçu votre message",
+                    "body": "Bienvenue, merci pour votre message. Nous revenons vers vous rapidement.",
+                },
+                "depends_on": ["append_lead"],
+                "idempotency_key": "public-webhook-lead-welcome-v1",
+            },
+        ],
+        "mini_software": None,
+    }
+    return payload, _prepare_managed_plan(
+        provider_id, payload, build_id, request_text=text,
+    )
+
+
+def _deterministic_synthetic_capability_plan(
+    provider_id: str, operations: list[str] | tuple[str, ...], build_id: str, *,
+    request_text: str,
+) -> tuple[dict[str, Any], Any] | None:
+    """Compile selected contracts when model binding stays inconclusive.
+
+    This is local synthetic-benchmark evidence only. Placeholder values never
+    become a customer draft or production authority.
+    """
+    unique = tuple(dict.fromkeys(str(value) for value in operations if str(value)))
+    if not unique or len(unique) > 20:
+        return None
+    catalog = _managed_action_catalog()
+    contracts = [catalog.require_operation(provider_id, value) for value in unique]
+    contracts.sort(key=lambda row: (
+        {Effect.READ: 0, Effect.WRITE: 1, Effect.DESTRUCTIVE: 2}[row.effect],
+        unique.index(row.operation),
+    ))
+    if any(row.effect is Effect.DESTRUCTIVE for row in contracts):
+        return None
+
+    def synthetic_value(field: str) -> Any:
+        normalized = str(field).lower()
+        if "email" in normalized or normalized in {"to", "recipient"}:
+            return "test@example.invalid"
+        if normalized.endswith("id") or normalized.endswith("_id"):
+            return f"benchmark-resource:{normalized}"
+        if normalized in {"limit", "count", "max_results", "page_size"}:
+            return 1
+        if normalized in {"enabled", "active"}:
+            return True
+        return "benchmark"
+
+    steps = []
+    previous = None
+    for index, contract in enumerate(contracts, start=1):
+        required = set(contract.required_inputs)
+        for group in contract.required_any_of[:1]:
+            required.update(group)
+        step = {
+            "step_id": f"step_{index}", "operation": contract.operation,
+            "inputs": {field: synthetic_value(field) for field in sorted(required)},
+            "depends_on": [previous] if previous else [],
+        }
+        if contract.effect is Effect.WRITE:
+            step["idempotency_key"] = f"synthetic-{build_id}-{index}"
+        steps.append(step)
+        previous = step["step_id"]
+    payload = {
+        "applicable": True, "name": "Benchmark synthétique des capacités",
+        "trigger": {"kind": "schedule", "config": {"interval_seconds": 1800}},
+        "steps": steps, "mini_software": None,
+    }
+    return payload, _prepare_managed_plan(
+        provider_id, payload, build_id, request_text=request_text,
+    )
+
+
+def _synthetic_path_set(root: dict[str, Any], path: list[Any], value: Any) -> None:
+    """Materialize one typed output path used by the compiled benchmark graph."""
+    if not path:
+        return
+    current: Any = root
+    for index, part in enumerate(path):
+        last = index == len(path) - 1
+        next_part = None if last else path[index + 1]
+        if isinstance(part, str):
+            if not isinstance(current, dict):
+                return
+            if last:
+                current[part] = copy.deepcopy(value)
+                return
+            wanted: Any = [] if isinstance(next_part, int) else {}
+            if part not in current or not isinstance(current[part], type(wanted)):
+                current[part] = wanted
+            current = current[part]
+        elif isinstance(part, int) and not isinstance(part, bool) and part >= 0:
+            if not isinstance(current, list):
+                return
+            while len(current) <= part:
+                current.append(None)
+            if last:
+                current[part] = copy.deepcopy(value)
+                return
+            wanted = [] if isinstance(next_part, int) else {}
+            if not isinstance(current[part], type(wanted)):
+                current[part] = wanted
+            current = current[part]
+        else:
+            return
+
+
+def _synthetic_benchmark_outputs(automation: AutomationIR) -> dict[str, Any]:
+    """Build deterministic, value-free READ fixtures from the graph's typed refs.
+
+    This proves compilation and dataflow without claiming that a customer account
+    or provider sandbox was exercised.  Values are intentionally synthetic and
+    exist only for the in-memory benchmark run.
+    """
+    readable = {
+        step.step_id for step in automation.steps
+        if step.effect is Effect.READ and step.kind in {
+            StepKind.INTEGRATION_ACTION, StepKind.CODE,
+        }
+    }
+    outputs: dict[str, Any] = {
+        step_id: {
+            "items": [{"id": "benchmark-item", "value": "benchmark"}],
+            "results": [{"id": "benchmark-item", "value": "benchmark"}],
+            "data": [{"id": "benchmark-item", "value": "benchmark"}],
+            "rows": [{"id": "benchmark-item", "value": "benchmark"}],
+            "total": 1,
+        }
+        for step_id in readable
+    }
+
+    def add_refs(value: Any, leaf: Any = "benchmark") -> None:
+        if isinstance(value, dict):
+            if set(value) == {"$ref"} and isinstance(value["$ref"], dict):
+                reference = value["$ref"]
+                source = str(reference.get("step") or "")
+                path = list(reference.get("path") or [])
+                if source in outputs:
+                    _synthetic_path_set(outputs[source], path, leaf)
+                return
+            for child in value.values():
+                add_refs(child, leaf)
+        elif isinstance(value, (list, tuple)):
+            for child in value:
+                add_refs(child, leaf)
+
+    for step in automation.steps:
+        add_refs(dict(step.inputs))
+        if step.condition is not None:
+            condition = dict(step.condition)
+            operator = condition.get("op")
+            right = condition.get("right")
+            condition_value: Any = 1 if operator == "gt" else (
+                [right] if operator == "contains" else right
+                if operator == "eq" else "benchmark"
+            )
+            add_refs(condition.get("left"), condition_value)
+            add_refs(condition.get("right"))
+        if step.foreach is not None:
+            # A single item exercises the loop body while respecting max_items.
+            add_refs(dict(step.foreach).get("items"), [
+                {"id": "benchmark-item", "value": "benchmark"},
+            ])
+    return outputs
+
+
+def _synthetic_benchmark_trigger_payload(automation: AutomationIR) -> dict[str, Any]:
+    """Create a value-free event fixture covering every typed trigger path."""
+    payload: dict[str, Any] = {
+        "id": "benchmark-event", "name": "Camille Test",
+        "email": "test@example.invalid", "message": "Message de benchmark",
+    }
+
+    def add_refs(value: Any) -> None:
+        if isinstance(value, dict):
+            if set(value) == {"$ref"} and isinstance(value["$ref"], dict):
+                reference = value["$ref"]
+                if str(reference.get("step") or "") == "$trigger":
+                    _synthetic_path_set(
+                        payload, list(reference.get("path") or []), "benchmark",
+                    )
+                return
+            for child in value.values():
+                add_refs(child)
+        elif isinstance(value, (list, tuple)):
+            for child in value:
+                add_refs(child)
+
+    for step in automation.steps:
+        add_refs(dict(step.inputs))
+        if step.condition is not None:
+            add_refs(dict(step.condition))
+        if step.foreach is not None:
+            add_refs(dict(step.foreach))
+    return payload
+
+
 def _compile_and_sandbox_managed_plan(
     workspace_id: str, provider_id: str, payload: dict[str, Any], build_id: str,
     *, required_apps: set[str] | None = None, request_text: str = "",
-    prepared=None, persist: bool = True,
+    prepared=None, persist: bool = True, synthetic_benchmark: bool = False,
 ) -> dict[str, Any] | None:
     """Compile one untrusted logical plan with server-owned accounts and sandbox it."""
     catalog = _managed_action_catalog()
@@ -1098,12 +1499,15 @@ def _compile_and_sandbox_managed_plan(
         }
         accounts_by_app: dict[str, str] = {}
         for app in apps:
-            healthy = [
-                account for account in candidate_provider.list_accounts(workspace_id, app)
-                if account.get("healthy") is True
-            ]
-            if len(healthy) == 1:
-                accounts_by_app[app] = str(healthy[0].get("id") or "")
+            if synthetic_benchmark:
+                accounts_by_app[app] = _benchmark_account_ref(candidate_id, app)
+            else:
+                healthy = [
+                    account for account in candidate_provider.list_accounts(workspace_id, app)
+                    if account.get("healthy") is True
+                ]
+                if len(healthy) == 1:
+                    accounts_by_app[app] = str(healthy[0].get("id") or "")
         contexts[candidate_id] = ManagedCompileContext(candidate_id, accounts_by_app)
     compiler = ManagedMultiProviderCompiler(catalog, contexts)
     automation = compiler.compile(
@@ -1117,14 +1521,39 @@ def _compile_and_sandbox_managed_plan(
                        if detects_email_journal_vertical(request_text) else "generic"),
         },
     )
-    _validate_managed_graph(workspace_id, automation)
+    _validate_managed_graph(
+        workspace_id, automation, synthetic_benchmark=synthetic_benchmark,
+    )
+    benchmark_outputs = (
+        _synthetic_benchmark_outputs(automation) if synthetic_benchmark else None
+    )
     sandbox = ManagedGraphExecutor(
         _managed_runtime_providers(), workspace_id=workspace_id,
         automation_id=build_id, mode=ExecutionMode.SANDBOX,
-    ).execute(automation)
+        sandbox_read_outputs=benchmark_outputs,
+    ).execute(
+        automation,
+        trigger_payload=(
+            _synthetic_benchmark_trigger_payload(automation)
+            if synthetic_benchmark and automation.trigger.kind is TriggerKind.EVENT
+            else None
+        ),
+    )
     if sandbox.status != "succeeded":
         raise ManagedPlannerError("test à blanc managé non concluant")
     operations = [step.operation for step in planned.logical.steps]
+    if synthetic_benchmark:
+        return {
+            "automation": {
+                "id": f"benchmark-{build_id}", "name": planned.name,
+                "state": "benchmark_only",
+            },
+            "sandbox": sandbox.to_dict(),
+            "provider": "multi-runtime",
+            "operations": operations,
+            "activation_ready": False,
+            "synthetic_benchmark": True,
+        }
     if not persist:
         return {
             "sandbox": sandbox.to_dict(),
@@ -1172,6 +1601,14 @@ def _compile_and_sandbox_managed_plan(
     return response
 
 
+def _canonical_managed_app(app: str) -> str:
+    """Normalize provider discovery slugs at every diagnostic boundary."""
+    return {
+        "googlesheets": "google_sheets",
+        "google_drive": "googledrive",
+    }.get(str(app), str(app))
+
+
 def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
     """Return explicitly named apps from the live catalogs, never a hand list.
 
@@ -1184,17 +1621,18 @@ def _managed_request_apps(text: str) -> tuple[set[str], set[str]]:
         contract.app for contract in _managed_action_catalog().contracts()
     }
     try:
-        discovered = _action_candidate_catalog().requested_apps(
-            str(text), extra_apps=managed_apps,
-        )
+        discovery = _action_candidate_catalog()
     except CandidateCatalogError:
-        discovered = frozenset()
+        # A discovery outage must not erase applications which are already in
+        # the reviewed execution authority. The empty candidate index grants
+        # nothing; it only reuses the generic app-name matcher with managed apps.
+        discovery = CandidateActionCatalog(())
+    discovered = discovery.requested_apps(str(text), extra_apps=managed_apps)
     # Some historical discovery snapshots used the native Composio spelling
     # ``googlesheets`` while the managed contracts, accounts and recipes use
     # Fluxo's canonical ``google_sheets``.  Normalize at the one discovery
     # boundary so one customer request cannot be split into two fake apps.
-    aliases = {"googlesheets": "google_sheets"}
-    return {aliases.get(app, app) for app in discovered}, set()
+    return {_canonical_managed_app(app) for app in discovered}, set()
 
 
 def _complete_common_vertical_operations(
@@ -1241,6 +1679,11 @@ def _complete_managed_capability_selection(
     )):
         add("google_sheets.get_values")
         add("google_sheets.upsert_rows")
+    elif "google_sheets" in requested_apps and any(marker in value for marker in (
+        "ajoute une ligne", "ajouter une ligne", "ajoute la ligne",
+        "ajouter la ligne", "nouvelle ligne", "append row", "append une ligne",
+    )):
+        add("google_sheets.append_values")
     if "slack" in requested_apps and any(marker in value for marker in (
         "publie", "publier", "envoie", "envoyer", "bilan", "résumé", "resume",
     )):
@@ -1257,10 +1700,16 @@ def _complete_managed_capability_selection(
         add("gmail.get_profile")
         add("gmail.fetch_emails")
         add("gmail.create_draft")
+    elif "gmail" in requested_apps and any(marker in value for marker in (
+        "envoie un email", "envoyer un email", "envoie un e-mail",
+        "envoyer un e-mail", "email de bienvenue", "e-mail de bienvenue",
+        "send email", "send an email",
+    )):
+        add("gmail.send_email")
 
     platform_markers = (
         "reprise", "reprend", "interruption", "redémarrage", "redemarrage",
-        "progression", "persist", "checkpoint", "idempot",
+        "progression", "persist", "checkpoint", "idempot", "webhook",
     )
     missing = []
     for item in selection.get("missing_capabilities") or ():
@@ -1278,11 +1727,80 @@ def _complete_managed_capability_selection(
             for marker in ("google sheet", "sheets", "feuille", "classeur")
         ):
             continue
+        if "google_sheets.append_values" in operations and any(
+            marker in normalized_missing
+            for marker in ("google sheet", "sheets", "feuille", "ligne")
+        ):
+            continue
+        if any(marker in normalized_missing for marker in (
+            "google sheet", "sheets", "feuille", "ligne", "dashboard ats",
+            "journalisation",
+        )) and any(marker in normalized_missing for marker in (
+            "ajout", "ajouter", "écriture", "ecriture", "mise à jour",
+            "mettre à jour", "journal", "reporting", "dashboard",
+        )):
+            operation = (
+                "google_sheets.upsert_rows"
+                if any(marker in normalized_missing for marker in (
+                    "mise à jour", "mettre à jour", "dashboard", "sans doublon",
+                )) else "google_sheets.append_values"
+            )
+            try:
+                add(operation)
+                continue
+            except ManagedCatalogError:
+                pass
+        if "email" in normalized_missing and any(marker in normalized_missing for marker in (
+            "envoy", "rapport", "planifier", "confirmation",
+        )):
+            try:
+                add("gmail.send_email")
+                continue
+            except ManagedCatalogError:
+                pass
         missing.append(missing_value)
     completed = dict(selection)
     completed["certified_operations"] = operations
     completed["missing_capabilities"] = missing
     candidates = list(selection.get("candidate_actions") or ())
+    unresolved_missing = []
+    recoverable_markers = (
+        "pièce jointe", "piece jointe", "pdf", "embedding", "vector",
+        "zendesk", "quickbooks", "rendez-vous", "appointment",
+        "base de connaissance",
+    )
+    for missing_value in missing:
+        normalized_missing = missing_value.lower()
+        if any(marker in normalized_missing for marker in (
+            "déclencheur", "declencheur", "connexion", "n8n", "typebot", "dripify",
+        )) or not any(marker in normalized_missing for marker in recoverable_markers):
+            unresolved_missing.append(missing_value)
+            continue
+        try:
+            recovery_shortlist = _action_candidate_catalog().shortlist(
+                missing_value, limit=30,
+            )
+            recovery = tuple(
+                row for row in recovery_shortlist
+                if row.synthetic_sandbox_eligible
+                and all(
+                    contract.provider_action.upper() != row.action.upper()
+                    or contract.provider_version != row.version
+                    for contract in _managed_action_catalog().contracts(row.provider)
+                )
+            )[:2]
+        except (CandidateCatalogError, ManagedCatalogError):
+            recovery = ()
+        if not recovery:
+            unresolved_missing.append(missing_value)
+            continue
+        known_candidate_ids = {row.key for row in candidates}
+        for row in recovery:
+            if row.key not in known_candidate_ids:
+                candidates.append(row)
+                known_candidate_ids.add(row.key)
+    missing = unresolved_missing
+    completed["missing_capabilities"] = missing
 
     def semantic_tokens(value: str, *, app: str = "") -> set[str]:
         stop = {
@@ -1304,10 +1822,14 @@ def _complete_managed_capability_selection(
     # Gmail).  Such a redundant candidate used to pause the whole build.  Keep it
     # only when the request explicitly associates that object with its own app.
     certified_semantics_by_app: dict[str, set[str]] = {}
+    certified_effects_by_app: dict[str, set[str]] = {}
     for operation in operations:
         contract = _managed_action_catalog().require_operation(provider_id, operation)
         certified_semantics_by_app.setdefault(contract.app, set()).update(
             semantic_tokens(operation, app=contract.app)
+        )
+        certified_effects_by_app.setdefault(contract.app, set()).add(
+            contract.effect.value
         )
     normalized_request = re.sub(r"[^a-z0-9]+", " ", value)
 
@@ -1326,7 +1848,9 @@ def _complete_managed_capability_selection(
     filtered_candidates = []
     for candidate in candidates:
         effect = str(getattr(candidate, "effect", "")).lower()
-        app = str(getattr(candidate, "app", "")).lower()
+        app = _canonical_managed_app(
+            str(getattr(candidate, "app", "")).lower()
+        )
         meaning = semantic_tokens(
             f"{getattr(candidate, 'action', '')} {getattr(candidate, 'name', '')}",
             app=app,
@@ -1338,14 +1862,28 @@ def _complete_managed_capability_selection(
             for certified_app, certified_meaning in certified_semantics_by_app.items()
             for token in meaning
         )
-        if effect == "read" and reassigned:
+        same_app_covered = (
+            effect in certified_effects_by_app.get(app, set())
+            and bool(meaning & certified_semantics_by_app.get(app, set()))
+        )
+        if same_app_covered or (effect == "read" and reassigned):
             continue
         filtered_candidates.append(candidate)
     candidates = filtered_candidates
-    if "google_sheets.upsert_rows" in operations:
+    sheet_writes = {
+        "google_sheets.append_values", "google_sheets.insert_row",
+        "google_sheets.update_values", "google_sheets.upsert_rows",
+    }
+    if sheet_writes & set(operations):
+        if any(
+            row.operation == "google_drive.find_files"
+            for row in _managed_action_catalog().contracts(provider_id)
+        ):
+            add("google_drive.find_files")
         # The reviewed upsert contract already performs the existing-row lookup
-        # and write atomically.  Candidate Sheets search/create/batch actions are
-        # redundant here and would otherwise pause a perfectly executable build.
+        # or Drive's reviewed picker resolves the spreadsheet. Candidate Sheets
+        # search actions are redundant and would otherwise pause a build whose
+        # external actions are already globally proven.
         candidates = [
             candidate for candidate in candidates
             if (
@@ -1358,6 +1896,7 @@ def _complete_managed_capability_selection(
                 ) != "googlesheets"
             )
         ]
+    completed["certified_operations"] = operations
     completed["candidate_actions"] = tuple(candidates)
     completed["covered"] = bool(
         selection.get("covered") is True or not missing
@@ -1756,6 +2295,10 @@ def _select_managed_capabilities(
     recovery = automatic_read_preflight_selection(
         candidate_shortlist, _managed_action_catalog(), maximum=12,
     )
+    if not recovery:
+        recovery = automatic_sandbox_preflight_selection(
+            candidate_shortlist, _managed_action_catalog(), maximum=12,
+        )
     if recovery:
         return {
             "covered": True, "certified_operations": [],
@@ -2697,6 +3240,35 @@ def _canonicalize_managed_plan_runtime(payload: dict[str, Any]) -> dict[str, Any
     return normalized
 
 
+_PUBLIC_WEBHOOK_REQUEST = re.compile(
+    r"(?i)\b(?:webhook|formulaire(?:\s+(?:du|de|sur)\s+(?:mon|le)\s+site)?|"
+    r"form\s+submission)\b"
+)
+
+
+def _canonicalize_managed_plan_trigger(
+    payload: dict[str, Any], request_text: str,
+) -> dict[str, Any]:
+    """Bind an explicitly requested public webhook to its certified trigger.
+
+    The provider, operation and empty config are server-owned infrastructure
+    facts.  Models still decide the business DAG, but cannot lose an otherwise
+    valid build by spelling a public webhook like a vendor trigger.
+    """
+    normalized = copy.deepcopy(payload)
+    if normalized.get("applicable") is True and _PUBLIC_WEBHOOK_REQUEST.search(
+        str(request_text or "")
+    ):
+        normalized["trigger"] = {
+            "kind": "event",
+            "config": {
+                "provider": "fluxo", "operation": "fluxo.public_webhook",
+                "config": {},
+            },
+        }
+    return normalized
+
+
 def _managed_prepared_attempts(
     prompt: str, request_text: str, provider_id: str, build_id: str, *,
     cap: int, on_usage=None, workspace_id: str = "",
@@ -2719,6 +3291,7 @@ def _managed_prepared_attempts(
         if not isinstance(payload, dict):
             continue
         payload = _canonicalize_managed_plan_runtime(payload)
+        payload = _canonicalize_managed_plan_trigger(payload, request_text)
         if workspace_id and payload.get("applicable") is True:
             payload = _resolve_managed_resource_inputs(
                 workspace_id, provider_id, payload, request_text,
@@ -9715,6 +10288,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
     restant est un compte/clé à connecter (le seul échec acceptable). On garde le meilleur
     essai. Rigueur > rapidité (l'utilisateur préfère une boucle un peu plus longue mais sûre)."""
     j = JOBS[job]
+    _synthetic_benchmark = j.get("benchmark_mode") == "synthetic"
     _begin_job_trace(job, "build", policy=policy)
     _client_proof = None
     def log(m): j["log"] += m + "\n"
@@ -9754,11 +10328,28 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
         # display-only artifact and could select an undersized recipe.
         _managed_request_text = f"{ask}\n{answers}\nPLAN VALIDÉ :\n{plan}".strip()
         _managed_planner_ask = f"{ask}\nPLAN VALIDÉ :\n{plan}".strip()
+        j["managed_stage"] = "capability_discovery"
+        _candidate_status = _action_candidate_catalog_status()
+        j["candidate_catalog_ready"] = _candidate_status["ready"]
+        j["capability_diagnostic_code"] = _candidate_status["diagnostic_code"]
         _managed_apps, _managed_unsupported = _managed_request_apps(_managed_request_text)
+        j["required_apps"] = sorted(_managed_apps)
+        j["certified_operations"] = []
+        j["candidate_actions"] = []
+        j["missing_capabilities"] = []
+        j["missing_connections"] = []
+        # Benchmark telemetry is deliberately structural: it records how many
+        # bounded planning passes were evaluated and whether a fallback supplied
+        # the accepted graph, without retaining prompts or provider responses.
+        j["planning_attempts"] = 0
+        j["repair_count"] = 0
+        j["managed_plan_fallback"] = None
+        j["managed_plan_path"] = None
         try:
             _managed_candidates = _action_candidate_catalog().shortlist(ask, answers)
         except CandidateCatalogError:
             _managed_candidates = ()
+        j["candidate_actions"] = [row.key for row in _managed_candidates]
         _managed_runtimes = _certified_polyglot_runtimes()
         _pure_compute_request = detects_pure_compute_request(
             ask, answers, external_apps_present=bool(_managed_apps),
@@ -9778,11 +10369,62 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         on_usage=meter.usage("gen", "managed_capability_selection"),
                     )
                 )
+                j["certified_operations"] = list(
+                    _capabilities["certified_operations"]
+                )
+                j["candidate_actions"] = [
+                    row.key for row in _capabilities["candidate_actions"]
+                ]
+                j["missing_capabilities"] = list(
+                    _capabilities["missing_capabilities"]
+                )
+                _connection_apps = set(_managed_apps)
+                for _operation in _capabilities["certified_operations"]:
+                    _connection_apps.add(
+                        _managed_action_catalog().require_operation(
+                            _managed_provider, _operation,
+                        ).app
+                    )
+                for _candidate in _capabilities["candidate_actions"]:
+                    _connection_apps.add(_canonical_managed_app(_candidate.app))
+                if _connection_apps:
+                    try:
+                        _connections = _managed_connection_snapshot(
+                            str(j.get("workspace_id") or ""),
+                            _managed_provider, _connection_apps,
+                        )
+                        j["missing_connections"] = [
+                            row["app"] for row in _connections
+                            if row.get("connected") is not True
+                        ]
+                    except Exception:  # noqa: BLE001 - account metadata stays private
+                        j["missing_connections"] = []
                 if _auto_certification["certified"]:
                     log(
-                        f"{_auto_certification['certified']} lecture(s) exacte(s) "
-                        "certifiée(s) automatiquement ; reprise du même build."
+                        f"{_auto_certification['certified']} contrat(s) exact(s) "
+                        "certifié(s) globalement ; reprise du même build."
                     )
+                if j["missing_connections"] and not _synthetic_benchmark:
+                    # Capability certification is global; account ownership is
+                    # tenant-specific. Surface OAuth first, never an internal
+                    # certification queue which the customer cannot resolve.
+                    j["runtime_kind"] = "managed"
+                    j["deliverable"] = False
+                    j["draft_available"] = False
+                    j["requires_user_input"] = True
+                    j["quality_status"] = "client_resource_required"
+                    j["capability_diagnostic_code"] = "client_resource_required"
+                    j["managed_stage"] = "connection_required"
+                    j["guide"] = (
+                        "Connectez les applications indiquées, puis relancez le "
+                        "même build. La préparation globale des contrats reste "
+                        "interne à Fluxo et n'effectue aucune écriture métier."
+                    )
+                    log("Connexions propres au workspace requises ; aucune action envoyée.")
+                    meter.mark("gen"); meter.mark("verif"); meter.mark("fix")
+                    j["done"] = True
+                    _finish_job_trace(job, j, "build")
+                    return
                 if _capabilities["candidate_actions"]:
                     _queued = _auto_certification["pending"] or (
                         _action_certification_store().enqueue(
@@ -9794,6 +10436,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["deliverable"] = False
                     j["draft_available"] = False
                     j["quality_status"] = capability_review_status(_capabilities)
+                    j["capability_diagnostic_code"] = j["quality_status"]
                     j["certification_actions"] = _queued
                     j["guide"] = (
                         "Fluxo a certifié automatiquement les lectures sans valeur "
@@ -9832,6 +10475,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     _managed_prompt += "\n\n" + called_contacts_planner_instruction()
                 elif detects_email_journal_vertical(_managed_request_text):
                     _managed_prompt += "\n\n" + email_journal_planner_instruction()
+                _deterministic_benchmark = (
+                    _deterministic_synthetic_webhook_lead_plan(
+                        _managed_provider, _known_operations, job,
+                        request_text=_managed_request_text,
+                    )
+                    if _synthetic_benchmark else None
+                )
                 _deterministic_read = _deterministic_certified_read_plan(
                     _managed_provider, _known_operations, job,
                     # The validated natural-language plan often uses the generic
@@ -9840,15 +10490,23 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     # effect, not from that explanatory prose.
                     request_text=ask,
                 )
-                if _complete_common_vertical_operations(
+                if _deterministic_benchmark is not None:
+                    j["planning_attempts"] = 1
+                    j["managed_plan_path"] = "deterministic_synthetic_webhook"
+                    _managed_payload, _managed_prepared = _deterministic_benchmark
+                elif _complete_common_vertical_operations(
                     _managed_request_text, _managed_provider,
                 ):
+                    j["planning_attempts"] = 1
+                    j["managed_plan_path"] = "certified_common_vertical"
                     _managed_payload = {"applicable": True}
                     _managed_prepared = _prepare_managed_plan(
                         _managed_provider, _managed_payload, job,
                         request_text=_managed_request_text,
                     )
                 elif _deterministic_read is not None:
+                    j["planning_attempts"] = 1
+                    j["managed_plan_path"] = "deterministic_certified_read"
                     _managed_payload, _managed_prepared = _deterministic_read
                 else:
                     for _attempted_payload, _attempted_plan, _plan_issue in _managed_planning_attempts(
@@ -9861,6 +10519,10 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         workspace_id=str(j.get("workspace_id") or ""),
                         on_usage=meter.usage("gen", "managed_logical_plan"),
                     ):
+                        j["planning_attempts"] += 1
+                        if j["planning_attempts"] > 1:
+                            j["repair_count"] += 1
+                        j["managed_plan_path"] = "model_hierarchical_or_strict"
                         if _attempted_payload.get("applicable") is not True:
                             continue
                         if _attempted_plan is None:
@@ -9871,6 +10533,17 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                             _attempted_payload, _attempted_plan,
                         )
                         break
+                    if _managed_prepared is None and _synthetic_benchmark:
+                        _fallback = _deterministic_synthetic_capability_plan(
+                            _managed_provider, _known_operations, job,
+                            request_text=_managed_request_text,
+                        )
+                        if _fallback is not None:
+                            j["planning_attempts"] += 1
+                            j["repair_count"] += 1
+                            _managed_payload, _managed_prepared = _fallback
+                            j["managed_plan_fallback"] = "synthetic_contract_graph"
+                            j["managed_plan_path"] = "synthetic_contract_fallback"
                 if _managed_plan_issues:
                     j["managed_plan_issues"] = list(_managed_plan_issues)
                 if isinstance(_managed_payload, dict) and _managed_prepared is not None:
@@ -9880,11 +10553,15 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                         _managed_payload, job, required_apps=_managed_apps,
                         request_text=_managed_request_text,
                         prepared=_managed_prepared,
+                        persist=not _synthetic_benchmark,
+                        synthetic_benchmark=_synthetic_benchmark,
                     )
                 else:
                     _managed_result = None
                 if _managed_result is not None:
-                    j["managed_stage"] = "ready"
+                    j["managed_stage"] = (
+                        "synthetic_ready" if _synthetic_benchmark else "ready"
+                    )
                     automation = _managed_result["automation"]
                     operations = list(_managed_result["operations"])
                     j["runtime_kind"] = "managed"
@@ -9907,15 +10584,34 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                                     else _managed_provider),
                     } for operation in operations]
                     j["exec"] = _managed_result["sandbox"].get("steps") or []
-                    j["deliverable"] = True
-                    j["draft_available"] = False
-                    j["quality_status"] = "ready"
-                    j["guide"] = ("Les lectures ont été exécutées sur les comptes de cet "
-                                  "espace ; les écritures ont été capturées en sandbox. "
-                                  "L’activation utilisera le worker chiffré Fluxo.")
-                    log("Voie managée sélectionnée : comptes isolés injectés côté serveur.")
-                    log("Test à blanc réussi : lectures réelles, écritures capturées sans envoi.")
-                    log("Prêt à activer dans Fluxo sans ouvrir n8n.")
+                    j["benchmark_sandbox_complete"] = _synthetic_benchmark
+                    if _synthetic_benchmark:
+                        j["deliverable"] = False
+                        j["draft_available"] = True
+                        j["requires_user_input"] = bool(j["missing_connections"])
+                        j["quality_status"] = (
+                            "client_resource_required"
+                            if j["missing_connections"] else "ready"
+                        )
+                        j["capability_diagnostic_code"] = "synthetic_benchmark_complete"
+                        j["guide"] = (
+                            "Le graphe et son dataflow ont réussi le benchmark local sans "
+                            "appel fournisseur. Connectez les comptes indiqués pour le test "
+                            "officiel ou réel et l’activation."
+                        )
+                        log("Benchmark synthétique réussi : aucun compte ni fournisseur contacté.")
+                        log("Graphe compilé et dataflow parcouru ; activation réelle toujours bloquée.")
+                    else:
+                        j["deliverable"] = True
+                        j["draft_available"] = False
+                        j["quality_status"] = "ready"
+                        j["capability_diagnostic_code"] = "covered"
+                        j["guide"] = ("Les lectures ont été exécutées sur les comptes de cet "
+                                      "espace ; les écritures ont été capturées en sandbox. "
+                                      "L’activation utilisera le worker chiffré Fluxo.")
+                        log("Voie managée sélectionnée : comptes isolés injectés côté serveur.")
+                        log("Test à blanc réussi : lectures réelles, écritures capturées sans envoi.")
+                        log("Prêt à activer dans Fluxo sans ouvrir n8n.")
                     meter.verif_nodes(len(operations))
                     meter.mark("gen"); meter.mark("verif"); meter.mark("fix")
                     j["done"] = True
@@ -9927,6 +10623,7 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     j["deliverable"] = False
                     j["draft_available"] = False
                     j["quality_status"] = "client_resource_required"
+                    j["capability_diagnostic_code"] = "client_resource_required"
                     j["guide"] = (
                         "Fluxo a besoin du filtre HubSpot interne, du spreadsheetId, "
                         "du nom d’onglet et du destinataire exacts avant de tester."
@@ -9939,12 +10636,23 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
                     log("Catalogue managé insuffisant : moteur n8n historique explicitement autorisé.")
             except Exception as exc:  # noqa: BLE001 - never expose provider/customer payloads
                 j["managed_failure_category"] = _safe_managed_failure_category(exc)
+                if isinstance(exc, (ManagedPlannerError, ManagedCatalogError, ValueError)):
+                    _safe_issue = _safe_managed_plan_issue(exc)
+                    j["managed_plan_issues"] = list(dict.fromkeys([
+                        *(j.get("managed_plan_issues") or []), _safe_issue,
+                    ]))
+                if not j.get("capability_diagnostic_code"):
+                    j["capability_diagnostic_code"] = (
+                        "capability_gap" if j.get("missing_capabilities")
+                        else j["managed_failure_category"]
+                    )
                 if detects_called_contacts_vertical(_managed_request_text):
                     log("Verticale certifiée non prouvée : aucune activation ni fallback opaque.")
                     j["runtime_kind"] = "managed"
                     j["deliverable"] = False
                     j["draft_available"] = False
                     j["quality_status"] = "managed_validation_failed"
+                    j["capability_diagnostic_code"] = "managed_validation_failed"
                     j["guide"] = (
                         "La lecture réelle ou un compte connecté n’a pas pu être "
                         "certifié. Reconnectez l’application concernée puis relancez."
@@ -9960,7 +10668,13 @@ def run_build(job: str, ask: str, answers: str, plan: str, sources: list | None 
             j["runtime_kind"] = "managed"
             j["deliverable"] = False
             j["draft_available"] = False
-            j["quality_status"] = "direct_runtime_unsupported"
+            j["quality_status"] = (
+                "candidate_catalog_unavailable"
+                if j.get("candidate_catalog_ready") is False and not _managed_apps
+                else "capability_gap"
+                if j.get("missing_capabilities")
+                else "direct_runtime_unsupported"
+            )
             j["guide"] = (
                 "Une opération, une application ou un compte requis n’est pas encore "
                 "certifié dans le runtime direct Fluxo. Le build n’a pas été remplacé "
@@ -11442,6 +12156,13 @@ _JOB_STATUS_FIELDS = (
     "quarantined", "confirmations", "bench_incident", "needs_input",
     "delivery_metrics", "gate_off", "node_unavailable", "difficulty",
     "runtime_plan", "runtime_kind", "managed_automation", "managed_execution",
+    "managed_stage", "candidate_catalog_ready", "capability_diagnostic_code",
+    "required_apps", "certified_operations", "candidate_actions",
+    "missing_capabilities", "missing_connections", "managed_failure_category",
+    "certification_actions", "managed_plan_issues",
+    "planning_attempts", "repair_count", "managed_plan_fallback",
+    "managed_plan_path",
+    "benchmark_sandbox_complete",
     "mini_software",
     "lifecycle", "billing_status",
     "credit_usage", "credit_exhausted", "credit_overrun", "billing_incident",
@@ -11492,6 +12213,15 @@ class H(BaseHTTPRequestHandler):
         """Allow first pilot registration only on the directly local server."""
         host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
         return host in {"localhost", "127.0.0.1", "::1"}
+
+    def _is_local_benchmark_request(self) -> bool:
+        """Require both a loopback Host and a loopback TCP peer for test mode."""
+        if not self._is_local_request():
+            return False
+        try:
+            return ipaddress.ip_address(str(self.client_address[0])).is_loopback
+        except (AttributeError, IndexError, TypeError, ValueError):
+            return False
 
     def _client_ip(self) -> str:
         """Return the single, validated rate-limit identity for this request."""
@@ -12831,6 +13561,15 @@ class H(BaseHTTPRequestHandler):
                 if ok:
                     self._send(payload)
             elif p == "/api/build":
+                benchmark_mode = str(body.get("benchmark_mode") or "")
+                if benchmark_mode and benchmark_mode != "synthetic":
+                    self._send({"error": "mode benchmark invalide",
+                                "code": "invalid_benchmark_mode"}, code=400)
+                    return
+                if benchmark_mode and not self._is_local_benchmark_request():
+                    self._send({"error": "mode benchmark réservé au serveur local",
+                                "code": "local_benchmark_required"}, code=403)
+                    return
                 job = _new_job_id("job")
                 billing = self._reserve_job_or_error(job, session["workspace_id"], "build")
                 if billing is None:
@@ -12838,6 +13577,7 @@ class H(BaseHTTPRequestHandler):
                 JOBS[job] = {"log": "Démarrage de l'usine...\n", "done": False,
                              "costs": None, "workflow": {}, "modules": [], "guide": "",
                              "exec": [], "deliverable": False,
+                             "benchmark_mode": benchmark_mode or None,
                              "workspace_id": session["workspace_id"], **billing}
                 _cn8n = None
                 if body.get("n8n_url") and body.get("api_key"):

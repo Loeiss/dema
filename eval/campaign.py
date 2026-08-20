@@ -19,13 +19,26 @@ règles générales depuis les échecs groupés, à valider par la batterie.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import json
 import pathlib
 import re
 import time
+import urllib.error
 import urllib.request
+
+try:
+    from .benchmark_session import (
+        DEFAULT_SESSION_FILE, BenchmarkSessionError, authenticated_account,
+        ensure_local_session, is_loopback_base_url, load_cookie_header,
+    )
+except ImportError:  # pragma: no cover - direct script execution
+    from benchmark_session import (
+        DEFAULT_SESSION_FILE, BenchmarkSessionError, authenticated_account,
+        ensure_local_session, is_loopback_base_url, load_cookie_header,
+    )
 
 HERE = pathlib.Path(__file__).parent
 B = "http://127.0.0.1:8800"
@@ -37,6 +50,77 @@ EUR_PER_CREDIT = 0.001   # repli conservateur si le fournisseur n'a pas chiffré
 USD_TO_EUR_SAFETY = 1.10 # marge change, arrondis, retries et hausse entre deux refreshs
 JOB_TIMEOUT_S = 960      # le serveur campagne peut utiliser jusqu'à 900 s
 CANCEL_GRACE_S = 70      # fermeture d'une socket LLM en vol (timeout lecture 60 s)
+SESSION_FILE: pathlib.Path | None = None
+
+
+@contextmanager
+def local_campaign_guard(enabled: bool, *, path: pathlib.Path | None = None):
+    """Activate the server's documented loopback-only campaign exemption.
+
+    The euro budget remains authoritative.  The marker exists only while the
+    local campaign process is alive, is private to the operator, and never
+    weakens the production/global daily cap for remote clients.
+    """
+    marker = path or (HERE.parent / ".campaign_on")
+    if not enabled:
+        yield
+        return
+    marker.write_text(str(int(time.time())) + "\n")
+    marker.chmod(0o600)
+    try:
+        yield
+    finally:
+        try:
+            marker.unlink()
+        except FileNotFoundError:
+            pass
+
+
+class CampaignHTTPError(RuntimeError):
+    """HTTP failure with a safe, machine-actionable category."""
+
+    def __init__(self, status: int, path: str, code: str, message: str = "") -> None:
+        self.status = int(status)
+        self.path = str(path)
+        self.code = str(code or "http_error")
+        self.safe_message = str(message or "")[:160]
+        detail = f"HTTP {self.status} {self.code}"
+        if self.safe_message:
+            detail += f": {self.safe_message}"
+        super().__init__(detail)
+
+
+def _session_headers() -> dict[str, str]:
+    """Attach a private benchmark cookie only to an explicit loopback server."""
+    if SESSION_FILE is None:
+        return {}
+    return {"Cookie": load_cookie_header(SESSION_FILE, base_url=B)}
+
+
+def preflight_auth() -> dict:
+    """Fail before paid work when the protected Fluxo API is not authenticated."""
+    if not is_loopback_base_url(B):
+        if SESSION_FILE is not None:
+            raise BenchmarkSessionError("la session benchmark locale ne peut cibler un serveur distant")
+        return {"authenticated": None, "remote": True}
+    if SESSION_FILE is None:
+        raise BenchmarkSessionError(
+            "session Fluxo requise: utilisez --local-session ou --session-file"
+        )
+    return authenticated_account(base_url=B, session_file=SESSION_FILE)
+
+
+def preflight_runtime() -> dict:
+    """Require complete direct-runtime diagnostics before any paid campaign."""
+    status = post("/api/runtime-status", {})
+    if status.get("direct_build_enabled") is not True:
+        raise BenchmarkSessionError("runtime Fluxo direct indisponible")
+    if status.get("candidate_catalog_ready") is not True:
+        code = str(status.get("diagnostic_code") or "candidate_catalog_unavailable")
+        raise BenchmarkSessionError(f"préflight runtime incomplet: {code}")
+    if not isinstance(status.get("candidate_actions_count"), int):
+        raise BenchmarkSessionError("préflight runtime incomplet: diagnostic_catalogue_absent")
+    return status
 
 
 def _observed_eur(costs: object) -> float:
@@ -66,9 +150,25 @@ def _row_spend_eur(row: object) -> float:
 
 
 def post(path: str, obj: dict, timeout: int = 60) -> dict:
-    r = urllib.request.Request(B + path, data=json.dumps(obj).encode(),
-                               headers={"Content-Type": "application/json"})
-    return json.loads(urllib.request.urlopen(r, timeout=timeout).read())
+    headers = {"Content-Type": "application/json", **_session_headers()}
+    r = urllib.request.Request(B + path, data=json.dumps(obj).encode(), headers=headers)
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        # The server's API errors are intentionally safe. Parse a very small JSON
+        # envelope and never reflect arbitrary HTML/provider bodies into campaign logs.
+        code = "http_error"
+        message = ""
+        try:
+            raw = exc.read(4096)
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+            if isinstance(payload, dict):
+                code = str(payload.get("code") or payload.get("error") or code)[:80]
+                message = str(payload.get("message") or "")[:160]
+        except Exception:  # noqa: BLE001 - safe fallback to status only
+            pass
+        raise CampaignHTTPError(exc.code, path, code, message) from exc
 
 
 def _test_resources() -> dict:
@@ -215,6 +315,31 @@ def select_cases(corpus: list[dict], case_ids: set[str] | None = None) -> list[d
     return [row for row in corpus if str(row.get("id")) in case_ids]
 
 
+def load_app_familiarity_manifest(path: pathlib.Path | None) -> set[str] | None:
+    """Load the pre-frozen known-app set used for benchmark stratification."""
+    if path is None:
+        return None
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    apps = payload.get("known_apps") if isinstance(payload, dict) else None
+    if not isinstance(apps, list) or not all(isinstance(app, str) for app in apps):
+        raise ValueError("manifeste de familiarité invalide")
+    return {app.strip().casefold() for app in apps if app.strip()}
+
+
+def app_familiarity(tools: object, known_apps: set[str] | None) -> str:
+    """Classify a case without learning from its outcome.
+
+    A case is ``known`` only when every named app was present in the frozen
+    development surface. Any new named app makes the case ``little_known``.
+    """
+    if known_apps is None or not isinstance(tools, (list, tuple)) or not tools:
+        return "unknown"
+    requested = {str(app).strip().casefold() for app in tools if str(app).strip()}
+    if not requested:
+        return "unknown"
+    return "known" if requested <= known_apps else "little_known"
+
+
 def family_contract_grade(case: dict, workflow: dict, build: dict,
                           catalog: set[str] | None = None) -> dict | None:
     """Apply the strict family contract when the corpus row defines one.
@@ -287,9 +412,17 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         corpus_path: pathlib.Path = CORPUS, state_path: pathlib.Path = STATE,
         results_path: pathlib.Path = RESULTS, split: str | None = None,
         ai_answers: bool = False, policy: str = "current",
-        case_ids: set[str] | None = None) -> None:
+        case_ids: set[str] | None = None, require_auth: bool = False,
+        synthetic_benchmark: bool = False,
+        app_familiarity_manifest: pathlib.Path | None = None) -> None:
     if budget_eur < 0:
         raise ValueError("Le budget doit être positif ou nul.")
+    # CLI/operator runs set ``require_auth`` so authentication is proved before any
+    # paid build. Library tests and legacy in-process harnesses may leave it false;
+    # their mocked ``post`` boundary remains testable without a live server.
+    if require_auth and budget_eur > 0:
+        preflight_auth()
+        preflight_runtime()
     # Plusieurs appels modèle en vol rendraient le dépassement proportionnel au nombre
     # de workers. Le budget contrôlé borne donc l'exposition à UN appel non interruptible.
     if workers != 1:
@@ -303,6 +436,7 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
     state_path.parent.mkdir(parents=True, exist_ok=True)
     results_path.parent.mkdir(parents=True, exist_ok=True)
     corpus = select_cases(load_corpus(corpus_path, split), case_ids)
+    known_apps = load_app_familiarity_manifest(app_familiarity_manifest)
     progress_path = state_path.with_name(state_path.stem + "_progress.json")
     progress_lock = threading.Lock()
 
@@ -383,8 +517,11 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
             with lock:
                 if state["stop_reason"]:
                     return
-            job = post("/api/build", {"ask": c["prompt"], "answers": _ans,
-                                      "plan": "", "sources": [], "policy": policy})["job"]
+            build_request = {"ask": c["prompt"], "answers": _ans,
+                             "plan": "", "sources": [], "policy": policy}
+            if synthetic_benchmark:
+                build_request["benchmark_mode"] = "synthetic"
+            job = post("/api/build", build_request)["job"]
             with lock:
                 active_costs[job] = 0.0
                 cancel_now = bool(state["stop_reason"])
@@ -426,20 +563,30 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                         _cancel_once([job])
                         time.sleep(2)
         except Exception as e:  # noqa: BLE001
-            if job:
+            fatal_reason = None
+            if isinstance(e, CampaignHTTPError):
+                if e.status == 401:
+                    fatal_reason = "harness_auth_failed"
+                elif e.status == 402:
+                    fatal_reason = "workspace_credits_exhausted"
+                elif e.status == 403:
+                    fatal_reason = "harness_forbidden"
+            if job or fatal_reason:
                 with lock:
-                    state["stop_reason"] = "failed"
+                    state["stop_reason"] = fatal_reason or "failed"
                     targets = list(active_costs)
-                    state["spent"] += active_costs.pop(job, 0.0)
+                    if job:
+                        state["spent"] += active_costs.pop(job, 0.0)
                     state_path.write_text(json.dumps({
                         "done": sorted(state["done"]),
                         "spent_eur": state["spent"],
                         "stop_reason": state["stop_reason"],
                     }))
                 _cancel_once(targets)
-            _progress(status="failed", id=c["id"], elapsed=int(time.time() - t0),
-                      error=str(e)[:200])
-            print(f"[{c['id']}] ERREUR RÉSEAU {e}", flush=True)
+            safe_error = str(e)[:200]
+            _progress(status=fatal_reason or "failed", id=c["id"],
+                      elapsed=int(time.time() - t0), error=safe_error)
+            print(f"[{c['id']}] INCIDENT HARNESS {safe_error}", flush=True)
             return
         with lock:
             budget_cancelled = (
@@ -464,7 +611,31 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
         row = {
             "id": c["id"], "domain": c.get("domain"),
             "complexity": c.get("complexity"), "source": c.get("source"),
+            "apps": list(c.get("tools") or []),
+            "app_familiarity": app_familiarity(c.get("tools"), known_apps),
             "policy": policy,
+            "job_id": job,
+            # Preserve the server's terminal product state. A zero-node result can
+            # be an explicit capability outcome rather than an opaque engine crash.
+            "status": d.get("quality_status") or case_failure,
+            "runtime_kind": d.get("runtime_kind"),
+            "deliverable": d.get("deliverable"),
+            "draft_available": d.get("draft_available"),
+            "requires_user_input": bool(d.get("needs_input")),
+            "failure_category": d.get("managed_failure_category"),
+            "managed_stage": d.get("managed_stage"),
+            "planning_attempts": d.get("planning_attempts"),
+            "repair_count": d.get("repair_count"),
+            "managed_plan_fallback": d.get("managed_plan_fallback"),
+            "managed_plan_path": d.get("managed_plan_path"),
+            "benchmark_sandbox_complete": bool(d.get("benchmark_sandbox_complete")),
+            "candidate_catalog_ready": d.get("candidate_catalog_ready"),
+            "capability_diagnostic_code": d.get("capability_diagnostic_code"),
+            "required_apps": list(d.get("required_apps") or []),
+            "certified_operations": list(d.get("certified_operations") or []),
+            "candidate_actions": list(d.get("candidate_actions") or []),
+            "missing_capabilities": list(d.get("missing_capabilities") or []),
+            "missing_connections": list(d.get("missing_connections") or []),
             "secs": int(time.time() - t0), "credits": credits,
             "model": cost.get("model"),
             "model_trace": cost.get("model_trace") or [],
@@ -589,6 +760,17 @@ def run(budget_eur: float, resume: bool, live: bool = False, workers: int = 1,
                 "min_nodes": strict["min_nodes"],
             }
             row["client"] = family_contract_verdict(strict, row["prod"])
+        if row.get("status") in {
+            "direct_runtime_unsupported", "certification_required",
+            "managed_validation_failed",
+        }:
+            row["client"] = "echec"
+            row["exigences_ko"] = [
+                "capacité directe certifiée indisponible"
+            ]
+        elif row.get("status") == "client_resource_required":
+            row["client"] = "conditionnel"
+            row["requires_user_input"] = True
         with lock:
             active_costs.pop(job, None)
             state["spent"] += _observed_eur(cost)
@@ -659,6 +841,7 @@ def report(results_path: pathlib.Path = RESULTS) -> None:
     # 0 nœud = rien livré -> jamais tout-vert (même règle que le verdict par prompt)
     green = [r for r in rs if r.get("nodes") and r["cfg"] + r["bad"] + r.get("prod", 0) == 0]
     green_old = [r for r in rs if r.get("nodes") and r["cfg"] + r["bad"] == 0]
+    benchmark_complete = [r for r in rs if r.get("benchmark_sandbox_complete")]
     # Le coût est une dépense réelle, y compris pour les tentatives interrompues et
     # les reprises. Les scores, eux, excluent tout livrable annulé.
     spent = sum(_row_spend_eur(r) for r in rows)
@@ -669,10 +852,44 @@ def report(results_path: pathlib.Path = RESULTS) -> None:
           f"({100 * len(green) // max(1, len(rs))} %), ~{spent:.2f} € =====")
     if aborted:
         print(f"  {len(aborted)} tentative(s) annulée(s), exclue(s) des scores.")
+    if benchmark_complete:
+        print(f"  LOGIQUE BENCHMARK VALIDÉE : {len(benchmark_complete)}/{len(rs)} "
+              "(sans appel aux comptes ni aux fournisseurs)")
     if cp or cc or mesurables:
         print(f"  VALIDATEUR v1 — CLIENT-PRÊT : {len(cp)}/{len(mesurables)} mesurables "
           f"({100 * len(cp) // max(1, len(mesurables))} %), "
-          f"{len(cc)} conditionnel(s) (compte client à connecter)")
+              f"{len(cc)} conditionnel(s) (compte client à connecter)")
+    diagnostic_counts: dict[str, int] = {}
+    missing_app_counts: dict[str, int] = {}
+    missing_capability_counts: dict[str, int] = {}
+    missing_connection_counts: dict[str, int] = {}
+    for row in rs:
+        diagnostic = str(row.get("capability_diagnostic_code") or row.get("status") or "")
+        if diagnostic:
+            diagnostic_counts[diagnostic] = diagnostic_counts.get(diagnostic, 0) + 1
+        for app in row.get("required_apps") or []:
+            missing_app_counts[str(app)] = missing_app_counts.get(str(app), 0) + 1
+        for capability in row.get("missing_capabilities") or []:
+            key = str(capability)[:160]
+            missing_capability_counts[key] = missing_capability_counts.get(key, 0) + 1
+        for app in row.get("missing_connections") or []:
+            missing_connection_counts[str(app)] = missing_connection_counts.get(str(app), 0) + 1
+    if diagnostic_counts:
+        print("  Diagnostics runtime : " + ", ".join(
+            f"{key}={value}" for key, value in sorted(diagnostic_counts.items())
+        ))
+    if missing_app_counts:
+        print("  Applications détectées : " + ", ".join(
+            f"{key}={value}" for key, value in sorted(missing_app_counts.items())
+        ))
+    if missing_capability_counts:
+        print("  Capacités absentes : " + ", ".join(
+            f"{key}={value}" for key, value in sorted(missing_capability_counts.items())
+        ))
+    if missing_connection_counts:
+        print("  Connexions absentes : " + ", ".join(
+            f"{key}={value}" for key, value in sorted(missing_connection_counts.items())
+        ))
     print(f"  (barre PRÊT-POUR-PROD ci-dessus ; ancienne barre 's'allume' : "
           f"{len(green_old)}/{len(rs)} = {100 * len(green_old) // max(1, len(rs))} %)")
     nprod = sum(r.get("prod", 0) for r in rs)
@@ -682,7 +899,8 @@ def report(results_path: pathlib.Path = RESULTS) -> None:
     for r in rs:
         by_cx.setdefault(r.get("complexity") or "?", []).append(r)
     for cx, lst in sorted(by_cx.items()):
-        g = sum(1 for r in lst if r["cfg"] + r["bad"] + r.get("prod", 0) == 0)
+        g = sum(1 for r in lst if r.get("nodes")
+                and r["cfg"] + r["bad"] + r.get("prod", 0) == 0)
         print(f"  {cx:<9} {g}/{len(lst)} verts")
     worst = sorted(rs, key=lambda r: -(r["cfg"] + r["bad"] + r.get("prod", 0)))[:8]
     print("  Pires cas :")
@@ -702,6 +920,14 @@ if __name__ == "__main__":
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--base-url", default=B,
                     help="serveur Fluxo à entraîner (défaut : %(default)s)")
+    ap.add_argument("--session-file", type=pathlib.Path,
+                    help="cookie Fluxo privé mode 0600 pour les routes protégées")
+    ap.add_argument("--local-session", action="store_true",
+                    help="crée/réutilise automatiquement une session du workspace local")
+    ap.add_argument("--dedicated-local-session", action="store_true",
+                    help="utilise un workspace benchmark local dédié, sans crédits client")
+    ap.add_argument("--preflight", action="store_true",
+                    help="vérifie serveur + auth sans lancer de build payant")
     ap.add_argument("--corpus", type=pathlib.Path, default=CORPUS,
                     help="corpus JSONL, par défaut le corpus marché")
     ap.add_argument("--split", choices=("dev", "holdout"),
@@ -721,13 +947,41 @@ if __name__ == "__main__":
     ap.add_argument("--policy", default="current",
                     help=("politique serveur : current, adaptive_v1, adaptive_v2, "
                           "efficient_v1, efficient_v2, efficient_v3 ou muse_roles_v1"))
+    ap.add_argument("--app-familiarity-manifest", type=pathlib.Path,
+                    help="liste figée des apps connues avant l'évaluation")
     a = ap.parse_args()
     B = a.base_url.rstrip("/")
-    if a.report:
+    SESSION_FILE = a.session_file
+    local_benchmark = a.local_session or a.dedicated_local_session
+    if a.local_session and a.dedicated_local_session:
+        ap.error("choisissez une seule forme de session locale")
+    if local_benchmark:
+        if not is_loopback_base_url(B):
+            ap.error("la session locale est réservée à http://127.0.0.1/localhost")
+        SESSION_FILE = SESSION_FILE or DEFAULT_SESSION_FILE
+        ensure_local_session(
+            base_url=B, session_file=SESSION_FILE,
+            prefer_existing_identity=not a.dedicated_local_session,
+        )
+    if a.preflight:
+        account = preflight_auth()
+        runtime = preflight_runtime()
+        print(json.dumps({
+            "preflight": "ok",
+            "authenticated": account.get("authenticated", True),
+            "workspace_id": account.get("workspace_id"),
+            "direct_build_enabled": runtime.get("direct_build_enabled"),
+            "candidate_catalog_ready": runtime.get("candidate_catalog_ready"),
+            "candidate_actions_count": runtime.get("candidate_actions_count"),
+        }, sort_keys=True))
+    elif a.report:
         report(a.results)
     else:
         case_ids = {value.strip() for value in (a.ids or "").split(",") if value.strip()}
-        run(a.budget, a.resume, live=a.live, workers=a.workers,
-            corpus_path=a.corpus, state_path=a.state, results_path=a.results,
-            split=a.split, ai_answers=a.ai_answers, policy=a.policy,
-            case_ids=case_ids or None)
+        with local_campaign_guard(local_benchmark):
+            run(a.budget, a.resume, live=a.live, workers=a.workers,
+                corpus_path=a.corpus, state_path=a.state, results_path=a.results,
+                split=a.split, ai_answers=a.ai_answers, policy=a.policy,
+                case_ids=case_ids or None, require_auth=True,
+                synthetic_benchmark=local_benchmark,
+                app_familiarity_manifest=a.app_familiarity_manifest)

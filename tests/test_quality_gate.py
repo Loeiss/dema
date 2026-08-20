@@ -624,11 +624,21 @@ def test_direct_build_readiness_does_not_depend_on_n8n(monkeypatch):
     monkeypatch.setattr(srv, "_managed_runtime_providers", lambda: {"composio": object()})
     monkeypatch.setattr(srv, "_managed_action_catalog", lambda: [object()])
     monkeypatch.setattr(srv, "_managed_runtime_ready", lambda: True)
+    monkeypatch.setattr(srv, "_action_candidate_catalog_status", lambda: {
+        "ready": True, "candidate_count": 47, "diagnostic_code": None,
+    })
+    monkeypatch.setattr(
+        srv, "_action_certification_store",
+        lambda: SimpleNamespace(global_proof_count=lambda: 56),
+    )
     monkeypatch.setattr(srv, "managed_n8n_public_status", lambda _workspace: {"enabled": False})
 
     assert srv._runtime_public_status("workspace-a") == {
         "ok": True, "direct_build_enabled": True,
-        "direct_activation_enabled": True, "legacy_enabled": False,
+        "direct_activation_enabled": True,
+        "candidate_catalog_ready": True, "candidate_actions_count": 47,
+        "global_certification_proofs": 56,
+        "diagnostic_code": None, "legacy_enabled": False,
     }
 
 

@@ -86,6 +86,15 @@ _CONTRACTS = (
         frozenset({"case_sensitive", "interval", "normalize_whitespace", "query", "range", "spreadsheet_id"}),
         frozenset({"spreadsheet_id", "query"}),
     ),
+    ManagedTriggerContract(
+        "stripe.payment_failed", "stripe", "STRIPE_PAYMENT_FAILED_TRIGGER",
+        "20260817_00", frozenset(),
+    ),
+    ManagedTriggerContract(
+        "stripe.invoice_payment_succeeded", "stripe",
+        "STRIPE_INVOICE_PAYMENT_SUCCEEDED_TRIGGER", "20260817_00",
+        frozenset(),
+    ),
 )
 
 
