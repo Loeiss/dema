@@ -40,6 +40,17 @@ except ImportError:  # pragma: no cover - direct script execution
         ensure_local_session, is_loopback_base_url, load_cookie_header,
     )
 
+try:
+    from .runtime_identity import (
+        BENCHMARK_TELEMETRY_FIELDS, BENCHMARK_TELEMETRY_SCHEMA_VERSION,
+        runtime_source_identity,
+    )
+except ImportError:  # pragma: no cover - direct script execution
+    from runtime_identity import (
+        BENCHMARK_TELEMETRY_FIELDS, BENCHMARK_TELEMETRY_SCHEMA_VERSION,
+        runtime_source_identity,
+    )
+
 HERE = pathlib.Path(__file__).parent
 B = "http://127.0.0.1:8800"
 CORPUS = HERE / "corpus_market.jsonl"
@@ -120,6 +131,23 @@ def preflight_runtime() -> dict:
         raise BenchmarkSessionError(f"préflight runtime incomplet: {code}")
     if not isinstance(status.get("candidate_actions_count"), int):
         raise BenchmarkSessionError("préflight runtime incomplet: diagnostic_catalogue_absent")
+    telemetry_fields = status.get("benchmark_telemetry_fields")
+    if (
+        status.get("benchmark_telemetry_schema_version")
+        != BENCHMARK_TELEMETRY_SCHEMA_VERSION
+        or not isinstance(telemetry_fields, list)
+        or not set(BENCHMARK_TELEMETRY_FIELDS) <= set(telemetry_fields)
+    ):
+        raise BenchmarkSessionError("serveur benchmark obsolète: télémétrie incompatible")
+    if is_loopback_base_url(B):
+        local_identity = runtime_source_identity(HERE.parent)
+        if status.get("runtime_commit") != local_identity["commit"]:
+            raise BenchmarkSessionError("serveur local obsolète: commit différent")
+        if (
+            status.get("runtime_source_bundle_sha256")
+            != local_identity["source_bundle_sha256"]
+        ):
+            raise BenchmarkSessionError("serveur local obsolète: code chargé différent")
     return status
 
 

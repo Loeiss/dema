@@ -1,0 +1,29 @@
+{
+  "case_count": 30,
+  "contents_public": false,
+  "difficulty_counts": {
+    "hard": 10,
+    "medium": 10,
+    "simple": 10
+  },
+  "eligible_counts_after_exclusion": {
+    "hard": 10,
+    "medium": 11,
+    "simple": 32
+  },
+  "excluded_corpus_sha256": [
+    "sha256:51f807b7c07695b31a4a64c3d1ee63ecfc7a7a106812ed199a2e08150bc459d3",
+    "sha256:18764ceb1d0da79e4485c12ead04c1e1baadcb69f568c4170bd367a1b125be48"
+  ],
+  "generated_at": "2026-08-20T17:39:15.531435+00:00",
+  "name": "reliability_internal_holdout_v2",
+  "overlap": {
+    "normalized_prompts": 0,
+    "source_ids": 0
+  },
+  "private_corpus_sha256": "sha256:22a8bdd1283a1ba59d651b42c450e5c256601dedd65ac6b7825e81285e6a807c",
+  "schema_version": 1,
+  "seed_commitment": "sha256:c6795b401f13777b827b87c93fbe5b1290c1f92ab9dbb9d3e0799f88e362452d",
+  "selection_commitment": "sha256:d5d907b0bd4db23d1063e95765f70b00abd026a0c15eae05225e811b11581eb0",
+  "source_corpus_sha256": "sha256:518fd56c626de1fdf9c023cb834fefd92a61ad66a0295e048ec6baff09c57286"
+}

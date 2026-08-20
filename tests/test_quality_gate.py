@@ -639,6 +639,19 @@ def test_direct_build_readiness_does_not_depend_on_n8n(monkeypatch):
         "candidate_catalog_ready": True, "candidate_actions_count": 47,
         "global_certification_proofs": 56,
         "diagnostic_code": None, "legacy_enabled": False,
+        "runtime_commit": srv._RUNTIME_SOURCE_IDENTITY["commit"],
+        "runtime_source_bundle_sha256": srv._RUNTIME_SOURCE_IDENTITY[
+            "source_bundle_sha256"
+        ],
+        "runtime_source_file_count": srv._RUNTIME_SOURCE_IDENTITY[
+            "source_file_count"
+        ],
+        "benchmark_telemetry_schema_version": srv._RUNTIME_SOURCE_IDENTITY[
+            "benchmark_telemetry_schema_version"
+        ],
+        "benchmark_telemetry_fields": srv._RUNTIME_SOURCE_IDENTITY[
+            "benchmark_telemetry_fields"
+        ],
     }
 
 

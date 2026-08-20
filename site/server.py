@@ -238,6 +238,7 @@ from managed_runtime import (ManagedRepairWorker, ManagedRuntimeWorker,  # noqa:
 from managed_repairs import repair_missing_reference_dependency  # noqa: E402
 from temporal_policy import build_temporal_policy, validate_temporal_values  # noqa: E402
 from managed_webhooks import ManagedWebhookError, verify_composio_event  # noqa: E402
+from runtime_identity import runtime_source_identity  # noqa: E402
 from polyglot_runtime import (Language, ModalSandboxBackend,  # noqa: E402
                               PolyglotExecutionProvider, PolyglotRuntime,
                               REVIEWED_RUNTIMES)
@@ -271,6 +272,7 @@ _PIPEDREAM_PILOT_APPS = (
     "slack",
 )
 _PIPEDREAM_PILOT_APP_SET = frozenset(_PIPEDREAM_PILOT_APPS)
+_RUNTIME_SOURCE_IDENTITY = runtime_source_identity(ROOT)
 
 # Connection discovery only: this does not grant execution rights.  Exact
 # action contracts remain the sole authority for running an integration.
@@ -1021,6 +1023,17 @@ def _runtime_public_status(workspace_id: str) -> dict[str, Any]:
         "global_certification_proofs": global_proofs,
         "diagnostic_code": discovery["diagnostic_code"],
         "legacy_enabled": legacy.get("enabled") is True,
+        "runtime_commit": _RUNTIME_SOURCE_IDENTITY["commit"],
+        "runtime_source_bundle_sha256": _RUNTIME_SOURCE_IDENTITY[
+            "source_bundle_sha256"
+        ],
+        "runtime_source_file_count": _RUNTIME_SOURCE_IDENTITY["source_file_count"],
+        "benchmark_telemetry_schema_version": _RUNTIME_SOURCE_IDENTITY[
+            "benchmark_telemetry_schema_version"
+        ],
+        "benchmark_telemetry_fields": _RUNTIME_SOURCE_IDENTITY[
+            "benchmark_telemetry_fields"
+        ],
     }
 
 

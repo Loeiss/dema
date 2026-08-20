@@ -87,14 +87,50 @@ def test_runtime_preflight_blocks_missing_candidate_catalog(monkeypatch) -> None
 
 
 def test_runtime_preflight_accepts_complete_direct_diagnostics(monkeypatch) -> None:
+    identity = campaign.runtime_source_identity(campaign.HERE.parent)
     monkeypatch.setattr(campaign, "post", lambda _path, _body: {
         "ok": True,
         "direct_build_enabled": True,
         "candidate_catalog_ready": True,
         "candidate_actions_count": 47371,
         "diagnostic_code": None,
+        "runtime_commit": identity["commit"],
+        "runtime_source_bundle_sha256": identity["source_bundle_sha256"],
+        "benchmark_telemetry_schema_version": (
+            campaign.BENCHMARK_TELEMETRY_SCHEMA_VERSION
+        ),
+        "benchmark_telemetry_fields": list(campaign.BENCHMARK_TELEMETRY_FIELDS),
     })
     assert campaign.preflight_runtime()["candidate_actions_count"] == 47371
+
+
+def test_runtime_preflight_blocks_stale_server_telemetry(monkeypatch) -> None:
+    monkeypatch.setattr(campaign, "post", lambda _path, _body: {
+        "direct_build_enabled": True,
+        "candidate_catalog_ready": True,
+        "candidate_actions_count": 47371,
+        "benchmark_telemetry_schema_version": 1,
+        "benchmark_telemetry_fields": [],
+    })
+    with pytest.raises(campaign.BenchmarkSessionError, match="télémétrie incompatible"):
+        campaign.preflight_runtime()
+
+
+def test_runtime_preflight_blocks_stale_local_source_bundle(monkeypatch) -> None:
+    identity = campaign.runtime_source_identity(campaign.HERE.parent)
+    monkeypatch.setattr(campaign, "post", lambda _path, _body: {
+        "direct_build_enabled": True,
+        "candidate_catalog_ready": True,
+        "candidate_actions_count": 47371,
+        "runtime_commit": identity["commit"],
+        "runtime_source_bundle_sha256": "sha256:stale",
+        "benchmark_telemetry_schema_version": (
+            campaign.BENCHMARK_TELEMETRY_SCHEMA_VERSION
+        ),
+        "benchmark_telemetry_fields": list(campaign.BENCHMARK_TELEMETRY_FIELDS),
+    })
+    with pytest.raises(campaign.BenchmarkSessionError, match="code chargé différent"):
+        campaign.preflight_runtime()
 
 
 def test_local_campaign_guard_is_private_and_removed(tmp_path) -> None:

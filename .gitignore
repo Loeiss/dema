@@ -68,6 +68,7 @@ data/docs/
 data/fluxo_benchmark_session.cookie
 data/*.cookie
 data/unseen_app_holdout*.local.json
+data/reliability_internal_holdout*.local.jsonl
 data/client_ready_verifier*.local.json
 data/learned_router*.local.json
 data/active_learning*.local.json
